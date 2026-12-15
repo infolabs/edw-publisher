@@ -1,16 +1,42 @@
-"""``edw_mcp`` domain extension: ``EDW_MCP_EXTENSIONS=edw_publisher``.
+"""``edw_mcp`` domain extension: ``EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext``.
 
-Registers 10 editorial, System-One AI (Laya / Jev), GEO audit and telemetry tools
-on top of ``edw_mcp.McpServer`` using ``EdwClient`` over HTTP Basic auth.
+Registers 11 editorial, System-One AI (Laya / Jev), contrastive dataset export,
+GEO audit and telemetry tools on top of ``edw_mcp.McpServer`` using ``EdwClient``.
 """
 from __future__ import annotations
 
 import json
 import urllib.request
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Callable
 
-from edw_mcp.protocol import ToolResult, ToolSpec, clamp_model_text
-from edw_mcp.telemetry import compute_graft_telemetry, format_telemetry_footer
+try:
+    from edw_mcp.protocol import ToolResult, ToolSpec, clamp_model_text
+    from edw_mcp.telemetry import compute_graft_telemetry, format_telemetry_footer
+except ImportError:  # pragma: no cover — fallback when loaded outside edw-mcp host venv
+    @dataclass
+    class ToolResult:  # type: ignore[no-redef]
+        text: str
+        structured_content: dict[str, Any] | None = None
+
+    @dataclass
+    class ToolSpec:  # type: ignore[no-redef]
+        name: str
+        title: str
+        description: str
+        input_schema: dict[str, Any]
+        handler: Callable[[dict[str, Any]], ToolResult]
+
+    def clamp_model_text(text: str, footer: str = "") -> str:
+        return f"{text}\n\n{footer}".strip() if footer else text
+
+    def compute_graft_telemetry(*, output_text: str, equivalent_rest_calls: int = 1, explicit_baseline_bytes: int = 0):
+        out_bytes = len(output_text.encode("utf-8"))
+        saved = max(0, (explicit_baseline_bytes - out_bytes) // 4)
+        return {"rest_calls_equivalent": equivalent_rest_calls, "tokens_saved": saved}
+
+    def format_telemetry_footer(metrics: dict[str, Any]) -> str:
+        return f"[tokens_saved={metrics.get('tokens_saved', 0)}]"
 
 
 def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -192,6 +218,59 @@ def register_extension(server, client) -> None:
         handler=handle_upsert_pub,
     ))
 
+    def handle_list_pages(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json(
+            "/api/publisher/mcp/pages/",
+            params={"search": args.get("search")},
+        )
+        rows = payload.get("results") or []
+        lines = [f"Страницы дерева сайта ({len(rows)}):"]
+        for r in rows:
+            lines.append(
+                f"- `#{r['id']}` `{r['path']}` — **{r['title']}** "
+                f"(`published={r['is_published']}`, шаблон `{r.get('layout_key') or 'page'}`)"
+            )
+        return _wrap("\n".join(lines), payload, raw, rest_calls=max(2, len(rows)))
+
+    server.register_tool(ToolSpec(
+        name="publisher_list_pages",
+        title="Дерево страниц сайта",
+        description="Возвращает список страниц (`Page`) сайта с их путями (`path`), заголовками и шаблонами.",
+        input_schema={
+            "type": "object",
+            "properties": {"search": {"type": "string"}},
+        },
+        handler=handle_list_pages,
+    ))
+
+    def handle_get_page(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json(
+            "/api/publisher/mcp/pages/detail/",
+            params={"page_id": args.get("page_id"), "path": args.get("path")},
+        )
+        page = payload["page"]
+        lines = [
+            f"# Страница #{page['id']} — {page['title']} (`{page['path']}`)",
+            f"- Шаблон: `{page.get('layout_key') or 'page'}` · Опубликована: `{page['is_published']}`",
+            f"- Блоки ({len(page.get('blocks', []))}): "
+            + ", ".join(f"#{b['id']}:{b['block_type']}" for b in page.get("blocks", [])),
+        ]
+        return _wrap("\n".join(lines), payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_get_page",
+        title="Карточка страницы с контент-блоками",
+        description="Возвращает страницу (`Page`) по `page_id` или `path` (например `/`) вместе с полным списком её контент-блоков.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "page_id": {"type": "integer"},
+                "path": {"type": "string"},
+            },
+        },
+        handler=handle_get_page,
+    ))
+
     def handle_upsert_page(args: dict[str, Any]) -> ToolResult:
         payload, raw = _post_json(client, "/api/publisher/mcp/pages/upsert/", args)
         page = payload["page"]
@@ -215,6 +294,7 @@ def register_extension(server, client) -> None:
                 "is_published": {"type": "boolean"},
                 "in_navigation": {"type": "boolean"},
                 "blocks": {"type": "array", "items": {"type": "object"}},
+                "comment": {"type": "string"},
             },
         },
         handler=handle_upsert_page,
@@ -272,10 +352,15 @@ def register_extension(server, client) -> None:
 
     def handle_transition(args: dict[str, Any]) -> ToolResult:
         pk = int(args["publication_id"])
-        payload, raw = _post_json(
-            client, f"/api/publisher/mcp/publications/{pk}/transition/",
-            {"transition": args["transition"], "comment": args.get("comment", ""), "via": "mcp"},
-        )
+        req_body: dict[str, Any] = {
+            "transition": args["transition"],
+            "comment": args.get("comment", ""),
+            "via": "mcp",
+        }
+        for dt_key in ("publish_at", "unpublish_at"):
+            if dt_key in args:
+                req_body[dt_key] = args[dt_key]
+        payload, raw = _post_json(client, f"/api/publisher/mcp/publications/{pk}/transition/", req_body)
         pub = payload["publication"]
         body = f"Переход `{args['transition']}` выполнен: публикация `#{pub['id']}` теперь в статусе `{pub['status']}`."
         return _wrap(body, payload, raw, rest_calls=3)
@@ -283,7 +368,7 @@ def register_extension(server, client) -> None:
     server.register_tool(ToolSpec(
         name="publisher_transition_state",
         title="Перевести публикацию по редакционному маршруту FSM",
-        description="Выполняет переход статуса (`send_to_editing`, `to_draft`, `send_to_approval`, `return_to_editing`, `publish`, `unpublish`) с проверкой роли и политики MCP_PUBLISH_POLICY.",
+        description="Выполняет переход статуса (`send_to_editing`, `to_draft`, `send_to_approval`, `return_to_editing`, `publish`, `unpublish`, `archive`, `unarchive`) с поддержкой отложенной публикации `publish_at` и политики EDW_MCP_PUBLISH_POLICY.",
         input_schema={
             "type": "object",
             "required": ["publication_id", "transition"],
@@ -291,6 +376,8 @@ def register_extension(server, client) -> None:
                 "publication_id": {"type": "integer"},
                 "transition": {"type": "string"},
                 "comment": {"type": "string"},
+                "publish_at": {"type": "string"},
+                "unpublish_at": {"type": "string"},
             },
         },
         handler=handle_transition,
@@ -327,9 +414,13 @@ def register_extension(server, client) -> None:
     def handle_telemetry(args: dict[str, Any]) -> ToolResult:
         payload, raw = client.get_json("/api/publisher/mcp/telemetry/")
         routes = payload.get("routes") or {}
+        shadow = payload.get("shadow_ai") or {}
         lines = [
             f"Живая телеметрия нагрузки (хитов `{int(payload.get('hits', 0))}`, маршрутов `{len(routes)}`, "
-            f"аудитории `{payload.get('audiences')}`):"
+            f"аудитории `{payload.get('audiences')}`, MCP policy `{payload.get('mcp_publish_policy')}`):",
+            f"- Shadow AI (`AIDecisionTrace`): всего `{shadow.get('traces_total', 0)}`, парных `{shadow.get('paired_traces', 0)}`, "
+            f"gold `{shadow.get('gold_traces', 0)}`, question agreement `{shadow.get('mean_question_agreement')}`, "
+            f"term F1 `{shadow.get('term_f1')}`, layout top-1 `{shadow.get('layout_top1_agreement')}`",
         ]
         for rname, row in list(routes.items())[:15]:
             lines.append(
@@ -340,8 +431,41 @@ def register_extension(server, client) -> None:
 
     server.register_tool(ToolSpec(
         name="publisher_telemetry_report",
-        title="Сводка нагрузки веб-сервера и трафика ботов",
-        description="Возвращает метрики TTFB, числа SQL-запросов, ошибок 4xx/5xx и разбивку трафика по аудиториям (human / search / llm / rss).",
+        title="Сводка нагрузки веб-сервера, трафика ботов и Shadow Agreement Rate",
+        description="Возвращает метрики TTFB, числа SQL-запросов, ошибок 4xx/5xx, разбивку трафика по аудиториям и метрики согласия теневой модели Laya (Shadow Agreement Rate).",
         input_schema={"type": "object", "properties": {}},
         handler=handle_telemetry,
+    ))
+
+    def handle_export_dataset(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json(
+            "/api/publisher/mcp/training-dataset/",
+            params={
+                "limit": args.get("limit", 100),
+                "only_paired": "1" if args.get("only_paired") else "0",
+            },
+        )
+        summary = payload.get("summary") or {}
+        body = (
+            f"Контрастный датасет дообучения Laya (`записей={summary.get('exported_records', 0)}`, "
+            f"`hard_negatives={summary.get('total_hard_negatives', 0)}`):\n"
+            f"- Всего трасс: `{summary.get('traces_total', 0)}` · Парных (учитель+студент): `{summary.get('paired_traces', 0)}` · "
+            f"Human Gold: `{summary.get('gold_traces', 0)}`\n"
+            f"- Shadow Agreement Rate: вопросы `{summary.get('mean_question_agreement')}`, "
+            f"term F1 `{summary.get('term_f1')}`, шаблон top-1 `{summary.get('layout_top1_agreement')}`"
+        )
+        return _wrap(body, payload, raw, rest_calls=5)
+
+    server.register_tool(ToolSpec(
+        name="publisher_export_training_dataset",
+        title="Экспорт контрастного JSONL-датасета для дообучения Laya",
+        description="Выгружает контрастный датасет (`anchor`, `positives` с soft-вероятностями Jev / Human Gold и `hard_negatives` расхождений теневой Laya) и сводку Shadow Agreement Rate.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer"},
+                "only_paired": {"type": "boolean"},
+            },
+        },
+        handler=handle_export_dataset,
     ))

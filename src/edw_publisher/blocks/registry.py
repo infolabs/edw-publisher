@@ -26,7 +26,7 @@ _COMMON_ATTRS = {"class", "id", "style", "title", "role", "aria-hidden", "aria-l
                  "itemscope", "itemtype", "itemprop"}
 ALLOWED_ATTRS = {
     "*": _COMMON_ATTRS,
-    "a": {"href", "target", "data-entity-ref", "data-type"},
+    "a": {"href", "target", "data-entity-ref", "data-type", "data-video-src", "data-open-feedback"},
     "img": {"src", "alt", "width", "height", "loading"},
     "span": {"data-entity-ref"},
     "td": {"colspan", "rowspan"},
@@ -73,6 +73,48 @@ def sanitize_html(value: str) -> str:
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _BLOCK_END_RE = re.compile(r"</(p|h[1-6]|li|blockquote|tr|figcaption)>", re.I)
+_ENTITY_REF_ATTR_RE = re.compile(r'\bdata-entity-ref=["\'](\d+)["\']', re.I)
+_ENTITY_REF_LINK_RE = re.compile(
+    r'<a\b([^>]*\bdata-entity-ref=["\'](\d+)["\'][^>]*)>(.*?)</a>',
+    re.I | re.S,
+)
+
+
+def extract_entity_ref_ids(html_str: str) -> list[int]:
+    """Extract unique integer entity IDs referenced via ``data-entity-ref`` in HTML."""
+    if not html_str or "data-entity-ref" not in html_str:
+        return []
+    seen: list[int] = []
+    for raw_id in _ENTITY_REF_ATTR_RE.findall(html_str):
+        pk = int(raw_id)
+        if pk not in seen:
+            seen.append(pk)
+    return seen
+
+
+def render_entity_refs(html_str: str, entities: dict[int, Any] | None = None) -> str:
+    """Batch rewrite ``<a data-entity-ref="ID">`` links without BeautifulSoup.
+
+    * Live target in ``entities`` -> canonical ``<a href="..." class="entity-ref" data-entity-ref="ID">``.
+    * Unpublished / archived / missing target -> auto-unlinked ``<span class="entity-ref entity-ref--inactive" data-entity-ref="ID">``.
+    """
+    if not html_str or "data-entity-ref" not in html_str:
+        return html_str or ""
+    ent_map = entities or {}
+
+    def _replace(m: re.Match) -> str:
+        pk = int(m.group(2))
+        inner = m.group(3)
+        target = ent_map.get(pk)
+        if target is None:
+            return f'<span class="entity-ref entity-ref--inactive" data-entity-ref="{pk}">{inner}</span>'
+        url_fn = getattr(target, "get_detail_url", None) or getattr(target, "get_absolute_url", None)
+        href = html.escape(str(url_fn() if callable(url_fn) else "#"), quote=True)
+        title_val = getattr(target, "title", "") or getattr(target, "entity_name", "") or ""
+        title_attr = f' title="{html.escape(str(title_val), quote=True)}"' if title_val else ""
+        return f'<a href="{href}" class="entity-ref" data-entity-ref="{pk}"{title_attr}>{inner}</a>'
+
+    return _ENTITY_REF_LINK_RE.sub(_replace, html_str)
 
 
 def html_to_text(value: str) -> str:
@@ -243,6 +285,7 @@ _FAQ_ITEM = {"question": _str(500, required=True), "answer": _str(5000, required
 register(BlockType(
     "rich_text", "Текст", {"html": _str(200000, required=True)},
     to_text=lambda d: html_to_text(d["html"]), to_markdown=lambda d: html_to_markdown(d["html"]),
+    entity_ids=lambda d: extract_entity_ref_ids(d.get("html", "")),
     post_validate=_rich_post,
 ))
 register(BlockType(

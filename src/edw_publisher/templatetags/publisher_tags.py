@@ -7,10 +7,16 @@ from django.template.loader import get_template
 from django.utils.html import escape, format_html
 from django.utils.safestring import mark_safe
 
+from ..blocks import registry as block_registry
 from ..seo import jsonld as jsonld_mod
 from ..seo.site import absolute, is_canonical_host, site_settings
 
 register = template.Library()
+
+
+@register.simple_tag
+def render_rich_html(html_str, entities=None):
+    return mark_safe(block_registry.render_entity_refs(html_str or "", entities or {}))
 
 
 @register.simple_tag(takes_context=True)

@@ -18,8 +18,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .. import conf, roles
-from ..ai import compiler, service
+from ..ai import compiler, resolver, service, structural
 from ..ai.protocol import Answer, DecisionResult
+from ..blocks.loader import load_blocks
 
 
 def _entity(pk):
@@ -72,6 +73,45 @@ def enqueue_analysis(entity):
     )
 
 
+@staff_member_required
+@require_POST
+def enqueue(request, pk):
+    if not roles.has_role(request.user, roles.JOURNALIST):
+        return HttpResponseForbidden("role required")
+    entity = _entity(pk)
+    job = enqueue_analysis(entity)
+    return JsonResponse({"ok": True, "job_id": job.pk, "state": job.state})
+
+
+@staff_member_required
+@require_GET
+def job_status(request, job_id):
+    if not roles.has_role(request.user, roles.JOURNALIST):
+        return HttpResponseForbidden("role required")
+    job = get_object_or_404(_job_model(), pk=job_id)
+    report = None
+    if job.state == "done" and job.result:
+        blocks = load_blocks([job.entity_id], live_only=False).get(job.entity_id, [])
+        shape = structural.shape_slugs(blocks, "")
+        shape_ids = structural.shape_term_ids(shape)
+        accepted = [s["term_id"] for s in (job.result.get("terms") or []) if s.get("accepted")]
+        layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), limit=3)
+        report = {
+            "entity_id": job.entity_id,
+            "shape": sorted(shape),
+            "shape_term_ids": shape_ids,
+            "terms": job.result.get("terms") or [],
+            "quality": job.result.get("quality"),
+            "backend": job.backend,
+            "latency_ms": job.result.get("latency_ms"),
+            "layouts": layouts,
+        }
+    return JsonResponse(
+        {"id": job.pk, "state": job.state, "backend": job.backend, "error": job.error, "report": report},
+        json_dumps_params={"ensure_ascii": False},
+    )
+
+
 def _worker_ok(request) -> bool:
     token = (conf.ai("worker_token") or "").encode()
     got = request.META.get("HTTP_AUTHORIZATION", "").removeprefix("Bearer ").encode()
@@ -121,6 +161,26 @@ def job_result(request, job_id):
     job.backend = result.backend
     job.state = "done"
     job.save(update_fields=["result", "backend", "state", "updated_at"])
+
+    # Sync student predictions into AIDecisionTrace if a trace exists (or create one)
+    trace_model_name = conf.get("AI_TRACE_MODEL")
+    if trace_model_name:
+        Trace = apps.get_model(trace_model_name)
+        student_ans = {k: a.as_dict() for k, a in result.answers.items()}
+        trace = Trace.objects.filter(entity_id=job.entity_id).order_by("-created_at").first()
+        if trace is not None and trace.teacher_answers:
+            trace.student_backend = result.backend
+            trace.student_answers = student_ans
+            trace.agreement = service.agreement(trace.teacher_answers, student_ans)
+            trace.save(update_fields=["student_backend", "student_answers", "agreement"])
+        elif trace is None:
+            Trace.objects.create(
+                entity_id=job.entity_id,
+                term_tree_version=job.payload.get("tree_version", ""),
+                questions=job.payload.get("questions", {}),
+                student_backend=result.backend,
+                student_answers=student_ans,
+            )
     return JsonResponse({"ok": True})
 
 

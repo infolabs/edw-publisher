@@ -34,9 +34,10 @@ from edw.admin.modern import (
     parse_positive_int,
 )
 
-from . import cache as pub_cache, conf, editorial
+from . import cache as pub_cache, conf, editorial, roles
 from .blocks import registry as block_registry
 from .models.publication import COMMENT_REQUIRED
+from .seo.og import ensure_og_cover
 from .template_sandbox import (
     TemplateSandboxError,
     audit_and_compile,
@@ -44,7 +45,7 @@ from .template_sandbox import (
     inspect_filesystem_chain,
     select_filesystem_template,
 )
-from .views.public import preview_url, render_page, render_publication
+from .views.public import preview_markdown_url, preview_url, render_page, render_publication
 
 
 class BulkPublicationTransitionForm(forms.Form):
@@ -231,18 +232,57 @@ class BasePublicationAdmin(PublicationBulkTransitionMixin, ModernEntityChildAdmi
         super().save_model(request, obj, form, change)
         if not change:
             editorial.assign_author_on_create(obj, request.user)
+        ensure_og_cover(obj)
         editorial.log_event(
             obj, request.user, "update" if change else "create",
             obj.status, obj.status, via="admin",
             changed_fields={k: str(form.cleaned_data.get(k))[:120] for k in form.changed_data if k != "working_terms"},
         )
 
+    def save_related(self, request, form, formsets, change):
+        if (
+            change
+            and form.instance.pk
+            and "edw_attributes" in form.cleaned_data
+            and not roles.has_role(request.user, roles.EDITOR_IN_CHIEF)
+        ):
+            from edw.models.related import EntityRelationModel
+
+            existing_pairs = set(
+                EntityRelationModel.objects.filter(from_entity_id=form.instance.pk)
+                .values_list("term_id", "to_entity_id")
+            )
+            attrs = dict(form.cleaned_data["edw_attributes"] or {})
+            submitted = list(attrs.get("relations") or [])
+            submitted_pairs = {(int(r["term_id"]), int(r["to_entity_id"])) for r in submitted}
+            removed = existing_pairs - submitted_pairs
+            if removed:
+                for tid, to_id in sorted(removed):
+                    submitted.append({"term_id": tid, "to_entity_id": to_id})
+                attrs["relations"] = submitted
+                form.cleaned_data["edw_attributes"] = attrs
+                self.message_user(
+                    request,
+                    "Удаление связей EntityRelation доступно только главному редактору (существующие связи сохранены).",
+                    messages.WARNING,
+                )
+        super().save_related(request, form, formsets, change)
+
     def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
         if obj is not None:
+            is_live = obj.is_live()
             context["publisher_transitions"] = editorial.available_transitions(obj, request.user)
+            context["publisher_is_live"] = is_live
             context["publisher_preview_url"] = preview_url(obj)
+            context["publisher_preview_md_url"] = preview_markdown_url(obj)
             context["publisher_live_url"] = obj.get_detail_url()
-            context["publisher_md_url"] = obj.get_markdown_url()
+            context["publisher_md_url"] = obj.get_markdown_url() if is_live else preview_markdown_url(obj)
+            ev_model_name = conf.get("EDITORIAL_EVENT_MODEL")
+            if ev_model_name:
+                Event = apps.get_model(ev_model_name)
+                context["publisher_editorial_events"] = list(
+                    Event.objects.filter(entity_id=obj.pk).select_related("actor").order_by("-created_at")[:10]
+                )
         return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
 
     def response_change(self, request, obj):
@@ -544,6 +584,14 @@ class BasePersonAdmin(ModernEntityChildAdmin):
             ),
         }),
     )
+
+    def get_readonly_fields(self, request, obj=None):
+        ro = list(super().get_readonly_fields(request, obj))
+        if not roles.has_role(request.user, roles.EDITOR_IN_CHIEF):
+            for field in ("user", "role", "is_service_agent"):
+                if field not in ro:
+                    ro.append(field)
+        return tuple(ro)
 
     def get_inlines(self, request, obj=None):
         return edw_entity_inlines()

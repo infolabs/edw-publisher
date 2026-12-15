@@ -3,7 +3,11 @@
 {% block object-tools-items %}
   {% if original %}
     <li><a href="{{ publisher_preview_url }}" target="_blank" rel="noopener">Предпросмотр</a></li>
-    <li><a href="{{ publisher_live_url }}" target="_blank" rel="noopener">На сайте</a></li>
+    {% if publisher_is_live %}
+      <li><a href="{{ publisher_live_url }}" target="_blank" rel="noopener">На сайте</a></li>
+    {% else %}
+      <li><a href="{{ publisher_live_url }}" target="_blank" rel="noopener" title="Статья снята/черновик — откроется в режиме редакционного превью">На сайте (превью)</a></li>
+    {% endif %}
     <li><a href="{{ publisher_md_url }}" target="_blank" rel="noopener">Markdown (.md)</a></li>
   {% endif %}
   {{ block.super }}
@@ -13,7 +17,7 @@
   {{ block.super }}
   {% if original %}
     <fieldset class="module aligned" style="margin-top:16px;padding:12px 16px;">
-      <h2>Редакционный маршрут и ИИ-предразметка (Laya / Jev)</h2>
+      <h2>Редакционный маршрут, перелинковка и ИИ-предразметка (Laya / Jev)</h2>
 
       {% if publisher_transitions %}
         <div style="margin:10px 0 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
@@ -29,79 +33,207 @@
         </div>
       {% endif %}
 
-      <div style="border-top:1px solid #ddd;padding-top:12px;">
+      <div style="border-top:1px solid #334155;padding-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
         <button type="button" id="edwpub-ai-btn" class="button default" style="padding:7px 14px;cursor:pointer;">
           Предразметка Laya / Jev + подбор шаблона
         </button>
-        <span id="edwpub-ai-status" style="margin-left:10px;color:#555;"></span>
-        <div id="edwpub-ai-panel" style="display:none;margin-top:12px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;color:#0f172a;"></div>
+        <button type="button" id="edwpub-ai-queue-btn" class="button" style="padding:7px 14px;cursor:pointer;"
+                title="Поставить задачу в очередь pull-воркера Laya на узле neural">
+          В очередь pull-воркера Laya (neural)
+        </button>
+        <span id="edwpub-ai-status" style="margin-left:6px;opacity:0.85;"></span>
       </div>
+      <div id="edwpub-ai-panel" style="display:none;margin-top:12px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;color:#0f172a;"></div>
+
+      {# Smart entity_ref & related_incut PG16 FTS search #}
+      <div style="border-top:1px solid #334155;margin-top:14px;padding-top:12px;">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <strong>Умная перелинковка (<code>entity_ref</code> / <code>related_incut</code>):</strong>
+          <input type="text" id="edwpub-ref-q" placeholder="Фраза или название статьи (PG16 FTS + semantic_similar)..."
+                 style="min-width:320px;padding:6px 10px;">
+          <button type="button" id="edwpub-ref-btn" class="button" style="padding:6px 12px;cursor:pointer;">
+            Найти материал
+          </button>
+        </div>
+        <div id="edwpub-ref-results" style="display:none;margin-top:10px;padding:10px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;font-size:12.5px;"></div>
+      </div>
+
+      {# Recent EditorialEvent audit log #}
+      {% if publisher_editorial_events %}
+        <div style="border-top:1px solid #334155;margin-top:14px;padding-top:12px;">
+          <details>
+            <summary style="cursor:pointer;font-weight:600;">
+              Журнал редакции по материалу ({{ publisher_editorial_events|length }})
+            </summary>
+            <table style="width:100%;margin-top:8px;border-collapse:collapse;font-size:12.5px;">
+              <thead>
+                <tr>
+                  <th style="text-align:left;padding:5px 8px;">Дата</th>
+                  <th style="text-align:left;padding:5px 8px;">Участник</th>
+                  <th style="text-align:left;padding:5px 8px;">Роль / Канал</th>
+                  <th style="text-align:left;padding:5px 8px;">Действие</th>
+                  <th style="text-align:left;padding:5px 8px;">Статус</th>
+                  <th style="text-align:left;padding:5px 8px;">Комментарий</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for ev in publisher_editorial_events %}
+                  <tr>
+                    <td style="padding:5px 8px;">{{ ev.created_at|date:"d.m.Y H:i" }}</td>
+                    <td style="padding:5px 8px;">{{ ev.actor|default:"—" }}</td>
+                    <td style="padding:5px 8px;"><code>{{ ev.actor_role|default:"—" }}</code> · {{ ev.via }}</td>
+                    <td style="padding:5px 8px;"><code>{{ ev.transition }}</code></td>
+                    <td style="padding:5px 8px;">{{ ev.from_state|default:"—" }} → <strong>{{ ev.to_state|default:"—" }}</strong></td>
+                    <td style="padding:5px 8px;">{{ ev.comment|default:"—" }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </details>
+        </div>
+      {% endif %}
     </fieldset>
 
     <script>
     (function() {
       const csrf = () => (document.querySelector('[name=csrfmiddlewaretoken]') || {}).value || '';
       const btn = document.getElementById('edwpub-ai-btn');
+      const queueBtn = document.getElementById('edwpub-ai-queue-btn');
       const status = document.getElementById('edwpub-ai-status');
       const panel = document.getElementById('edwpub-ai-panel');
-      if (!btn) return;
 
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        status.textContent = 'Анализируем текст через System-One...';
-        panel.style.display = 'none';
-        try {
-          const resp = await fetch('/api/publisher/ai/analyze/{{ original.pk }}/', {
+      function renderAiReport(data) {
+        status.textContent = `Бэкенд: ${data.backend || '—'} (${data.latency_ms || 0} мс)`;
+        const terms = (data.terms || []);
+        const layouts = (data.layouts || []);
+        let html = '';
+        if (data.shape && data.shape.length) {
+          html += `<p style="margin:0 0 8px;"><strong>Структурные признаки:</strong> ${data.shape.join(', ')}</p>`;
+        }
+        html += '<p style="margin:6px 0;"><strong>Предложенные термины EDW:</strong></p><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">';
+        if (!terms.length) html += '<span>Подходящих терминов не найдено.</span>';
+        terms.forEach(t => {
+          const checked = t.accepted ? 'checked' : '';
+          html += `<label style="background:#fff;border:1px solid #cbd5e1;border-radius:4px;padding:4px 8px;">
+            <input type="checkbox" class="edwpub-term-cb" value="${t.term_id}" ${checked}>
+            ${t.name} <small style="color:#64748b;">(${((t.confidence || 0) * 100).toFixed(0)}%)</small>
+          </label>`;
+        });
+        html += '</div>';
+        if (layouts.length) {
+          html += '<p style="margin:6px 0;"><strong>Рекомендуемый шаблон вёрстки:</strong> ';
+          layouts.forEach((l, idx) => {
+            html += `<label style="margin-right:12px;"><input type="radio" name="edwpub_layout_pick" value="${l.key}" ${idx===0?'checked':''}> <code>${l.key}</code> (${l.title}, score ${(l.score).toFixed(2)})</label>`;
+          });
+          html += '</p>';
+        }
+        html += '<button type="button" id="edwpub-ai-apply" class="button" style="margin-top:8px;padding:6px 12px;cursor:pointer;">Применить выбранные термины и шаблон</button>';
+        panel.innerHTML = html;
+        panel.style.display = 'block';
+        document.getElementById('edwpub-ai-apply').addEventListener('click', async () => {
+          const ids = Array.from(panel.querySelectorAll('.edwpub-term-cb:checked')).map(el => parseInt(el.value, 10));
+          const layoutEl = panel.querySelector('input[name=edwpub_layout_pick]:checked');
+          const applyResp = await fetch('/api/publisher/ai/apply/{{ original.pk }}/', {
             method: 'POST',
-            headers: {'X-CSRFToken': csrf(), 'Accept': 'application/json'}
+            headers: {'X-CSRFToken': csrf(), 'Content-Type': 'application/json'},
+            body: JSON.stringify({term_ids: ids, layout: layoutEl ? layoutEl.value : ''})
+          });
+          if (applyResp.ok) {
+            status.textContent = 'Применено! Обновляем форму...';
+            window.location.reload();
+          }
+        });
+      }
+
+      if (btn) {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          status.textContent = 'Анализируем текст через System-One...';
+          panel.style.display = 'none';
+          try {
+            const resp = await fetch('/api/publisher/ai/analyze/{{ original.pk }}/', {
+              method: 'POST',
+              headers: {'X-CSRFToken': csrf(), 'Accept': 'application/json'}
+            });
+            renderAiReport(await resp.json());
+          } catch (err) {
+            status.textContent = 'Ошибка анализа: ' + err;
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      }
+
+      if (queueBtn) {
+        queueBtn.addEventListener('click', async () => {
+          queueBtn.disabled = true;
+          status.textContent = 'Ставим задачу в очередь pull-воркера Laya...';
+          try {
+            const resp = await fetch('/api/publisher/ai/enqueue/{{ original.pk }}/', {
+              method: 'POST',
+              headers: {'X-CSRFToken': csrf(), 'Accept': 'application/json'}
+            });
+            const qdata = await resp.json();
+            if (!qdata.job_id) throw new Error('Не получен job_id');
+            status.textContent = `Задача #${qdata.job_id} в очереди — ожидаем ответ neural...`;
+            for (let attempt = 0; attempt < 25; attempt++) {
+              await new Promise(r => setTimeout(r, 1000));
+              const poll = await fetch(`/api/publisher/ai/jobs/${qdata.job_id}/`, {headers: {'Accept': 'application/json'}});
+              const j = await poll.json();
+              if (j.state === 'done' && j.report) {
+                renderAiReport(j.report);
+                break;
+              }
+              if (j.state === 'failed') {
+                status.textContent = `Ошибка воркера: ${j.error || 'unknown'}`;
+                break;
+              }
+            }
+          } catch (err) {
+            status.textContent = 'Ошибка очереди: ' + err;
+          } finally {
+            queueBtn.disabled = false;
+          }
+        });
+      }
+
+      const refBtn = document.getElementById('edwpub-ref-btn');
+      const refInput = document.getElementById('edwpub-ref-q');
+      const refBox = document.getElementById('edwpub-ref-results');
+      if (refBtn && refInput && refBox) {
+        refBtn.addEventListener('click', async () => {
+          const q = refInput.value.trim();
+          const resp = await fetch(`/api/publisher/editorial/entity-ref-search/?q=${encodeURIComponent(q)}&exclude_id={{ original.pk }}`, {
+            headers: {'Accept': 'application/json'}
           });
           const data = await resp.json();
-          status.textContent = `Бэкенд: ${data.backend || '—'} (${data.latency_ms || 0} мс)`;
-          const terms = (data.terms || []);
-          const layouts = (data.layouts || []);
-          let html = '';
-          if (data.shape && data.shape.length) {
-            html += `<p style="margin:0 0 8px;"><strong>Структурные признаки:</strong> ${data.shape.join(', ')}</p>`;
+          const items = data.results || [];
+          if (!items.length) {
+            refBox.innerHTML = 'Подходящих опубликованных материалов не найдено.';
+            refBox.style.display = 'block';
+            return;
           }
-          html += '<p style="margin:6px 0;"><strong>Предложенные термины EDW:</strong></p><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">';
-          if (!terms.length) html += '<span>Подходящих терминов не найдено.</span>';
-          terms.forEach(t => {
-            const checked = t.accepted ? 'checked' : '';
-            html += `<label style="background:#fff;border:1px solid #cbd5e1;border-radius:4px;padding:4px 8px;">
-              <input type="checkbox" class="edwpub-term-cb" value="${t.term_id}" ${checked}>
-              ${t.name} <small style="color:#64748b;">(${(t.confidence * 100).toFixed(0)}%)</small>
-            </label>`;
-          });
-          html += '</div>';
-          if (layouts.length) {
-            html += '<p style="margin:6px 0;"><strong>Рекомендуемый шаблон вёрстки:</strong> ';
-            layouts.forEach((l, idx) => {
-              html += `<label style="margin-right:12px;"><input type="radio" name="edwpub_layout_pick" value="${l.key}" ${idx===0?'checked':''}> <code>${l.key}</code> (${l.title}, score ${(l.score).toFixed(2)})</label>`;
+          refBox.innerHTML = items.map(it => {
+            const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+            const incutJson = JSON.stringify({publication_ids: [it.id], side: 'auto'});
+            return `<div style="padding:6px 0;border-bottom:1px solid #1e293b;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;">
+              <div><strong>#${it.id}</strong> · ${esc(it.title)} <small style="color:#94a3b8;">[${esc(it.source)} · ${esc(it.section_path)}]</small><br>
+              <code style="color:#38bdf8;">${esc(it.html_snippet)}</code></div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="button" data-copy="${esc(it.html_snippet)}" style="padding:3px 8px;font-size:11.5px;">Копировать &lt;a data-entity-ref&gt;</button>
+                <button type="button" class="button" data-copy="${esc(incutJson)}" style="padding:3px 8px;font-size:11.5px;">JSON врезки</button>
+              </div>
+            </div>`;
+          }).join('');
+          refBox.style.display = 'block';
+          refBox.querySelectorAll('[data-copy]').forEach(b => {
+            b.addEventListener('click', () => {
+              if (navigator.clipboard) navigator.clipboard.writeText(b.getAttribute('data-copy'));
+              b.textContent = '✓ Скопировано';
             });
-            html += '</p>';
-          }
-          html += '<button type="button" id="edwpub-ai-apply" class="button" style="margin-top:8px;padding:6px 12px;cursor:pointer;">Применить выбранные термины и шаблон</button>';
-          panel.innerHTML = html;
-          panel.style.display = 'block';
-          document.getElementById('edwpub-ai-apply').addEventListener('click', async () => {
-            const ids = Array.from(panel.querySelectorAll('.edwpub-term-cb:checked')).map(el => parseInt(el.value, 10));
-            const layoutEl = panel.querySelector('input[name=edwpub_layout_pick]:checked');
-            const applyResp = await fetch('/api/publisher/ai/apply/{{ original.pk }}/', {
-              method: 'POST',
-              headers: {'X-CSRFToken': csrf(), 'Content-Type': 'application/json'},
-              body: JSON.stringify({term_ids: ids, layout: layoutEl ? layoutEl.value : ''})
-            });
-            if (applyResp.ok) {
-              status.textContent = 'Применено! Обновляем форму...';
-              window.location.reload();
-            }
           });
-        } catch (err) {
-          status.textContent = 'Ошибка анализа: ' + err;
-        } finally {
-          btn.disabled = false;
-        }
-      });
+        });
+      }
     })();
     </script>
   {% endif %}

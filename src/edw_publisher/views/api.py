@@ -20,15 +20,18 @@ from django.db import transaction
 from django.db.models import Q
 from django.http import HttpRequest, JsonResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .. import conf, editorial, related, roles
-from ..ai import compiler, resolver, service as ai_service, structural
+from ..ai import compiler, dataset as ai_dataset, resolver, service as ai_service, structural
 from ..blocks import registry as block_registry
 from ..blocks.loader import blocks_text, load_blocks
 from ..cache import invalidate_entity
 from ..seo import geo, jsonld
+from ..seo.og import ensure_og_cover
 from ..seo.site import absolute
 from .public import _first_image_url, _term_names, preview_url
 
@@ -122,6 +125,9 @@ def _serialize_pub(pub, request: HttpRequest, include_blocks: bool = False) -> d
         "origin_source": pub.origin_source,
         "published_at": pub.published_at.isoformat() if pub.published_at else None,
         "publish_at": pub.publish_at.isoformat() if pub.publish_at else None,
+        "unpublish_at": pub.unpublish_at.isoformat() if pub.unpublish_at else None,
+        "archived_at": pub.archived_at.isoformat() if pub.archived_at else None,
+        "og_image_url": absolute(pub.og_image_path, request) if pub.og_image_path else None,
         "updated_at": pub.updated_at.isoformat() if pub.updated_at else None,
         "terms": list(pub.terms.values("id", "slug", "name", "path")),
         "available_transitions": editorial.available_transitions(pub, request.user),
@@ -323,6 +329,19 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
             if "key_facts" in body and isinstance(body["key_facts"], list):
                 pub.key_facts = body["key_facts"]
                 changed["key_facts"] = len(pub.key_facts)
+            for dt_field in ("publish_at", "unpublish_at"):
+                if dt_field in body:
+                    raw_dt = body[dt_field]
+                    if raw_dt in (None, ""):
+                        setattr(pub, dt_field, None)
+                    else:
+                        parsed_dt = parse_datetime(str(raw_dt))
+                        if parsed_dt is None:
+                            raise ValueError(f"Некорректный ISO-8601 формат даты в '{dt_field}'.")
+                        if timezone.is_naive(parsed_dt):
+                            parsed_dt = timezone.make_aware(parsed_dt)
+                        setattr(pub, dt_field, parsed_dt)
+                    changed[dt_field] = str(raw_dt or "")
 
             pub.full_clean()
             pub.save()
@@ -357,12 +376,76 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
         ai_service.apply_analysis(pub, analysis)
         pub.refresh_from_db()
 
+    ensure_og_cover(pub)
     invalidate_entity(pub)
     return _json_ok({
         "created": created,
         "publication": _serialize_pub(pub, request, include_blocks=True),
         "analysis": analysis,
     }, status=201 if created else 200)
+
+
+def _serialize_page(page, request: HttpRequest, include_blocks: bool = False) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": page.pk,
+        "title": page.title,
+        "menu_title": page.menu_title,
+        "slug": page.slug,
+        "parent_id": page.parent_id,
+        "path": page.path,
+        "url": absolute(page.path, request),
+        "markdown_url": absolute(f"{page.path}index.md", request),
+        "position": page.position,
+        "in_navigation": page.in_navigation,
+        "is_published": page.is_published,
+        "active": page.active,
+        "lead": page.lead,
+        "geo_summary": page.geo_summary,
+        "key_facts": page.key_facts,
+        "layout_key": page.layout_key,
+        "terms": list(page.terms.values("id", "slug", "name", "path")),
+    }
+    if include_blocks:
+        Block = _model("BLOCK_MODEL")
+        data["blocks"] = [
+            {
+                "id": b.pk,
+                "position": b.position,
+                "block_type": b.block_type,
+                "data": b.data,
+                "skip_routing": b.skip_routing,
+            }
+            for b in Block.objects.filter(entity_id=page.pk).order_by("position", "id")
+        ]
+    return data
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def list_pages(request: HttpRequest) -> JsonResponse:
+    Page = _model("PAGE_MODEL")
+    qs = Page.objects.all().order_by("path", "id")
+    search = (request.GET.get("search") or "").strip()
+    if search:
+        qs = qs.filter(Q(title__icontains=search) | Q(path__icontains=search) | Q(menu_title__icontains=search))
+    items = [_serialize_page(p, request, include_blocks=False) for p in qs[:200]]
+    return _json_ok({"count": len(items), "results": items})
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def get_page(request: HttpRequest) -> JsonResponse:
+    Page = _model("PAGE_MODEL")
+    raw_id = (request.GET.get("page_id") or request.GET.get("id") or "").strip()
+    raw_path = (request.GET.get("path") or "").strip()
+    if raw_id and raw_id.isdigit():
+        page = get_object_or_404(Page, pk=int(raw_id))
+    elif raw_path:
+        norm_path = "/" if raw_path == "/" else "/" + raw_path.strip("/") + "/"
+        page = get_object_or_404(Page, path=norm_path)
+    else:
+        return _json_error("Укажите 'page_id' или 'path' страницы (например '/').", status=400)
+    return _json_ok({"page": _serialize_page(page, request, include_blocks=True)})
 
 
 @editorial_api(roles.EDITOR)
@@ -409,20 +492,19 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
                 tids = _resolve_term_ids(body["terms"])
                 if tids:
                     page.terms.add(*tids)
+            editorial.log_event(
+                page, request.user, "create" if created else "update",
+                "page", "page",
+                comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
+                changed_fields={"path": page.path, "blocks_updated": "blocks" in body},
+            )
     except (ValidationError, ValueError) as exc:
         return _json_error(str(exc), status=400)
 
     invalidate_entity(page)
     return _json_ok({
         "created": created,
-        "page": {
-            "id": page.pk,
-            "title": page.title,
-            "path": page.path,
-            "url": absolute(page.path, request),
-            "is_published": page.is_published,
-            "layout_key": page.layout_key,
-        },
+        "page": _serialize_page(page, request, include_blocks=True),
     }, status=201 if created else 200)
 
 
@@ -497,9 +579,40 @@ def transition_publication(request: HttpRequest, pk: int) -> JsonResponse:
 
     transition_name = str(body.get("transition") or "").strip()
     if not transition_name:
-        return _json_error("Укажите 'transition' (например send_to_editing, send_to_approval, publish).")
+        return _json_error("Укажите 'transition' (например send_to_editing, send_to_approval, publish, archive).")
     Pub = _model("PUBLICATION_MODEL")
     pub = get_object_or_404(Pub, pk=pk)
+
+    # Optional scheduled publish_at / unpublish_at update before transition
+    schedule_updates: list[str] = []
+    for dt_field in ("publish_at", "unpublish_at"):
+        if dt_field in body:
+            raw_dt = body[dt_field]
+            if raw_dt in (None, ""):
+                setattr(pub, dt_field, None)
+            else:
+                parsed_dt = parse_datetime(str(raw_dt))
+                if parsed_dt is None:
+                    return _json_error(f"Некорректный ISO-8601 формат в '{dt_field}'.", status=400)
+                if timezone.is_naive(parsed_dt):
+                    parsed_dt = timezone.make_aware(parsed_dt)
+                setattr(pub, dt_field, parsed_dt)
+            schedule_updates.append(dt_field)
+    if schedule_updates:
+        pub.save(update_fields=schedule_updates)
+
+    if transition_name in ("archive", "unarchive"):
+        if not roles.has_role(request.user, roles.EDITOR_IN_CHIEF):
+            return _json_error("Архивация доступна только главному редактору.", status=403)
+        pub.archived_at = timezone.now() if transition_name == "archive" else None
+        pub.save(update_fields=["archived_at"])
+        editorial.log_event(
+            pub, request.user, transition_name, pub.status, pub.status,
+            comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
+        )
+        invalidate_entity(pub)
+        return _json_ok({"publication": _serialize_pub(pub, request, include_blocks=False)})
+
     try:
         editorial.run_transition(
             pub, transition_name, request.user,
@@ -610,9 +723,34 @@ def geo_audit(request: HttpRequest) -> JsonResponse:
 
 @editorial_api(roles.JOURNALIST)
 @require_GET
+def entity_ref_search(request: HttpRequest) -> JsonResponse:
+    q = (request.GET.get("q") or "").strip()
+    raw_excl = (request.GET.get("exclude_id") or "").strip()
+    excl = int(raw_excl) if raw_excl.isdigit() else None
+    limit = max(1, min(int(request.GET.get("limit") or 10), 25))
+    results = related.search_entity_refs(q, exclude_pk=excl, limit=limit)
+    return _json_ok({"count": len(results), "results": results})
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
 def telemetry(request: HttpRequest) -> JsonResponse:
     from ..telemetry import live_snapshot
 
     Rollup = _model("TELEMETRY_MODEL")
     rollups_count = Rollup.objects.count() if Rollup else 0
-    return _json_ok({"rollups_in_db": rollups_count, **live_snapshot()})
+    return _json_ok({
+        "rollups_in_db": rollups_count,
+        "mcp_publish_policy": editorial.effective_mcp_publish_policy(),
+        "shadow_ai": ai_dataset.shadow_summary(),
+        **live_snapshot(),
+    })
+
+
+@editorial_api(roles.EDITOR)
+@require_GET
+def training_dataset(request: HttpRequest) -> JsonResponse:
+    limit = max(1, min(int(request.GET.get("limit") or 200), 1000))
+    only_paired = (request.GET.get("only_paired") or "").lower() in ("1", "true", "yes")
+    bundle = ai_dataset.export_training_dataset(limit=limit, only_paired_or_gold=only_paired)
+    return _json_ok(bundle)

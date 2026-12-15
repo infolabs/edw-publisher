@@ -35,6 +35,16 @@ DEFAULTS: dict[str, Any] = {
     "ALLOW_DB_TEMPLATES": True,
     # Schema.org type of publications: Article | NewsArticle | TechArticle
     "ARTICLE_TYPE": "Article",
+    # Branded Pillow social OG covers (1200x630).
+    "OG_IMAGE": {
+        "enabled": True,
+        "default_preset": "dark",
+        "brand_label": "",
+        "font_bold": "",
+        "font_regular": "",
+    },
+    # Optional editorial FSM e-mail notifications via django-post-office.
+    "EDITORIAL_NOTIFICATIONS": False,
     # AI (System One / System Two).
     "AI": {
         "enabled": True,

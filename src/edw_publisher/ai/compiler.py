@@ -92,16 +92,17 @@ def compile_questions(roots, with_quality: bool = True, budget: int | None = Non
             return
         if term.semantic_rule == TermModel.XOR_RULE:
             leaves = _leaf_children(term, 2) or children
-            key = f"t{term.pk}"
-            criteria = {c.slug or f"t{c.pk}": _describe(c) for c in leaves}
-            questions[key] = Question("choice", f"Выбери вариант для «{term.name}»", criteria)
-            slots[key] = TermSlot(
-                key, "choice",
-                {(c.slug or f"t{c.pk}"): c.pk for c in leaves},
-                {c.pk: c.name for c in leaves},
-                {c.pk: c.slug for c in leaves},
-            )
-            return
+            if len(leaves) >= 2:
+                key = f"t{term.pk}"
+                criteria = {c.slug or f"t{c.pk}": _describe(c) for c in leaves}
+                questions[key] = Question("choice", f"Выбери вариант для «{term.name}»", criteria)
+                slots[key] = TermSlot(
+                    key, "choice",
+                    {(c.slug or f"t{c.pk}"): c.pk for c in leaves},
+                    {c.pk: c.name for c in leaves},
+                    {c.pk: c.slug for c in leaves},
+                )
+                return
         for child in children:
             if len(questions) >= budget:
                 break

@@ -6,6 +6,9 @@ human-gold AI trace on publication.
 """
 from __future__ import annotations
 
+import logging
+import os
+
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -13,6 +16,9 @@ from django_fsm import can_proceed, has_transition_perm
 
 from . import conf, roles
 from .models.publication import COMMENT_REQUIRED, PUBLISHED
+from .seo.og import ensure_og_cover
+
+log = logging.getLogger(__name__)
 
 # Relation term slugs are the legacy Alder ones, so migrated relations keep working.
 REL_OWNER = "publication-owner"
@@ -63,6 +69,38 @@ def available_transitions(entity, user) -> list[dict]:
     return out
 
 
+def effective_mcp_publish_policy() -> str:
+    env_val = (os.environ.get("EDW_MCP_PUBLISH_POLICY") or "").strip()
+    if env_val in ("draft_only", "allow_publish"):
+        return env_val
+    return conf.get("MCP_PUBLISH_POLICY") or "draft_only"
+
+
+def _notify_transition(entity, actor, transition_name: str, from_state: str, to_state: str, comment: str) -> None:
+    if not conf.get("EDITORIAL_NOTIFICATIONS") or not apps.is_installed("post_office"):
+        return
+    try:
+        from post_office import mail
+
+        owners = entity.get_forward_related_entities(REL_OWNER)
+        recipients = [
+            p.user.email
+            for p in owners
+            if getattr(p, "user", None) and getattr(p.user, "email", "") and p.user_id != getattr(actor, "pk", None)
+        ]
+        if not recipients:
+            return
+        subject = f"[Редакция] Материал #{entity.pk} «{getattr(entity, 'title', '')[:60]}»: {from_state} → {to_state}"
+        body = (
+            f"Переход: {transition_name} ({from_state} → {to_state})\n"
+            f"Инициатор: {actor}\n"
+            f"Комментарий: {comment or '—'}\n"
+        )
+        mail.send(recipients, subject=subject, message=body, priority="medium")
+    except Exception as exc:  # pragma: no cover
+        log.info("editorial notification skipped: %s", exc)
+
+
 def run_transition(entity, name: str, user, comment: str = "", via: str = "admin"):
     method = getattr(entity, name, None)
     if method is None or not hasattr(method, "_django_fsm"):
@@ -71,7 +109,7 @@ def run_transition(entity, name: str, user, comment: str = "", via: str = "admin
         raise ValidationError(f"Переход «{name}» недоступен из статуса «{entity.status}»")
     if not has_transition_perm(method, user):
         raise PermissionDenied(f"Недостаточно прав для перехода «{name}»")
-    if via == "mcp" and name == "publish" and conf.get("MCP_PUBLISH_POLICY") != "allow_publish":
+    if via == "mcp" and name == "publish" and effective_mcp_publish_policy() != "allow_publish":
         raise PermissionDenied("Политика MCP запрещает публикацию (draft_only)")
     if name in COMMENT_REQUIRED and not (comment or "").strip():
         raise ValidationError("Для этого перехода нужен комментарий")
@@ -82,7 +120,9 @@ def run_transition(entity, name: str, user, comment: str = "", via: str = "admin
         entity.save()
         log_event(entity, user, name, from_state, entity.status, comment, via)
         _assign_people(entity, user, name, from_state)
+    _notify_transition(entity, user, name, from_state, entity.status, comment)
     if entity.status == PUBLISHED:
+        ensure_og_cover(entity)
         from .ai.service import record_gold
 
         record_gold(entity)

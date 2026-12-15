@@ -24,6 +24,7 @@ class RenderedBlock:
     files: dict[int, Any] = field(default_factory=dict)
     entities: dict[int, Any] = field(default_factory=dict)
     index: int = 0
+    incut_side: str = "right"
 
     @property
     def spec(self):
@@ -69,14 +70,25 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
             entities = {k: v for k, v in entities.items() if not hasattr(v, "is_live") or v.is_live()}
 
     result: dict[int, list[RenderedBlock]] = {i: [] for i in ids}
+    incut_counts: dict[int, int] = {i: 0 for i in ids}
     for row in rows:
         spec = known.get(row.block_type)
         if not spec:
             continue
         lst = result[row.entity_id]
+        incut_side = "right"
+        if row.block_type == "related_incut":
+            req_side = (row.data or {}).get("side") or "auto"
+            if req_side == "auto":
+                seq = incut_counts[row.entity_id]
+                incut_side = "right" if (seq % 2 == 0) else "left"
+                incut_counts[row.entity_id] = seq + 1
+            else:
+                incut_side = req_side
         lst.append(RenderedBlock(
             id=row.pk, position=row.position, block_type=row.block_type, data=row.data,
             template=spec.template, files=files, entities=entities, index=len(lst),
+            incut_side=incut_side,
         ))
     return result
 
@@ -94,4 +106,6 @@ def referenced_publication_ids(blocks: list[RenderedBlock]) -> list[int]:
     for b in blocks:
         if b.block_type == "related_incut":
             out.extend(b.data.get("publication_ids") or [])
+        elif b.block_type == "rich_text":
+            out.extend(registry.extract_entity_ref_ids((b.data or {}).get("html", "")))
     return out

@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from django.utils import timezone
 
+from ..blocks import registry as block_registry
 from ..blocks.loader import RenderedBlock, blocks_text
 from ..seo.site import absolute, site_name, site_settings, site_url
 
@@ -51,7 +52,7 @@ def block_html(b: RenderedBlock, request=None, figure_min_width: int = 0) -> str
     """Minimal semantic HTML of a block for <content:encoded> / <yandex:full-text>."""
     d = b.data
     if b.block_type == "rich_text":
-        return d["html"]
+        return block_registry.render_entity_refs(d["html"], b.entities)
     if b.block_type == "markdown":
         return "".join(f"<p>{escape(p)}</p>" for p in d["text"].split("\n\n") if p.strip())
     if b.block_type == "figure":

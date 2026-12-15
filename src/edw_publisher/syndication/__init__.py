@@ -30,6 +30,10 @@ def render_feed(feed, request=None) -> tuple[str, str]:
     adapter = get_adapter(feed.adapter_key)
     if cached is None:
         items = select_items(feed)
+        if feed.adapter_key == "yandex_news" and items:
+            from ..related import populate_feed_related
+
+            populate_feed_related(items, limit=10)
         blocks_map = load_blocks([p.pk for p in items])
         cached = adapter.render(feed, items, blocks_map, request)
         cache.set(key, cached, 600)

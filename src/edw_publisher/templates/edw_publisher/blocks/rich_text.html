@@ -1,1 +1,1 @@
-<div class="blk blk-text">{{ data.html|safe }}</div>
+{% load publisher_tags %}<div class="blk blk-text">{% render_rich_html data.html entities %}</div>

@@ -1,0 +1,302 @@
+"""Contrastive distillation dataset exporter & Shadow Agreement Rate analytics.
+
+Combines three signals recorded in ``AIDecisionTrace``:
+* ``gold``   — editor-in-chief approved terms & layout on published articles;
+* ``silver`` — calibrated soft probabilities from teacher ``Jev`` (Choice/Noul/Score);
+* ``shadow`` — predictions of student ``Laya`` (for hard-negative mining & agreement).
+"""
+from __future__ import annotations
+
+import json
+import math
+from typing import Any
+
+from django.apps import apps
+
+from .. import conf
+from ..blocks.loader import load_blocks
+from . import compiler, resolver, service, structural
+
+
+def _model(key: str):
+    name = conf.get(key)
+    return apps.get_model(name) if name else None
+
+
+def _safe_kl_bernoulli(p: float, q: float) -> float:
+    eps = 1e-4
+    p = min(1.0 - eps, max(eps, float(p)))
+    q = min(1.0 - eps, max(eps, float(q)))
+    return p * math.log(p / q) + (1.0 - p) * math.log((1.0 - p) / (1.0 - q))
+
+
+def _safe_kl_categorical(p_map: dict[str, float], q_map: dict[str, float]) -> float:
+    eps = 1e-4
+    keys = sorted(set(p_map) | set(q_map))
+    if not keys:
+        return 0.0
+    p_vals = [max(eps, float(p_map.get(k, 0.0))) for k in keys]
+    q_vals = [max(eps, float(q_map.get(k, 0.0))) for k in keys]
+    ps = sum(p_vals)
+    qs = sum(q_vals)
+    return sum((pv / ps) * math.log((pv / ps) / (qv / qs)) for pv, qv in zip(p_vals, q_vals))
+
+
+def _accepted_terms_from_answers(answers: dict[str, dict], slots: dict[str, compiler.TermSlot],
+                                 min_conf: float, noul_threshold: float = 0.5) -> set[int]:
+    out: set[int] = set()
+    for qkey, slot in slots.items():
+        ans = answers.get(qkey)
+        if not ans:
+            continue
+        if slot.kind == "choice":
+            ch = ans.get("choice")
+            if ch in slot.term_ids:
+                probs = ans.get("probabilities") or {}
+                prob = float(probs.get(ch, ans.get("confidence") or 0.0))
+                if prob >= min_conf:
+                    out.add(slot.term_ids[ch])
+        elif slot.kind == "noul" and ans.get("noul") is not None:
+            if float(ans["noul"]) >= noul_threshold:
+                out.add(slot.term_ids["yes"])
+    return out
+
+
+def shadow_summary() -> dict[str, Any]:
+    """Compute live Shadow Agreement Rate, term micro-F1, and layout top-1 match rate."""
+    Trace = _model("AI_TRACE_MODEL")
+    if Trace is None:
+        return {"traces_total": 0, "paired_traces": 0}
+
+    traces = list(Trace.objects.all().order_by("-created_at")[:500])
+    total = len(traces)
+    if not total:
+        return {
+            "traces_total": 0,
+            "paired_traces": 0,
+            "gold_traces": 0,
+            "mean_question_agreement": None,
+            "term_f1": None,
+            "layout_top1_agreement": None,
+        }
+
+    roots = compiler.resolve_roots()
+    _questions, slots = compiler.compile_questions(roots)
+    slot_term_universe = {
+        tid for slot in slots.values() for tid in slot.term_ids.values()
+    }
+    min_conf = float(conf.ai("min_confidence") or 0.55)
+
+    paired = 0
+    gold_count = 0
+    q_agreements: list[float] = []
+    tp = fp = fn = 0
+    layout_hits = 0
+    layout_compared = 0
+
+    entity_ids = list({t.entity_id for t in traces})
+    bmap = load_blocks(entity_ids, live_only=False)
+
+    for tr in traces:
+        if tr.gold_at:
+            gold_count += 1
+        if not (tr.teacher_answers and tr.student_answers):
+            continue
+        paired += 1
+        ag = tr.agreement if tr.agreement is not None else service.agreement(tr.teacher_answers, tr.student_answers)
+        if ag is not None:
+            q_agreements.append(float(ag))
+
+        student_terms = _accepted_terms_from_answers(tr.student_answers, slots, min_conf)
+        if tr.gold_terms:
+            ref_terms = set(int(i) for i in tr.gold_terms) & slot_term_universe
+        else:
+            ref_terms = _accepted_terms_from_answers(tr.teacher_answers, slots, min_conf)
+
+        tp += len(student_terms & ref_terms)
+        fp += len(student_terms - ref_terms)
+        fn += len(ref_terms - student_terms)
+
+        blocks = bmap.get(tr.entity_id, [])
+        shape_ids = structural.shape_term_ids(structural.shape_slugs(blocks, ""))
+        stu_ranked = resolver.rank_layouts(sorted(student_terms | set(shape_ids)), limit=1)
+        stu_layout = stu_ranked[0]["key"] if stu_ranked else conf.get("DEFAULT_LAYOUT")
+
+        if tr.gold_layout:
+            ref_layout = tr.gold_layout
+        else:
+            ref_ranked = resolver.rank_layouts(sorted(ref_terms | set(shape_ids)), limit=1)
+            ref_layout = ref_ranked[0]["key"] if ref_ranked else conf.get("DEFAULT_LAYOUT")
+
+        if stu_layout and ref_layout:
+            layout_compared += 1
+            if stu_layout == ref_layout:
+                layout_hits += 1
+
+    denom = 2 * tp + fp + fn
+    term_f1 = round((2 * tp) / denom, 3) if denom > 0 else (1.0 if paired > 0 else None)
+    mean_q = round(sum(q_agreements) / len(q_agreements), 3) if q_agreements else None
+    layout_acc = round(layout_hits / layout_compared, 3) if layout_compared > 0 else None
+
+    return {
+        "traces_total": total,
+        "paired_traces": paired,
+        "gold_traces": gold_count,
+        "mean_question_agreement": mean_q,
+        "term_f1": term_f1,
+        "layout_top1_agreement": layout_acc,
+        "micro_counts": {"tp": tp, "fp": fp, "fn": fn},
+    }
+
+
+def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = False) -> dict[str, Any]:
+    """Build contrastive distillation records (`anchor`, `positives`, `hard_negatives`) + summary."""
+    Trace = _model("AI_TRACE_MODEL")
+    Pub = _model("PUBLICATION_MODEL")
+    if Trace is None or Pub is None:
+        return {"summary": shadow_summary(), "records": [], "jsonl": ""}
+
+    roots = compiler.resolve_roots()
+    _questions, slots = compiler.compile_questions(roots)
+    min_conf = float(conf.ai("min_confidence") or 0.55)
+
+    # Latest trace per entity
+    seen_entities: set[int] = set()
+    latest_traces = []
+    for tr in Trace.objects.all().order_by("-created_at"):
+        if tr.entity_id in seen_entities:
+            continue
+        if only_paired_or_gold and not (tr.gold_terms or (tr.teacher_answers and tr.student_answers)):
+            continue
+        seen_entities.add(tr.entity_id)
+        latest_traces.append(tr)
+        if len(latest_traces) >= limit:
+            break
+
+    pubs = {p.pk: p for p in Pub.objects.filter(pk__in=[t.entity_id for t in latest_traces])}
+    bmap = load_blocks(list(pubs.keys()), live_only=False)
+
+    records: list[dict[str, Any]] = []
+    for tr in latest_traces:
+        pub = pubs.get(tr.entity_id)
+        if pub is None:
+            continue
+        blocks = bmap.get(pub.pk, [])
+        state = service.build_state(pub, blocks)
+        has_gold = bool(tr.gold_terms)
+        gold_set = {int(i) for i in (tr.gold_terms or [])}
+
+        positives: list[dict[str, Any]] = []
+        hard_negatives: list[dict[str, Any]] = []
+        kl_values: list[float] = []
+
+        for qkey, slot in slots.items():
+            t_ans = (tr.teacher_answers or {}).get(qkey) or {}
+            s_ans = (tr.student_answers or {}).get(qkey) or {}
+
+            if slot.kind == "noul":
+                tid = slot.term_ids["yes"]
+                tslug = (slot.slugs or {}).get(tid, "")
+                t_prob = float(t_ans.get("noul")) if t_ans.get("noul") is not None else None
+                s_prob = float(s_ans.get("noul")) if s_ans.get("noul") is not None else None
+                is_pos = (tid in gold_set) if has_gold else bool(t_prob is not None and t_prob >= 0.5)
+                target_prob = (1.0 if is_pos else 0.0) if has_gold else (t_prob if t_prob is not None else 0.0)
+                if s_prob is not None and (has_gold or t_prob is not None):
+                    kl = _safe_kl_bernoulli(target_prob, s_prob)
+                    kl_values.append(kl)
+                else:
+                    kl = 0.0
+
+                if is_pos:
+                    positives.append({
+                        "question": qkey,
+                        "kind": "noul",
+                        "term_id": tid,
+                        "slug": tslug,
+                        "soft_prob": round(t_prob if t_prob is not None else 1.0, 4),
+                    })
+                elif s_prob is not None and s_prob >= 0.5:
+                    hard_negatives.append({
+                        "question": qkey,
+                        "kind": "noul_false_positive",
+                        "term_id": tid,
+                        "slug": tslug,
+                        "student_prob": round(s_prob, 4),
+                        "teacher_prob": round(t_prob, 4) if t_prob is not None else 0.0,
+                        "divergence_weight": round(max(0.1, kl), 4),
+                    })
+
+            elif slot.kind == "choice":
+                t_probs = t_ans.get("probabilities") or {}
+                s_probs = s_ans.get("probabilities") or {}
+                if t_probs and s_probs:
+                    kl = _safe_kl_categorical(t_probs, s_probs)
+                    kl_values.append(kl)
+                else:
+                    kl = 0.0
+
+                chosen_opt = None
+                if has_gold:
+                    for opt_key, tid in slot.term_ids.items():
+                        if tid in gold_set:
+                            chosen_opt = opt_key
+                            break
+                if chosen_opt is None and t_ans.get("choice") in slot.term_ids:
+                    chosen_opt = t_ans["choice"]
+
+                if chosen_opt and chosen_opt in slot.term_ids:
+                    pos_tid = slot.term_ids[chosen_opt]
+                    positives.append({
+                        "question": qkey,
+                        "kind": "choice",
+                        "option": chosen_opt,
+                        "term_id": pos_tid,
+                        "slug": (slot.slugs or {}).get(pos_tid, chosen_opt),
+                        "soft_prob": round(float(t_probs.get(chosen_opt, t_ans.get("confidence") or 1.0)), 4),
+                        "distribution": {k: round(float(v), 4) for k, v in t_probs.items()} if t_probs else None,
+                    })
+                    stu_choice = s_ans.get("choice")
+                    if stu_choice and stu_choice != chosen_opt and stu_choice in slot.term_ids:
+                        neg_tid = slot.term_ids[stu_choice]
+                        hard_negatives.append({
+                            "question": qkey,
+                            "kind": "xor_sibling_confusion",
+                            "wrong_option": stu_choice,
+                            "correct_option": chosen_opt,
+                            "term_id": neg_tid,
+                            "slug": (slot.slugs or {}).get(neg_tid, stu_choice),
+                            "student_prob": round(float(s_probs.get(stu_choice, s_ans.get("confidence") or 0.5)), 4),
+                            "divergence_weight": round(max(0.25, kl), 4),
+                        })
+
+        shape_ids = structural.shape_term_ids(structural.shape_slugs(blocks, pub.lead))
+        pos_term_ids = {p["term_id"] for p in positives}
+        target_layout = tr.gold_layout
+        if not target_layout:
+            ranked = resolver.rank_layouts(sorted(pos_term_ids | set(shape_ids)), limit=1)
+            target_layout = ranked[0]["key"] if ranked else (pub.effective_layout or conf.get("DEFAULT_LAYOUT"))
+
+        records.append({
+            "trace_id": tr.pk,
+            "entity_id": pub.pk,
+            "term_tree_version": tr.term_tree_version,
+            "label_source": "gold" if has_gold else f"silver:{tr.teacher_backend or 'unknown'}",
+            "teacher_backend": tr.teacher_backend,
+            "student_backend": tr.student_backend,
+            "agreement": tr.agreement,
+            "mean_kl": round(sum(kl_values) / len(kl_values), 4) if kl_values else None,
+            "anchor": state,
+            "positives": positives,
+            "hard_negatives": hard_negatives,
+            "target_layout": target_layout,
+        })
+
+    jsonl = "\n".join(json.dumps(r, ensure_ascii=False) for r in records)
+    summary = shadow_summary()
+    summary["exported_records"] = len(records)
+    summary["total_hard_negatives"] = sum(len(r["hard_negatives"]) for r in records)
+    return {
+        "summary": summary,
+        "records": records,
+        "jsonl": jsonl,
+    }

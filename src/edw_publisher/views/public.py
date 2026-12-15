@@ -17,10 +17,11 @@ from django.http import Http404, HttpResponse, HttpResponsePermanentRedirect, Js
 from django.shortcuts import get_object_or_404, render
 from django.template import TemplateDoesNotExist
 from django.template.loader import select_template
+from django.utils import timezone
 from django.utils.cache import patch_vary_headers
 from django.views.decorators.http import require_POST
 
-from .. import conf, related
+from .. import conf, related, roles
 from ..blocks.loader import blocks_text, load_blocks, referenced_publication_ids
 from ..feedback import FeedbackForm
 from ..seo import geo, jsonld
@@ -40,10 +41,21 @@ def _wants_markdown(request) -> bool:
     return "text/markdown" in accept and "text/html" not in accept
 
 
-def _markdown_response(text: str) -> HttpResponse:
+def _can_staff_preview(request) -> bool:
+    user = getattr(request, "user", None)
+    return bool(
+        user is not None
+        and getattr(user, "is_authenticated", False)
+        and (getattr(user, "is_staff", False) or roles.has_role(user, roles.JOURNALIST))
+    )
+
+
+def _markdown_response(text: str, *, private_preview: bool = False) -> HttpResponse:
     resp = HttpResponse(text, content_type="text/markdown; charset=utf-8")
-    patch_vary_headers(resp, ["Accept"])
-    resp["X-Robots-Tag"] = "noindex"  # mirrors are for LLM retrieval; HTML is canonical
+    patch_vary_headers(resp, ["Accept", "Cookie"] if private_preview else ["Accept"])
+    resp["X-Robots-Tag"] = "noindex, nofollow" if private_preview else "noindex"
+    if private_preview:
+        resp["Cache-Control"] = "private, no-store"
     return resp
 
 
@@ -120,10 +132,12 @@ def publication_context(request, pub, preview: bool = False) -> dict:
     has_media = any(b.block_type in ("figure", "gallery", "embed") for b in blocks)
     read_also = related.read_also(pub, registry, limit=6)
     read_also = read_also[: related.adaptive_readalso_limit(text_len, has_media, len(read_also))]
-    more = related.more_in_section(pub, registry, limit=4)
+    related_datamarts = related.related_datamart_sections(pub, registry, per_mart=4)
+    more = [] if related_datamarts else related.more_in_section(pub, registry, limit=4)
 
     about = _term_names(pub)
     image = _first_image_url(blocks)
+    effective_og = pub.og_image_path or image
     from edw.models.related import AdditionalEntityCharacteristicOrMarkModel
 
     project_url = (
@@ -135,7 +149,7 @@ def publication_context(request, pub, preview: bool = False) -> dict:
     article_type = conf.get("ARTICLE_TYPE") or "Article"
     graph = jsonld.graph(
         jsonld.breadcrumbs(crumbs, request),
-        jsonld.article(pub, url, article_type=article_type, authors=authors, image_url=image, about=about,
+        jsonld.article(pub, url, article_type=article_type, authors=authors, image_url=effective_og, about=about,
                        request=request),
         jsonld.faq_page(blocks), jsonld.videos(blocks), jsonld.quotations(blocks),
         request=request,
@@ -143,10 +157,11 @@ def publication_context(request, pub, preview: bool = False) -> dict:
     return {
         **base_context(request),
         "object": pub, "publication": pub, "blocks": blocks, "authors": authors, "section": section,
-        "breadcrumbs": crumbs, "story": story, "read_also": read_also, "more_in_section": more,
+        "breadcrumbs": crumbs, "story": story, "read_also": read_also,
+        "related_datamarts": related_datamarts, "more_in_section": more,
         "about": about, "project_url": project_url, "canonical_url": url,
         "markdown_url": absolute(pub.get_markdown_url(), request),
-        "og_image": absolute(pub.og_image_path or image, request), "jsonld": graph, "preview": preview,
+        "og_image": absolute(effective_og, request), "jsonld": graph, "preview": preview,
         "meta_title": pub.seo_title or f"{pub.title} — {site_name()}",
         "meta_description": pub.meta_description or pub.get_short_subtitle(30),
         "robots": "noindex, follow" if (pub.no_index or preview) else "index, follow",
@@ -158,14 +173,15 @@ def render_publication(request, pub, preview=False, *, template_override=None, l
     layout_key = layout_key_override if layout_key_override is not None else pub.effective_layout
     template = template_override or _layout_template("publication", layout_key)
     resp = HttpResponse(template.render(ctx, request))
-    patch_vary_headers(resp, ["Accept"])
+    patch_vary_headers(resp, ["Accept", "Cookie"] if preview else ["Accept"])
     if preview:
         resp["X-Robots-Tag"] = "noindex, nofollow"
+        resp["Cache-Control"] = "private, no-store"
     return resp
 
 
-def publication_markdown(request, pub):
-    blocks = load_blocks([pub.pk]).get(pub.pk, [])
+def publication_markdown(request, pub, *, preview: bool = False):
+    blocks = load_blocks([pub.pk], live_only=not preview).get(pub.pk, [])
     return geo.entity_markdown(pub, blocks, absolute(pub.get_detail_url(), request),
                                authors=related.authors(pub), about=_term_names(pub))
 
@@ -234,28 +250,48 @@ def router(request, path=""):
 
     m = PUB_RE.match(path)
     if m:
-        pub = Pub.objects.published().filter(pk=int(m["pk"])).first()
+        pk = int(m["pk"])
+        pub = Pub.objects.published().filter(pk=pk).first()
+        is_preview = False
+        if pub is None and _can_staff_preview(request):
+            pub = Pub.objects.filter(pk=pk).first()
+            is_preview = True
         if pub is None:
             raise Http404
         canonical = pub.get_detail_url()
+        canonical_md = pub.get_markdown_url()
         if m["ext"] == "md":
-            request._edwpub_route = "publication:md"
-            return _markdown_response(publication_markdown(request, pub))
-        if path != canonical:
+            if not is_preview and path != canonical_md:
+                return HttpResponsePermanentRedirect(canonical_md)
+            request._edwpub_route = "preview:md" if is_preview else "publication:md"
+            return _markdown_response(
+                publication_markdown(request, pub, preview=is_preview),
+                private_preview=is_preview,
+            )
+        if not is_preview and path != canonical:
             return HttpResponsePermanentRedirect(canonical)
-        _count_view(request, pub)
+        if not is_preview:
+            _count_view(request, pub)
         if _wants_markdown(request):
-            request._edwpub_route = "publication:md"
-            return _markdown_response(publication_markdown(request, pub))
-        request._edwpub_route = "publication"
-        return render_publication(request, pub)
+            request._edwpub_route = "preview:md" if is_preview else "publication:md"
+            return _markdown_response(
+                publication_markdown(request, pub, preview=is_preview),
+                private_preview=is_preview,
+            )
+        request._edwpub_route = "preview" if is_preview else "publication"
+        return render_publication(request, pub, preview=is_preview)
 
     if path.endswith("/index.md"):
-        page = Page.objects.filter(path=path.removesuffix("index.md"), active=True, is_published=True).first()
+        page_path = path.removesuffix("index.md")
+        page = Page.objects.filter(path=page_path, active=True, is_published=True).first()
+        is_preview = False
+        if page is None and _can_staff_preview(request):
+            page = Page.objects.filter(path=page_path).first()
+            is_preview = True
         if page is None:
             raise Http404
-        request._edwpub_route = "page:md"
-        return _markdown_response(page_markdown(request, page))
+        request._edwpub_route = "preview:md" if is_preview else "page:md"
+        return _markdown_response(page_markdown(request, page), private_preview=is_preview)
 
     if not path.endswith("/"):
         from django.urls import Resolver404, resolve
@@ -298,12 +334,19 @@ def preview_url(pub) -> str:
     return f"/preview/{preview_token(pub)}/"
 
 
-def preview(request, token):
+def preview_markdown_url(pub) -> str:
+    return f"/preview/{preview_token(pub)}.md"
+
+
+def preview(request, token, as_markdown: bool = False):
     try:
         data = signing.loads(token, salt=conf.get("PREVIEW_SALT"), max_age=conf.get("PREVIEW_MAX_AGE"))
     except signing.BadSignature:
         raise Http404 from None
     pub = get_object_or_404(_model("PUBLICATION_MODEL"), pk=data["pk"])
+    if as_markdown or request.GET.get("format") == "md" or _wants_markdown(request):
+        request._edwpub_route = "preview:md"
+        return _markdown_response(publication_markdown(request, pub, preview=True), private_preview=True)
     request._edwpub_route = "preview"
     return render_publication(request, pub, preview=True)
 
@@ -387,6 +430,26 @@ def sitemap_section(request, section):
                 request._edwpub_route = f"feed:{feed.adapter_key}"
                 body, ctype = render_feed(feed, request)
                 return HttpResponse(body, content_type=ctype)
+        if section == "news":
+            import datetime as dt
+
+            from ..syndication.adapters import get_adapter
+
+            request._edwpub_route = "sitemap:news"
+            cache_key = "edwpub:seo:sitemap-news"
+            body = cache.get(cache_key)
+            adapter = get_adapter("google_news_sitemap")
+            if body is None:
+                cutoff = timezone.now() - dt.timedelta(hours=48)
+                Pub = _model("PUBLICATION_MODEL")
+                items = list(
+                    Pub.objects.published()
+                    .filter(no_index=False, published_at__gte=cutoff)
+                    .order_by("-published_at")[:1000]
+                )
+                body = adapter.render(None, items, {}, request)
+                cache.set(cache_key, body, 300)
+            return HttpResponse(body, content_type=adapter.content_type)
     request._edwpub_route = "sitemap"
     return sitemap_view(request, sitemaps=SITEMAPS, section=section)
 

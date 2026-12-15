@@ -11,7 +11,14 @@
   {% include "edw_publisher/partials/cards.html" with items=read_also compact=True %}
 </aside>
 {% endif %}
-{% if more_in_section %}
+{% if related_datamarts %}
+  {% for sec in related_datamarts %}
+  <section class="related related--datamart" aria-label="{{ sec.title }}">
+    <h2>{{ sec.title }}</h2>
+    {% include "edw_publisher/partials/cards.html" with items=sec.items %}
+  </section>
+  {% endfor %}
+{% elif more_in_section %}
 <section class="related related--section" aria-labelledby="rel-section">
   <h2 id="rel-section">Ещё в разделе{% if section %} «{{ section.menu_title|default:section.title }}»{% endif %}</h2>
   {% include "edw_publisher/partials/cards.html" with items=more_in_section %}
