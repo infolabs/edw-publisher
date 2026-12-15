@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from filer.fields.image import FilerImageField
 
+from .. import conf
 from ..roles import JOURNALIST, ROLE_CHOICES
+from ..template_sandbox import TemplateSandboxError, audit_and_compile
 
 
 class PersonMixin(models.Model):
@@ -42,11 +45,12 @@ class PersonMixin(models.Model):
 
 
 class LayoutTemplateMixin(models.Model):
-    """Versioned component template (code lives in Git, routing terms in EDW).
+    """Versioned component template (code lives in Git, optional sandboxed DB override).
 
-    ``key`` resolves to ``<TEMPLATE_DIRS_PREFIX>/<key>.html``. Terms attached to
-    the entity describe what content the layout fits; the resolver ranks
-    layouts with ``semantic_similar(mode="routing")``.
+    ``key`` resolves to ``<TEMPLATE_DIRS_PREFIX>/<key>.html`` unless an active
+    sandboxed ``template_code`` override is present and ``ALLOW_DB_TEMPLATES``
+    is enabled. Terms attached to the entity describe what content the layout
+    fits; the resolver ranks layouts with ``semantic_similar(mode="routing")``.
     """
 
     TARGET_CHOICES = (("publication", "Публикация"), ("page", "Страница"))
@@ -58,6 +62,25 @@ class LayoutTemplateMixin(models.Model):
     is_default = models.BooleanField("Шаблон по умолчанию", default=False)
     preview = FilerImageField(null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
                               verbose_name="Превью")
+    template_code = models.TextField(
+        "Код шаблона (переопределение в БД)",
+        blank=True,
+        default="",
+        help_text=(
+            "Необязательный HTML/Django-код шаблона в изолированной песочнице. "
+            "Если поле пустое — используется штатный файловый шаблон из Git."
+        ),
+    )
+    template_updated_at = models.DateTimeField("Код обновлён", null=True, blank=True, editable=False)
+    template_updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        editable=False,
+        verbose_name="Кем обновлён код",
+    )
 
     class Meta:
         abstract = True
@@ -65,6 +88,25 @@ class LayoutTemplateMixin(models.Model):
     @property
     def entity_name(self):
         return self.title
+
+    @property
+    def has_db_override(self) -> bool:
+        return bool((self.template_code or "").strip())
+
+    @property
+    def is_db_override_active(self) -> bool:
+        return bool(self.active and self.has_db_override and conf.get("ALLOW_DB_TEMPLATES"))
+
+    def clean(self):
+        super().clean()
+        code = (self.template_code or "").strip()
+        if code:
+            try:
+                audit_and_compile(code)
+            except TemplateSandboxError as exc:
+                raise ValidationError({"template_code": exc.message}) from exc
+        else:
+            self.template_code = ""
 
     def __str__(self):
         return f"{self.title} ({self.key})"

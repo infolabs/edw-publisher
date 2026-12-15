@@ -1,11 +1,24 @@
 """Reusable Django 6.1 admin classes for ``edw-publisher`` built on ``edw.admin.modern``."""
 from __future__ import annotations
 
+import hashlib
+from urllib.parse import urlencode
+
 from django import forms
 from django.apps import apps
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.http import HttpResponseRedirect
+from django.db import IntegrityError, transaction
+from django.db.models import Case, IntegerField, Max, Q, Value, When
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
+from django.shortcuts import get_object_or_404
+from django.template.response import TemplateResponse
+from django.urls import path, reverse
+from django.utils import timezone
+from django.utils.formats import date_format
+from django.utils.html import escape, format_html
+from django.utils.text import slugify
+from django.views.decorators.http import require_GET, require_POST
 
 from edw.admin.bulk_actions import EntityBulkActionsMixin
 from edw.admin.modern import (
@@ -17,12 +30,21 @@ from edw.admin.modern import (
     ModernEntityParentAdmin,
     ModernTermAdmin,
     edw_entity_inlines,
+    invalidate_edw_caches,
+    parse_positive_int,
 )
 
-from . import conf, editorial
+from . import cache as pub_cache, conf, editorial
 from .blocks import registry as block_registry
 from .models.publication import COMMENT_REQUIRED
-from .views.public import preview_url
+from .template_sandbox import (
+    TemplateSandboxError,
+    audit_and_compile,
+    get_sandbox_engine,
+    inspect_filesystem_chain,
+    select_filesystem_template,
+)
+from .views.public import preview_url, render_page, render_publication
 
 
 class BulkPublicationTransitionForm(forms.Form):
@@ -238,6 +260,13 @@ class BasePublicationAdmin(PublicationBulkTransitionMixin, ModernEntityChildAdmi
 
 class BasePageAdmin(ModernEntityChildAdmin):
     show_in_index = True
+    change_list_template = "admin/edw_publisher/page/change_list.html"
+    PAGE_VIEW_SESSION_KEY = "edw_publisher_page_admin_view"
+    _TABLE_ONLY_PARAMS = frozenset({
+        "terms", "rel_subj", "rel_term", "active__exact",
+        "is_published__exact", "in_navigation__exact", "o", "p", "all",
+    })
+
     list_display = ("id", "title", "path", "is_published", "in_navigation", "layout_key", "position", "active")
     list_display_links = ("id", "title")
     list_filter = (EntityTermsTreeFilter, "is_published", "in_navigation", EntityActiveListFilter, EntityRelationListFilter)
@@ -263,6 +292,232 @@ class BasePageAdmin(ModernEntityChildAdmin):
             "classes": ("collapse",),
         }),
     )
+
+    def get_urls(self):
+        wrap = self.admin_site.admin_view
+        info = f"{self.opts.app_label}_{self.opts.model_name}"
+        custom = [
+            path("<int:object_id>/move/", wrap(require_POST(self.page_move_view)), name=f"{info}_move"),
+        ]
+        return custom + super().get_urls()
+
+    def get_changeform_initial_data(self, request):
+        initial = super().get_changeform_initial_data(request)
+        raw_parent = (request.GET.get("parent") or "").strip()
+        parent_pk = None
+        if raw_parent:
+            try:
+                parent_pk = parse_positive_int(raw_parent)
+            except ValueError:
+                parent_pk = None
+        if "position" not in request.GET:
+            max_pos = (
+                self.model.objects.filter(parent_id=parent_pk)
+                .aggregate(m=Max("position"))
+                .get("m")
+            )
+            initial["position"] = 0 if max_pos is None else int(max_pos) + 1
+        return initial
+
+    def changelist_view(self, request, extra_context=None):
+        if not self.has_view_or_change_permission(request):
+            raise PermissionDenied
+
+        if request.method == "GET":
+            explicit_view = request.GET.get("view")
+            if explicit_view in ("tree", "list"):
+                request.session[self.PAGE_VIEW_SESSION_KEY] = explicit_view
+                if explicit_view == "list":
+                    clean_params = {k: v for k, v in request.GET.items() if k != "view" and v != ""}
+                    target = request.path + (f"?{urlencode(clean_params)}" if clean_params else "")
+                    return HttpResponseRedirect(target)
+
+            mode = request.session.get(self.PAGE_VIEW_SESSION_KEY, "tree")
+            has_table_params = bool(set(request.GET.keys()) & self._TABLE_ONLY_PARAMS)
+            if mode == "tree" and not has_table_params:
+                return self.page_tree_view(request)
+
+        return super().changelist_view(request, extra_context=extra_context)
+
+    def page_tree_view(self, request):
+        query = (request.GET.get("q") or "").strip()[:100]
+        focus = (request.GET.get("focus") or "").strip()
+        info = f"{self.opts.app_label}_{self.opts.model_name}"
+        add_url = reverse(f"admin:{info}_add")
+        move_pattern = reverse(f"admin:{info}_move", args=[987654321])
+        can_change = self.has_change_permission(request)
+        can_add = self.has_add_permission(request)
+
+        pages = list(self.model.objects.order_by("position", "id"))
+        nodes: dict[int, dict] = {}
+        for p in pages:
+            is_home = p.path == "/"
+            view_url = p.path if (p.is_published and p.active) else preview_url(p)
+            nodes[p.pk] = {
+                "id": p.pk,
+                "parent_id": p.parent_id,
+                "title": p.title,
+                "menu_title": p.menu_title or "",
+                "slug": p.slug or "",
+                "path": p.path,
+                "position": int(p.position or 0),
+                "in_navigation": bool(p.in_navigation),
+                "is_published": bool(p.is_published),
+                "active": bool(p.active),
+                "layout_key": p.layout_key or "",
+                "is_home": is_home,
+                "writable": can_change,
+                "movable": can_change,
+                "lock_parent": is_home,
+                "appendable": can_add and not is_home,
+                "change_url": reverse(f"admin:{info}_change", args=[p.pk]),
+                "add_child_url": f"{add_url}?parent={p.pk}",
+                "view_url": view_url,
+                "tree_flags": [
+                    ("active", "Опубликована и активна", bool(p.is_published and p.active)),
+                ],
+                "children": [],
+                "focused": False,
+            }
+
+        raw_roots: list[dict] = []
+        for row in nodes.values():
+            parent_row = nodes.get(row["parent_id"])
+            if parent_row is None:
+                raw_roots.append(row)
+            else:
+                parent_row["children"].append(row)
+
+        # Keep homepage "/" first among root nodes if positions tie, then order by (position, id)
+        raw_roots.sort(key=lambda r: (0 if r["is_home"] else 1, r["position"], r["id"]))
+        for r in nodes.values():
+            r["children"].sort(key=lambda c: (c["position"], c["id"]))
+
+        q_cf = query.casefold()
+
+        def prune(node_list: list[dict], depth: int) -> list[dict]:
+            kept: list[dict] = []
+            for item in node_list:
+                item["depth"] = depth
+                item["children"] = prune(item["children"], depth + 1)
+                item["focused"] = (str(item["id"]) == focus) or any(c["focused"] for c in item["children"])
+                hay = " ".join(
+                    (item["title"], item["menu_title"], item["slug"], item["path"], item["layout_key"])
+                ).casefold()
+                if not q_cf or item["children"] or q_cf in hay:
+                    kept.append(item)
+            return kept
+
+        roots = prune(raw_roots, 0)
+        ctx = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "app_label": self.opts.app_label,
+            "title": "Страницы",
+            "query": query,
+            "roots": roots,
+            "add_url": add_url,
+            "move_pattern": move_pattern,
+            "can_add": can_add,
+        }
+        return TemplateResponse(request, "admin/edw_publisher/page/page_tree.html", ctx)
+
+    def page_move_view(self, request, object_id: int):
+        if not self.has_change_permission(request):
+            return JsonResponse({"status": "error", "message": "Недостаточно прав для изменения структуры страниц."}, status=403)
+        raw_target = (request.POST.get("target_id") or "").strip()
+        pos = (request.POST.get("position") or "").strip()
+        try:
+            target_id = parse_positive_int(raw_target)
+        except ValueError:
+            target_id = None
+        if target_id is None or pos not in ("inside", "before", "after") or target_id == object_id:
+            return JsonResponse({"status": "error", "message": "Некорректные параметры переноса страницы."}, status=400)
+
+        with transaction.atomic():
+            node = self.model.objects.select_for_update().filter(pk=object_id).first()
+            target = self.model.objects.select_for_update().filter(pk=target_id).first()
+            if node is None or target is None:
+                return JsonResponse({"status": "error", "message": "Страница не найдена."}, status=404)
+
+            if node.path == "/" and (pos == "inside" or target.parent_id is not None):
+                return JsonResponse(
+                    {"status": "error", "message": "Главная страница «/» всегда остаётся на верхнем уровне."},
+                    status=400,
+                )
+            if pos == "inside" and target.path == "/":
+                return JsonResponse(
+                    {"status": "error", "message": "Разделы верхнего уровня размещаются рядом с главной страницей, а не внутри «/»."},
+                    status=400,
+                )
+
+            new_parent = target if pos == "inside" else target.parent
+            anc = new_parent
+            depth_to_parent = 0
+            while anc is not None:
+                if anc.pk == node.pk:
+                    return JsonResponse(
+                        {"status": "error", "message": "Нельзя перенести страницу внутрь собственной подстраницы."},
+                        status=400,
+                    )
+                depth_to_parent += 1
+                if depth_to_parent > 8:
+                    return JsonResponse({"status": "error", "message": "Превышена допустимая глубина вложенности страниц."}, status=400)
+                anc = anc.parent
+
+            old_parent_id = node.parent_id
+            new_parent_id = new_parent.pk if new_parent is not None else None
+
+            if node.path != "/" and not node.slug:
+                node.slug = slugify(node.title)[:100] or f"page-{node.pk}"
+
+            siblings = list(
+                self.model.objects.filter(parent_id=new_parent_id)
+                .exclude(pk=node.pk)
+                .order_by("position", "id")
+            )
+            if pos == "inside":
+                siblings.append(node)
+            else:
+                try:
+                    t_idx = next(i for i, s in enumerate(siblings) if s.pk == target.pk)
+                except StopIteration:
+                    t_idx = len(siblings)
+                insert_idx = t_idx if pos == "before" else t_idx + 1
+                siblings.insert(insert_idx, node)
+
+            try:
+                if old_parent_id != new_parent_id:
+                    node.parent = new_parent
+                    node.full_clean()
+                    node.save()
+                    old_siblings = list(
+                        self.model.objects.filter(parent_id=old_parent_id).order_by("position", "id")
+                    )
+                    for idx, old_sib in enumerate(old_siblings):
+                        if old_sib.position != idx:
+                            self.model.objects.filter(pk=old_sib.pk).update(position=idx)
+
+                for idx, sib in enumerate(siblings):
+                    if sib.position != idx:
+                        self.model.objects.filter(pk=sib.pk).update(position=idx)
+            except (ValidationError, IntegrityError) as exc:
+                msg = exc.messages[0] if isinstance(exc, ValidationError) and exc.messages else str(exc)
+                return JsonResponse({"status": "error", "message": msg or "Не удалось переместить страницу."}, status=400)
+
+        pub_cache.invalidate_entity(node)
+        invalidate_edw_caches(entity_ids=(node.pk,))
+        paths = {str(pk): p for pk, p in self.model.objects.values_list("id", "path")}
+        return JsonResponse({"status": "ok", "version": 1, "paths": paths})
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        pub_cache.invalidate_entity(obj)
+
+    def delete_model(self, request, obj):
+        pk = obj.pk
+        super().delete_model(request, obj)
+        pub_cache.invalidate_entity(pk)
 
     def get_inlines(self, request, obj=None):
         inlines = []
@@ -296,22 +551,473 @@ class BasePersonAdmin(ModernEntityChildAdmin):
 
 class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
     show_in_index = True
-    list_display = ("id", "key", "title", "target", "is_default", "active")
+    change_form_template = "admin/edw_publisher/layouttemplate/change_form.html"
+    list_display = ("id", "key", "title", "target", "template_source_badge", "is_default", "active")
     list_display_links = ("id", "key", "title")
     list_filter = (EntityTermsTreeFilter, "target", "is_default", EntityActiveListFilter, EntityRelationListFilter)
     search_fields = ("=id", "key", "title", "description")
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = ("created_at", "updated_at", "template_updated_at", "template_updated_by")
     fieldsets = (
         ("Шаблон вёрстки и правила семантической маршрутизации", {
             "fields": (
                 "key", "title", "target", "is_default", "preview", "description",
-                "active", "working_terms", "created_at", "updated_at",
+                "active", "working_terms",
             ),
+        }),
+        ("Код шаблона и аудит переопределения", {
+            "fields": (
+                "template_code", "template_updated_at", "template_updated_by",
+            ),
+        }),
+        ("Служебные даты", {
+            "fields": ("created_at", "updated_at"),
+            "classes": ("collapse",),
         }),
     )
 
+    @admin.display(description="Источник кода")
+    def template_source_badge(self, obj):
+        base_style = "display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;"
+        if obj.is_db_override_active:
+            return format_html(
+                '<span style="{}background:rgba(222,43,65,0.18);color:#fda4af;border:1px solid rgba(222,43,65,0.45);">{}</span>',
+                base_style,
+                "БД (песочница)",
+            )
+        if obj.has_db_override:
+            return format_html(
+                '<span style="{}background:rgba(245,158,11,0.16);color:#fcd34d;border:1px solid rgba(245,158,11,0.4);">{}</span>',
+                base_style,
+                "БД (неактивен)",
+            )
+        return format_html(
+            '<span style="{}background:rgba(34,197,94,0.14);color:#4ade80;border:1px solid rgba(34,197,94,0.35);">{}</span>',
+            base_style,
+            "Файл (Git)",
+        )
+
+    def can_edit_template_code(self, request) -> bool:
+        return bool(
+            request.user.is_active
+            and request.user.is_superuser
+            and conf.get("ALLOW_DB_TEMPLATES")
+        )
+
+    def get_readonly_fields(self, request, obj=None):
+        ro = list(super().get_readonly_fields(request, obj))
+        if not self.can_edit_template_code(request) and "template_code" not in ro:
+            ro.append("template_code")
+        return tuple(ro)
+
+    def view_on_site(self, obj):
+        info = f"{self.opts.app_label}_{self.opts.model_name}"
+        return reverse(f"admin:{info}_preview", args=[obj.pk])
+
     def get_inlines(self, request, obj=None):
         return edw_entity_inlines()
+
+    def get_urls(self):
+        info = f"{self.opts.app_label}_{self.opts.model_name}"
+        custom = [
+            path(
+                "validate/",
+                self.admin_site.admin_view(require_POST(self.validate_template_view)),
+                name=f"{info}_validate",
+            ),
+            path(
+                "inspect-chain/",
+                self.admin_site.admin_view(require_GET(self.inspect_chain_view)),
+                name=f"{info}_inspect_chain",
+            ),
+            path(
+                "preview-draft/",
+                self.admin_site.admin_view(require_POST(self.preview_draft_new_view)),
+                name=f"{info}_preview_draft",
+            ),
+            path(
+                "<int:object_id>/preview/",
+                self.admin_site.admin_view(self.preview_layout_view),
+                name=f"{info}_preview",
+            ),
+            path(
+                "<int:object_id>/reset-code/",
+                self.admin_site.admin_view(require_POST(self.reset_template_code_view)),
+                name=f"{info}_reset_code",
+            ),
+        ]
+        return custom + super().get_urls()
+
+    def _collect_preview_samples(self, key: str = "") -> list[dict]:
+        samples: list[dict] = []
+        pub_model_name = conf.get("PUBLICATION_MODEL")
+        if pub_model_name:
+            Pub = apps.get_model(pub_model_name)
+            qs = Pub.objects.all()
+            if key:
+                qs = qs.annotate(
+                    _match_rank=Case(
+                        When(Q(pinned_layout=key) | Q(layout_key=key), then=Value(0)),
+                        default=Value(1),
+                        output_field=IntegerField(),
+                    )
+                ).order_by("_match_rank", "-published_at", "-id")
+            else:
+                qs = qs.order_by("-published_at", "-id")
+            for p in qs[:20]:
+                eff = p.effective_layout or "—"
+                samples.append({
+                    "id": p.pk,
+                    "kind": "publication",
+                    "layout_key": eff,
+                    "label": f"#{p.pk} · {p.title[:70]} [{p.get_status_display()} · {eff}]",
+                })
+
+        page_model_name = conf.get("PAGE_MODEL")
+        if page_model_name:
+            Page = apps.get_model(page_model_name)
+            qs = Page.objects.all()
+            if key:
+                home_q = Q(path="/") if key == "home" else Q()
+                qs = qs.annotate(
+                    _match_rank=Case(
+                        When(Q(layout_key=key) | home_q, then=Value(0)),
+                        default=Value(1),
+                        output_field=IntegerField(),
+                    )
+                ).order_by("_match_rank", "path", "id")
+            else:
+                qs = qs.order_by("path", "id")
+            for pg in qs[:20]:
+                eff = pg.layout_key or ("home" if pg.path == "/" else "page")
+                samples.append({
+                    "id": pg.pk,
+                    "kind": "page",
+                    "layout_key": eff,
+                    "label": f"#{pg.pk} · {pg.path} — {pg.title[:55]} [{eff}]",
+                })
+        return samples
+
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        info = f"{self.opts.app_label}_{self.opts.model_name}"
+        target = obj.target if obj is not None else (request.POST.get("target") or "publication")
+        key = obj.key if obj is not None else (request.POST.get("key") or "")
+        chain_info = inspect_filesystem_chain(target, key)
+        can_edit = self.can_edit_template_code(request)
+        allow_db = bool(conf.get("ALLOW_DB_TEMPLATES"))
+
+        updated_at_display = ""
+        updated_by_display = ""
+        if obj is not None and obj.template_updated_at:
+            updated_at_display = date_format(
+                timezone.localtime(obj.template_updated_at),
+                format="DATETIME_FORMAT",
+                use_l10n=True,
+            )
+        if obj is not None and obj.template_updated_by_id:
+            updated_by_display = str(obj.template_updated_by)
+
+        preview_endpoint = reverse(f"admin:{info}_preview", args=[obj.pk]) if obj is not None else ""
+        context["layout_preview_url"] = preview_endpoint
+        context["layout_studio"] = {
+            "can_edit": can_edit,
+            "allow_db_templates": allow_db,
+            "is_superuser": bool(request.user.is_superuser),
+            "target": target,
+            "key": key,
+            "has_db_override": bool(obj and obj.has_db_override),
+            "is_db_override_active": bool(obj and obj.is_db_override_active),
+            "initial_code": (obj.template_code if obj is not None else "") or "",
+            "updated_at_display": updated_at_display,
+            "updated_by_display": updated_by_display,
+            "chain_info": chain_info,
+            "samples": self._collect_preview_samples(key),
+            "allowed_libraries": sorted(get_sandbox_engine().libraries.keys()),
+            "urls": {
+                "validate": reverse(f"admin:{info}_validate"),
+                "inspect_chain": reverse(f"admin:{info}_inspect_chain"),
+                "preview": preview_endpoint,
+                "preview_draft": reverse(f"admin:{info}_preview_draft"),
+                "reset_code": reverse(f"admin:{info}_reset_code", args=[obj.pk]) if obj is not None else "",
+            },
+        }
+        return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
+
+    def save_model(self, request, obj, form, change):
+        prev = None
+        if change and obj.pk:
+            prev = type(obj).objects.filter(pk=obj.pk).values("key", "template_code").first()
+        prev_code = ((prev or {}).get("template_code") or "").strip()
+
+        if not self.can_edit_template_code(request):
+            obj.template_code = prev_code
+
+        new_code = (obj.template_code or "").strip()
+        obj.template_code = new_code
+        code_changed = prev_code != new_code
+        if code_changed:
+            obj.template_updated_at = timezone.now()
+            obj.template_updated_by = request.user
+
+        super().save_model(request, obj, form, change)
+        if prev and prev["key"] != obj.key:
+            pub_cache.invalidate_layout(prev["key"])
+        pub_cache.invalidate_layout(obj.key)
+
+        if code_changed:
+            editorial.log_event(
+                obj,
+                request.user,
+                "template_code_update" if new_code else "template_code_reset",
+                "db" if prev_code else "file",
+                "db" if new_code else "file",
+                via="admin",
+                changed_fields={
+                    "key": obj.key,
+                    "sha256_before": hashlib.sha256(prev_code.encode("utf-8")).hexdigest()[:16] if prev_code else "",
+                    "sha256_after": hashlib.sha256(new_code.encode("utf-8")).hexdigest()[:16] if new_code else "",
+                    "lines": len(new_code.splitlines()) if new_code else 0,
+                },
+            )
+
+    def delete_model(self, request, obj):
+        old_key = obj.key
+        super().delete_model(request, obj)
+        pub_cache.invalidate_layout(old_key)
+
+    # --- Custom Admin Endpoints ------------------------------------------------
+
+    def validate_template_view(self, request):
+        if not self.has_view_or_change_permission(request):
+            raise PermissionDenied
+        code = (request.POST.get("code") or "").strip()
+        if not code:
+            return JsonResponse({"ok": True, "empty": True, "lines": 0, "blocks": [], "libraries": []})
+        try:
+            _, report = audit_and_compile(code)
+        except TemplateSandboxError as exc:
+            return JsonResponse({"ok": False, "error": exc.message, "lineno": exc.lineno}, status=400)
+        return JsonResponse({
+            "ok": True,
+            "empty": False,
+            "parent": report.parent_template,
+            "blocks": [name for name, _ in report.blocks],
+            "libraries": report.loaded_libraries,
+            "includes": report.included_templates,
+            "lines": report.line_count,
+        })
+
+    def inspect_chain_view(self, request):
+        if not self.has_view_or_change_permission(request):
+            raise PermissionDenied
+        target = (request.GET.get("target") or "publication").strip()
+        if target not in ("publication", "page"):
+            target = "publication"
+        key = slugify(request.GET.get("key") or "")[:64]
+        return JsonResponse(inspect_filesystem_chain(target, key))
+
+    def reset_template_code_view(self, request, object_id: int):
+        if not self.can_edit_template_code(request):
+            raise PermissionDenied("Сброс кода шаблона в БД доступен только суперпользователю.")
+        obj = get_object_or_404(self.model, pk=object_id)
+        prev_code = (obj.template_code or "").strip()
+        if prev_code:
+            obj.template_code = ""
+            obj.template_updated_at = timezone.now()
+            obj.template_updated_by = request.user
+            obj.save(update_fields=["template_code", "template_updated_at", "template_updated_by"])
+            pub_cache.invalidate_layout(obj.key)
+            editorial.log_event(
+                obj,
+                request.user,
+                "template_code_reset",
+                "db",
+                "file",
+                via="admin",
+                changed_fields={
+                    "key": obj.key,
+                    "sha256_before": hashlib.sha256(prev_code.encode("utf-8")).hexdigest()[:16],
+                },
+            )
+            self.message_user(
+                request,
+                f"Переопределение в БД для «{obj.key}» сброшено. Активен штатный файловый шаблон из Git.",
+                messages.SUCCESS,
+            )
+        info = f"{self.opts.app_label}_{self.opts.model_name}"
+        return HttpResponseRedirect(reverse(f"admin:{info}_change", args=[obj.pk]))
+
+    def _pick_sample_entity(self, target: str, key: str, raw_sample_id: str):
+        model_key = "PAGE_MODEL" if target == "page" else "PUBLICATION_MODEL"
+        model_name = conf.get(model_key)
+        if not model_name:
+            return None
+        Model = apps.get_model(model_name)
+        if raw_sample_id:
+            try:
+                sid = parse_positive_int(raw_sample_id)
+                found = Model.objects.filter(pk=sid).first()
+                if found is not None:
+                    return found
+            except ValueError:
+                pass
+        if target == "page":
+            if key == "home":
+                home = Model.objects.filter(path="/").first()
+                if home is not None:
+                    return home
+            if key:
+                matched = Model.objects.filter(layout_key=key).order_by("path").first()
+                if matched is not None:
+                    return matched
+            return Model.objects.order_by("path").first()
+
+        if key:
+            matched = Model.objects.filter(Q(pinned_layout=key) | Q(layout_key=key)).order_by("-published_at", "-id").first()
+            if matched is not None:
+                return matched
+        return Model.objects.order_by("-published_at", "-id").first()
+
+    def _render_preview_error(self, title: str, detail: str, *, lineno: int | None = None) -> HttpResponse:
+        line_badge = f"<p style='margin:6px 0 0;color:#fca5a5;'>Строка ошибки: <strong>{lineno}</strong></p>" if lineno else ""
+        body = (
+            "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
+            f"<title>{escape(title)}</title></head>"
+            "<body style='margin:0;padding:32px;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;'>"
+            "<div style='max-width:780px;margin:0 auto;padding:22px 26px;background:#1e293b;border:1px solid #ef4444;border-radius:10px;'>"
+            f"<h2 style='margin:0 0 10px;color:#fecaca;font-size:18px;'>✕ {escape(title)}</h2>"
+            f"<pre style='margin:0;white-space:pre-wrap;color:#fde68a;font-size:13.5px;line-height:1.5;'>{escape(detail)}</pre>"
+            f"{line_badge}"
+            "<p style='margin:14px 0 0;font-size:12.5px;color:#94a3b8;'>"
+            "Примечание: на публичном сайте при любой runtime-ошибке шаблона из БД автоматически срабатывает "
+            "безопасный откат (fail-safe) на штатный файловый шаблон из Git без ошибки 500."
+            "</p></div></body></html>"
+        )
+        return HttpResponse(body, status=422, content_type="text/html; charset=utf-8")
+
+    def _inject_preview_banner(self, resp: HttpResponse, *, layout_label: str, source_label: str, sample_label: str) -> HttpResponse:
+        ctype = resp.get("Content-Type", "")
+        if "text/html" not in ctype:
+            return resp
+        banner = (
+            '<div id="edwpub-preview-pill" style="position:fixed;bottom:14px;right:14px;z-index:99999;'
+            'display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:8px;'
+            'background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid #334155;'
+            'box-shadow:0 8px 24px rgba(0,0,0,0.35);font:12.5px/1.4 system-ui,-apple-system,sans-serif;">'
+            f'<span>Предпросмотр шаблона <strong>{escape(layout_label)}</strong> · '
+            f'Источник: <strong style="color:#38bdf8;">{escape(source_label)}</strong> · '
+            f'Материал: {escape(sample_label)}</span>'
+            '<button type="button" onclick="this.parentNode.remove()" '
+            'style="background:transparent;border:none;color:#94a3b8;font-size:16px;cursor:pointer;padding:0 4px;" '
+            'aria-label="Скрыть">×</button></div>'
+        )
+        html = resp.content.decode(resp.charset or "utf-8", errors="replace")
+        lower = html.lower()
+        idx = lower.rfind("</body>")
+        if idx != -1:
+            html = html[:idx] + banner + html[idx:]
+        else:
+            html += banner
+        resp.content = html.encode(resp.charset or "utf-8")
+        return resp
+
+    def _execute_layout_preview(self, request, *, target: str, key: str, title: str, raw_sample_id: str,
+                                mode: str, code_to_compile: str = "") -> HttpResponse:
+        sample = self._pick_sample_entity(target, key, raw_sample_id)
+        if sample is None:
+            return self._render_preview_error(
+                "Нет материала для предпросмотра",
+                "В базе данных пока нет ни одной записи выбранного типа (Публикация / Страница).",
+            )
+
+        if mode == "file":
+            tpl = select_filesystem_template(target, key)
+            source_label = "Файл (Git)"
+        else:
+            try:
+                tpl, _ = audit_and_compile(code_to_compile)
+            except TemplateSandboxError as exc:
+                return self._render_preview_error(
+                    "Ошибка компиляции шаблона в песочнице",
+                    exc.message,
+                    lineno=exc.lineno,
+                )
+            source_label = "Черновик из редактора" if mode == "draft" else "БД (песочница)"
+
+        try:
+            if target == "page":
+                resp = render_page(request, sample, preview=True, template_override=tpl, layout_key_override=key)
+                sample_label = f"#{sample.pk} ({sample.path})"
+            else:
+                resp = render_publication(request, sample, preview=True, template_override=tpl, layout_key_override=key)
+                sample_label = f"#{sample.pk} «{sample.title[:45]}»"
+        except Exception as exc:
+            lineno = getattr(getattr(exc, "token", None), "lineno", None)
+            return self._render_preview_error(
+                "Ошибка выполнения (runtime) при рендере шаблона",
+                f"{type(exc).__name__}: {exc}",
+                lineno=lineno,
+            )
+
+        return self._inject_preview_banner(
+            resp,
+            layout_label=f"{title} ({key})" if key else title,
+            source_label=source_label,
+            sample_label=sample_label,
+        )
+
+    def preview_layout_view(self, request, object_id: int):
+        if not self.has_view_or_change_permission(request):
+            raise PermissionDenied
+        obj = get_object_or_404(self.model, pk=object_id)
+        raw_sample_id = (request.POST.get("sample_id") or request.GET.get("sample_id") or "").strip()
+
+        if request.method == "POST":
+            if not self.can_edit_template_code(request):
+                raise PermissionDenied("Предпросмотр черновика кода доступен только суперпользователю.")
+            draft_code = (request.POST.get("draft_code") or "").strip()
+            target = (request.POST.get("target") or obj.target).strip()
+            if target not in ("publication", "page"):
+                target = obj.target
+            key = slugify(request.POST.get("key") or obj.key)[:64] or obj.key
+            if not draft_code:
+                return self._execute_layout_preview(
+                    request, target=target, key=key, title=obj.title,
+                    raw_sample_id=raw_sample_id, mode="file",
+                )
+            return self._execute_layout_preview(
+                request, target=target, key=key, title=obj.title,
+                raw_sample_id=raw_sample_id, mode="draft", code_to_compile=draft_code,
+            )
+
+        force_file = (request.GET.get("source") or "").strip() == "file"
+        if not force_file and obj.is_db_override_active:
+            return self._execute_layout_preview(
+                request, target=obj.target, key=obj.key, title=obj.title,
+                raw_sample_id=raw_sample_id, mode="db", code_to_compile=obj.template_code,
+            )
+        return self._execute_layout_preview(
+            request, target=obj.target, key=obj.key, title=obj.title,
+            raw_sample_id=raw_sample_id, mode="file",
+        )
+
+    def preview_draft_new_view(self, request):
+        if not self.can_edit_template_code(request):
+            raise PermissionDenied("Предпросмотр черновика кода доступен только суперпользователю.")
+        target = (request.POST.get("target") or "publication").strip()
+        if target not in ("publication", "page"):
+            target = "publication"
+        key = slugify(request.POST.get("key") or "")[:64]
+        raw_sample_id = (request.POST.get("sample_id") or "").strip()
+        draft_code = (request.POST.get("draft_code") or "").strip()
+        if not draft_code:
+            return self._execute_layout_preview(
+                request, target=target, key=key, title=key or "Новый шаблон",
+                raw_sample_id=raw_sample_id, mode="file",
+            )
+        return self._execute_layout_preview(
+            request, target=target, key=key, title=key or "Новый шаблон",
+            raw_sample_id=raw_sample_id, mode="draft", code_to_compile=draft_code,
+        )
 
 
 class BaseSiteSettingsAdmin(admin.ModelAdmin):

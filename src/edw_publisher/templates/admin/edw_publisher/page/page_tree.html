@@ -1,0 +1,49 @@
+{% extends 'admin/base_site.html' %}{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'edw/admin/modern/theme_tree.css' %}?v=5"><style>
+  /* Extra right inset on page rows so 'На сайте ↗' + edit + add buttons never overlap long titles */
+  #theme-admin.page-tree-admin .theme-name { padding-inline-end: 11.5rem; }
+  #theme-admin.page-tree-admin .theme-actions { inset-inline-end: 3.8rem; }
+</style>{% endblock %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'edw/admin/modern/theme_tree.js' %}?v=5"></script>{% endblock %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Начало</a> › Страницы</div>{% endblock %}
+{% block content %}
+<div id="theme-admin" class="page-tree-admin">
+  <div class="theme-header-bar">
+    <nav class="theme-tools" aria-label="Управление деревом страниц">
+      {% if can_add %}<a href="{{ add_url }}">Добавить страницу ＋</a>{% endif %}
+      <a href="?view=list{% if query %}&amp;q={{ query|urlencode }}{% endif %}">В виде таблицы (массовые операции и фильтры)</a>
+    </nav>
+  </div>
+
+  <form method="get" class="theme-search">
+    <input type="hidden" name="view" value="tree">
+    <label for="page-tree-query">Поиск по заголовку, меню, URL-пути или шаблону</label>
+    <input type="search" name="q" maxlength="100" id="page-tree-query" value="{{ query }}">
+    <button type="submit">Найти</button>
+    {% if query %} <a href="?view=tree">Сбросить</a>{% endif %}
+  </form>
+
+  <div id="theme-move-status" class="theme-move-status" role="status" aria-live="polite" hidden></div>
+
+  {% if not roots %}
+    <p>Страницы не найдены.</p>
+  {% else %}
+    <div aria-label="Дерево страниц сайта" id="theme-tree"
+         data-forest="1"
+         data-entity-kind="page"
+         data-max-depth="8"
+         data-move-pattern="{{ move_pattern }}">{% include 'admin/edw_publisher/page/page_nodes.html' with nodes=roots %}</div>
+  {% endif %}
+
+  <section class="theme-legend" aria-labelledby="page-legend-title">
+    <h2 id="page-legend-title">Условные обозначения</h2>
+    <div class="legend-line">
+      <b>Статусы и метки</b>
+      <span class="legend-flag"><svg aria-hidden="true" width="16" height="16"><use href="{% static 'edw/admin/modern/theme-indicators.svg' %}#active"></use></svg>Опубликована и активна в EDW</span>
+      <span><span class="theme-badge" style="background:#2b6cb0;">в меню</span> Показывается в навигации сайта</span>
+      <span><span class="theme-badge">home</span> Явно заданный шаблон вёрстки</span>
+    </div>
+    <p class="legend-help">Перетаскивайте страницы за пунктирную плашку слева для изменения порядка пунктов в меню (<code>position</code>) или переноса страницы в другой родительский раздел (с автоматическим пересчётом URL-пути). Для массовых операций EDW и фильтрации по дереву терминов переключитесь в режим «В виде таблицы».</p>
+  </section>
+</div>
+{% endblock %}

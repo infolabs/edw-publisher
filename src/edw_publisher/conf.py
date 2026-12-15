@@ -32,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
     # Template routing.
     "TEMPLATE_DIRS_PREFIX": "edw_publisher/layouts",
     "DEFAULT_LAYOUT": "article",
+    "ALLOW_DB_TEMPLATES": True,
     # Schema.org type of publications: Article | NewsArticle | TechArticle
     "ARTICLE_TYPE": "Article",
     # AI (System One / System Two).

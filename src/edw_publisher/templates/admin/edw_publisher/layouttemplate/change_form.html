@@ -1,0 +1,207 @@
+{% extends "admin/change_form.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'edw_publisher/admin/layout_editor.css' %}?v=1">
+{% endblock %}
+
+{% block object-tools-items %}
+  {% if original and layout_preview_url %}
+    <li><a href="{{ layout_preview_url }}" target="_blank" rel="noopener">Предпросмотр шаблона ↗</a></li>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
+
+{% block after_field_sets %}
+  {{ block.super }}
+
+  {% if layout_studio %}
+    {{ layout_studio|json_script:"edwpub-layout-studio-data" }}
+
+    <div id="edwpub-layout-studio" class="edwpub-studio">
+      <!-- Top status & live sample preview bar -->
+      <div class="edwpub-studio__topbar">
+        <div class="edwpub-studio__status">
+          {% if layout_studio.is_db_override_active %}
+            <span class="edwpub-badge edwpub-badge--db">● Источник: Переопределён в БД (песочница)</span>
+          {% elif layout_studio.has_db_override and not layout_studio.allow_db_templates %}
+            <span class="edwpub-badge edwpub-badge--warn">● Код в БД сохранён, но отключён (ALLOW_DB_TEMPLATES=False)</span>
+          {% elif layout_studio.has_db_override and original and not original.active %}
+            <span class="edwpub-badge edwpub-badge--warn">● Шаблон неактивен (код в БД сохранён)</span>
+          {% else %}
+            <span class="edwpub-badge edwpub-badge--file">● Источник: Файловый шаблон (Git)</span>
+          {% endif %}
+
+          <span class="edwpub-studio__meta">
+            Резервный файл: <code>{{ layout_studio.chain_info.resolved_name|default:"—" }}</code>
+            {% if layout_studio.updated_at_display %}
+              · БД обновлён: {{ layout_studio.updated_at_display }}
+              {% if layout_studio.updated_by_display %}({{ layout_studio.updated_by_display }}){% endif %}
+            {% endif %}
+          </span>
+        </div>
+
+        <div class="edwpub-studio__preview-bar">
+          <label for="edwpub-sample-select" class="edwpub-studio__meta">Материал для превью:</label>
+          <select id="edwpub-sample-select" data-role="sample-select" class="edwpub-studio__select"></select>
+
+          {% if original %}
+            <button type="button" data-action="preview-saved" class="edwpub-btn edwpub-btn--primary"
+                    title="Открыть рендер сохранённого шаблона на выбранном материале">
+              Предпросмотр ↗
+            </button>
+            {% if layout_studio.has_db_override %}
+              <button type="button" data-action="preview-file" class="edwpub-btn"
+                      title="Открыть рендер штатного файлового шаблона Git для сравнения">
+                Файл Git ↗
+              </button>
+            {% endif %}
+          {% endif %}
+
+          {% if layout_studio.can_edit %}
+            <button type="button" data-action="preview-draft" class="edwpub-btn edwpub-btn--crimson"
+                    title="Отрендерить текущий несохранённый код из редактора на выбранном материале">
+              Предпросмотр черновика ↗
+            </button>
+          {% endif %}
+        </div>
+      </div>
+
+      {# Section 1: Filesystem template & extends chain inspector #}
+      <div class="edwpub-section">
+        <div class="edwpub-section__head">
+          <div class="edwpub-section__title">
+            <span>1. Инспектор файлового шаблона (Git) и цепочки наследования <code>{% templatetag openblock %} extends {% templatetag closeblock %}</code></span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button type="button" data-action="refresh-chain" class="edwpub-btn" title="Перечитать цепочку файлов по текущему ключу">
+              ↻ Обновить
+            </button>
+            <button type="button" data-action="copy-clipboard" class="edwpub-btn">
+              Копировать код вкладки
+            </button>
+            {% if layout_studio.can_edit %}
+              <button type="button" data-action="load-tab-to-editor" class="edwpub-btn edwpub-btn--primary">
+                ↓ Взять код этой вкладки за основу в редактор
+              </button>
+            {% endif %}
+          </div>
+        </div>
+
+        <div data-role="chain-tabs" class="edwpub-tabs"></div>
+
+        <div class="edwpub-filebar">
+          <span data-role="file-meta"></span>
+          <div data-role="file-blocks" class="edwpub-blocks-bar"></div>
+        </div>
+
+        <div data-role="viewer-wrap" class="edwpub-codeview">
+          <div data-role="viewer-gutter" class="edwpub-codeview__gutter"></div>
+          <pre data-role="viewer-pre" class="edwpub-codeview__pre"></pre>
+        </div>
+      </div>
+
+      <!-- Section 2: Sandboxed DB Override Editor -->
+      <div class="edwpub-section">
+        <div class="edwpub-section__head">
+          <div class="edwpub-section__title">
+            <span>2. Редактор переопределения шаблона в БД (изолированная песочница)</span>
+          </div>
+
+          {% if layout_studio.can_edit %}
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button type="button" data-action="validate-code" class="edwpub-btn"
+                      title="Проверить синтаксис и ограничения песочницы (Ctrl/Cmd + Enter)">
+                ✓ Проверить синтаксис
+              </button>
+              <button type="button" data-action="preview-draft" class="edwpub-btn">
+                Предпросмотр черновика ↗
+              </button>
+              <button type="button" data-action="toggle-plain" class="edwpub-btn">
+                Обычный текст
+              </button>
+              <button type="button" data-action="clear-editor" class="edwpub-btn">
+                Очистить поле
+              </button>
+              {% if original and layout_studio.has_db_override %}
+                <button type="button" data-action="reset-db" class="edwpub-btn edwpub-btn--danger-outline">
+                  ✕ Сбросить к файлу Git
+                </button>
+              {% endif %}
+            </div>
+          {% endif %}
+        </div>
+
+        {% if layout_studio.can_edit %}
+          <div class="edwpub-editor-wrap">
+            <div data-role="editor-gutter" class="edwpub-editor__gutter"><div>1</div></div>
+            <div data-role="editor-stage" class="edwpub-editor__stage">
+              <pre data-role="editor-highlight" class="edwpub-editor__highlight" aria-hidden="true"></pre>
+            </div>
+          </div>
+          <div data-role="validation-box" class="edwpub-validation"></div>
+          <div class="edwpub-filebar">
+            <span>
+              Подсказка: оставьте поле пустым, чтобы работал файловый шаблон из Git.
+              <code>Tab</code> / <code>Shift+Tab</code> — отступы, <code>Ctrl/Cmd+Enter</code> — проверка синтаксиса,
+              <code>Shift+клик</code> по блоку выше — вставить <code>{% templatetag openblock %} block {% templatetag closeblock %}</code>.
+              При ошибке рендера на бою автоматически сработает fail-safe возврат к файлу Git.
+            </span>
+          </div>
+        {% else %}
+          <div class="edwpub-filebar">
+            {% if not layout_studio.allow_db_templates %}
+              <span>Редактирование шаблонов в БД отключено настройкой проекта <code>EDW_PUBLISHER["ALLOW_DB_TEMPLATES"] = False</code> (доступен просмотр и превью).</span>
+            {% else %}
+              <span>Редактирование кода шаблона в БД разрешено только пользователям со статусом <code>superuser</code> (вам доступен просмотр кода и предпросмотр).</span>
+            {% endif %}
+          </div>
+          {% if layout_studio.has_db_override %}
+            <div class="edwpub-codeview">
+              <div class="edwpub-codeview__gutter"><div>1</div></div>
+              <pre data-role="readonly-db-pre" class="edwpub-codeview__pre">{{ layout_studio.initial_code }}</pre>
+            </div>
+          {% endif %}
+        {% endif %}
+      </div>
+
+      <!-- Section 3: Context & Sandbox Cheat-Sheet -->
+      <div class="edwpub-section edwpub-cheatsheet">
+        <details>
+          <summary>3. Справочник переменных контекста и разрешённых тегов песочницы</summary>
+          <div class="edwpub-cheatsheet__grid">
+            <div>
+              <strong style="color:#f8fafc;">Контекст публикации (<code>target = publication</code>):</strong><br>
+              <code>publication</code> (<code>.title</code>, <code>.subtitle</code>, <code>.lead</code>, <code>.date_published</code>, <code>.tags</code>, <code>.erid</code>, <code>.statistic</code>, <code>.geo_summary</code>, <code>.key_facts</code>)<br>
+              <code>blocks</code> — список контент-блоков статьи<br>
+              <code>authors</code> — список авторов (<code>Person</code>)<br>
+              <code>project_url</code> — внешний URL проекта (для кейсов портфолио)<br>
+              <code>read_also</code>, <code>more_in_section</code>, <code>story</code> — связанные материалы<br>
+              <code>section</code>, <code>breadcrumbs</code>, <code>about</code>, <code>preview</code>
+            </div>
+            <div>
+              <strong style="color:#f8fafc;">Контекст страницы (<code>target = page</code>):</strong><br>
+              <code>page</code> (<code>.title</code>, <code>.menu_title</code>, <code>.slug</code>, <code>.path</code>, <code>.lead</code>, <code>.is_home</code>, <code>.geo_summary</code>, <code>.key_facts</code>)<br>
+              <code>blocks</code> — список контент-блоков страницы<br>
+              <code>children</code> — дочерние навигационные страницы<br>
+              <code>breadcrumbs</code>, <code>page_has_h1</code>, <code>preview</code><br>
+              Общие переменные: <code>site_name</code>, <code>site_settings</code>, <code>nav_roots</code>, <code>canonical_url</code>, <code>markdown_url</code>
+            </div>
+            <div>
+              <strong style="color:#f8fafc;">Теги и правила песочницы:</strong><br>
+              Разрешённые библиотеки <code>{% templatetag openblock %} load {% templatetag closeblock %}</code>:
+              {% for lib in layout_studio.allowed_libraries %}<code>{{ lib }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}<br>
+              Рендер блоков: <code>{% templatetag openblock %} render_blocks blocks {% templatetag closeblock %}</code>,
+              <code>{% templatetag openblock %} render_block blocks.0 {% templatetag closeblock %}</code><br>
+              Витрина EDW: <code>{% templatetag openblock %} datamart 59 limit=25 {% templatetag closeblock %}</code><br>
+              Запрещены: произвольный <code>load</code>, <code>ssi</code>, <code>debug</code>, <code>autoescape off</code> и приватные <code>_</code>-атрибуты.
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <script src="{% static 'edw_publisher/admin/layout_editor.js' %}?v=1"></script>
+  {% endif %}
+{% endblock %}

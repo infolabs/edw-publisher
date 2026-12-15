@@ -6,6 +6,7 @@ from django.core.cache import cache
 FRAGMENT_PREFIX = "edwpub:frag:"
 FEED_PREFIX = "edwpub:feed:"
 SEO_PREFIX = "edwpub:seo:"
+LAYOUT_PREFIX = "edwpub:layout:"
 
 
 def entity_key(entity_id: int, kind: str) -> str:
@@ -28,3 +29,15 @@ def invalidate_entity(entity):
 def invalidate_site_wide():
     _delete_pattern(f"{FEED_PREFIX}*")
     _delete_pattern(f"{SEO_PREFIX}*")
+
+
+def invalidate_layout(key: str = ""):
+    if key:
+        cache.delete_many([
+            f"{LAYOUT_PREFIX}code:publication:{key}",
+            f"{LAYOUT_PREFIX}code:page:{key}",
+            f"{LAYOUT_PREFIX}code::{key}",
+        ])
+    _delete_pattern(f"{LAYOUT_PREFIX}*")
+    _delete_pattern(f"{FRAGMENT_PREFIX}*")
+    invalidate_site_wide()

@@ -75,10 +75,9 @@ def _first_image_url(blocks):
 
 
 def _layout_template(kind: str, key: str):
-    prefix = conf.get("TEMPLATE_DIRS_PREFIX")
-    names = [f"{prefix}/{key}.html"] if key else []
-    names += [f"{prefix}/{kind}.html", f"edw_publisher/layouts/{kind}.html"]
-    return select_template(names)
+    from ..template_sandbox import resolve_layout_template
+
+    return resolve_layout_template(kind, key)
 
 
 def _page_for_path(path):
@@ -154,9 +153,10 @@ def publication_context(request, pub, preview: bool = False) -> dict:
     }
 
 
-def render_publication(request, pub, preview=False):
+def render_publication(request, pub, preview=False, *, template_override=None, layout_key_override=None):
     ctx = publication_context(request, pub, preview=preview)
-    template = _layout_template("publication", pub.effective_layout)
+    layout_key = layout_key_override if layout_key_override is not None else pub.effective_layout
+    template = template_override or _layout_template("publication", layout_key)
     resp = HttpResponse(template.render(ctx, request))
     patch_vary_headers(resp, ["Accept"])
     if preview:
@@ -196,10 +196,19 @@ def page_context(request, page) -> dict:
     }
 
 
-def render_page(request, page):
-    template = _layout_template("page", page.layout_key or ("home" if page.is_home else ""))
-    resp = HttpResponse(template.render(page_context(request, page), request))
+def render_page(request, page, preview=False, *, template_override=None, layout_key_override=None):
+    ctx = page_context(request, page)
+    ctx["preview"] = preview
+    layout_key = (
+        layout_key_override
+        if layout_key_override is not None
+        else (page.layout_key or ("home" if page.is_home else ""))
+    )
+    template = template_override or _layout_template("page", layout_key)
+    resp = HttpResponse(template.render(ctx, request))
     patch_vary_headers(resp, ["Accept"])
+    if preview:
+        resp["X-Robots-Tag"] = "noindex, nofollow"
     return resp
 
 
