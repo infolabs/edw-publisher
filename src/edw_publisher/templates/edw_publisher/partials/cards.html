@@ -1,0 +1,11 @@
+<ul class="cards{% if compact %} cards--compact{% endif %}">
+  {% for it in items %}
+  <li class="card">
+    <a class="card__link" href="{{ it.get_detail_url }}">
+      <span class="card__title">{{ it.title|default:it.entity_name }}</span>
+      {% if not compact and it.get_short_subtitle %}<span class="card__text">{{ it.get_short_subtitle }}</span>{% endif %}
+      {% if it.date_published %}<time class="card__date" datetime="{{ it.date_published|date:'c' }}">{{ it.date_published|date:"j E Y" }}</time>{% endif %}
+    </a>
+  </li>
+  {% endfor %}
+</ul>

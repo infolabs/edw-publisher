@@ -1,0 +1,108 @@
+{% extends "admin/change_form.html" %}
+
+{% block object-tools-items %}
+  {% if original %}
+    <li><a href="{{ publisher_preview_url }}" target="_blank" rel="noopener">Предпросмотр</a></li>
+    <li><a href="{{ publisher_live_url }}" target="_blank" rel="noopener">На сайте</a></li>
+    <li><a href="{{ publisher_md_url }}" target="_blank" rel="noopener">Markdown (.md)</a></li>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
+
+{% block after_field_sets %}
+  {{ block.super }}
+  {% if original %}
+    <fieldset class="module aligned" style="margin-top:16px;padding:12px 16px;">
+      <h2>Редакционный маршрут и ИИ-предразметка (Laya / Jev)</h2>
+
+      {% if publisher_transitions %}
+        <div style="margin:10px 0 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <input type="text" name="_fsm_comment" placeholder="Комментарий редактора (обязателен при возврате)"
+                 style="min-width:300px;padding:6px 10px;">
+          {% for tr in publisher_transitions %}
+            <button type="submit" name="_fsm_transition" value="{{ tr.name }}" class="button"
+                    style="padding:7px 14px;cursor:pointer;"
+                    {% if tr.comment_required %}data-comment-required="1"{% endif %}>
+              {{ tr.label }}{% if tr.comment_required %} *{% endif %}
+            </button>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      <div style="border-top:1px solid #ddd;padding-top:12px;">
+        <button type="button" id="edwpub-ai-btn" class="button default" style="padding:7px 14px;cursor:pointer;">
+          Предразметка Laya / Jev + подбор шаблона
+        </button>
+        <span id="edwpub-ai-status" style="margin-left:10px;color:#555;"></span>
+        <div id="edwpub-ai-panel" style="display:none;margin-top:12px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;color:#0f172a;"></div>
+      </div>
+    </fieldset>
+
+    <script>
+    (function() {
+      const csrf = () => (document.querySelector('[name=csrfmiddlewaretoken]') || {}).value || '';
+      const btn = document.getElementById('edwpub-ai-btn');
+      const status = document.getElementById('edwpub-ai-status');
+      const panel = document.getElementById('edwpub-ai-panel');
+      if (!btn) return;
+
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        status.textContent = 'Анализируем текст через System-One...';
+        panel.style.display = 'none';
+        try {
+          const resp = await fetch('/api/publisher/ai/analyze/{{ original.pk }}/', {
+            method: 'POST',
+            headers: {'X-CSRFToken': csrf(), 'Accept': 'application/json'}
+          });
+          const data = await resp.json();
+          status.textContent = `Бэкенд: ${data.backend || '—'} (${data.latency_ms || 0} мс)`;
+          const terms = (data.terms || []);
+          const layouts = (data.layouts || []);
+          let html = '';
+          if (data.shape && data.shape.length) {
+            html += `<p style="margin:0 0 8px;"><strong>Структурные признаки:</strong> ${data.shape.join(', ')}</p>`;
+          }
+          html += '<p style="margin:6px 0;"><strong>Предложенные термины EDW:</strong></p><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">';
+          if (!terms.length) html += '<span>Подходящих терминов не найдено.</span>';
+          terms.forEach(t => {
+            const checked = t.accepted ? 'checked' : '';
+            html += `<label style="background:#fff;border:1px solid #cbd5e1;border-radius:4px;padding:4px 8px;">
+              <input type="checkbox" class="edwpub-term-cb" value="${t.term_id}" ${checked}>
+              ${t.name} <small style="color:#64748b;">(${(t.confidence * 100).toFixed(0)}%)</small>
+            </label>`;
+          });
+          html += '</div>';
+          if (layouts.length) {
+            html += '<p style="margin:6px 0;"><strong>Рекомендуемый шаблон вёрстки:</strong> ';
+            layouts.forEach((l, idx) => {
+              html += `<label style="margin-right:12px;"><input type="radio" name="edwpub_layout_pick" value="${l.key}" ${idx===0?'checked':''}> <code>${l.key}</code> (${l.title}, score ${(l.score).toFixed(2)})</label>`;
+            });
+            html += '</p>';
+          }
+          html += '<button type="button" id="edwpub-ai-apply" class="button" style="margin-top:8px;padding:6px 12px;cursor:pointer;">Применить выбранные термины и шаблон</button>';
+          panel.innerHTML = html;
+          panel.style.display = 'block';
+          document.getElementById('edwpub-ai-apply').addEventListener('click', async () => {
+            const ids = Array.from(panel.querySelectorAll('.edwpub-term-cb:checked')).map(el => parseInt(el.value, 10));
+            const layoutEl = panel.querySelector('input[name=edwpub_layout_pick]:checked');
+            const applyResp = await fetch('/api/publisher/ai/apply/{{ original.pk }}/', {
+              method: 'POST',
+              headers: {'X-CSRFToken': csrf(), 'Content-Type': 'application/json'},
+              body: JSON.stringify({term_ids: ids, layout: layoutEl ? layoutEl.value : ''})
+            });
+            if (applyResp.ok) {
+              status.textContent = 'Применено! Обновляем форму...';
+              window.location.reload();
+            }
+          });
+        } catch (err) {
+          status.textContent = 'Ошибка анализа: ' + err;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    })();
+    </script>
+  {% endif %}
+{% endblock %}

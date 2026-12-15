@@ -1,0 +1,8 @@
+<section class="blk blk-kpi" aria-label="{{ data.title|default:'Ключевые показатели' }}">
+  {% if data.title %}<h3>{{ data.title }}</h3>{% endif %}
+  <dl class="blk-kpi__grid">
+  {% for it in data.items %}
+    <div class="blk-kpi__item"><dt>{{ it.label }}</dt><dd><b>{{ it.value }}</b>{% if it.unit %} <small>{{ it.unit }}</small>{% endif %}</dd>{% if it.note %}<p>{{ it.note }}</p>{% endif %}</div>
+  {% endfor %}
+  </dl>
+</section>

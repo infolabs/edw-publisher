@@ -1,0 +1,32 @@
+{% load static publisher_tags %}<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ meta_title|default:site_name }}{% endblock %}</title>
+  {% if meta_description %}<meta name="description" content="{{ meta_description }}">{% endif %}
+  {% if meta_keywords %}<meta name="keywords" content="{{ meta_keywords }}">{% endif %}
+  <meta name="robots" content="{{ robots|default:'index, follow' }}">
+  {% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}
+  {% if markdown_url %}<link rel="alternate" type="text/markdown" href="{{ markdown_url }}">{% endif %}
+  <link rel="alternate" type="application/rss+xml" title="{{ site_name }}" href="/feed/rss.xml">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:site_name" content="{{ site_name }}">
+  <meta property="og:title" content="{{ meta_title|default:site_name }}">
+  {% if meta_description %}<meta property="og:description" content="{{ meta_description }}">{% endif %}
+  {% if canonical_url %}<meta property="og:url" content="{{ canonical_url }}">{% endif %}
+  {% block og_type %}<meta property="og:type" content="website">{% endblock %}
+  {% if og_image %}<meta property="og:image" content="{{ og_image }}"><meta name="twitter:card" content="summary_large_image">{% else %}<meta name="twitter:card" content="summary">{% endif %}
+  {% verification_meta %}
+  {% block extra_head %}{% endblock %}
+  {% jsonld jsonld %}
+  {% extra_head %}
+</head>
+<body class="{% block body_class %}{% endblock %}" {% block body_attrs %}{% endblock %}>
+  <div class="content-header">{% block header %}{% endblock %}</div>
+  <main id="main" class="content-body">{% block content %}{% endblock %}</main>
+  <div class="content-footer">{% block footer %}{% endblock %}</div>
+  {% counters %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>

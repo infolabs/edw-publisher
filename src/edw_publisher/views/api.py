@@ -1,0 +1,618 @@
+"""Authenticated HTTP API for ``publisher_mcp`` and programmatic editorial tools.
+
+Supports both Django session auth and HTTP Basic auth (used by ``edw_mcp.EdwClient``),
+enforcing editorial roles (journalist / editor / editor_in_chief) and
+``MCP_PUBLISH_POLICY`` (``draft_only`` by default).
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from functools import wraps
+from typing import Any
+
+from django.apps import apps
+from django.contrib.auth import authenticate
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.base import ContentFile
+from django.db import transaction
+from django.db.models import Q
+from django.http import HttpRequest, JsonResponse
+from django.shortcuts import get_object_or_404
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
+
+from .. import conf, editorial, related, roles
+from ..ai import compiler, resolver, service as ai_service, structural
+from ..blocks import registry as block_registry
+from ..blocks.loader import blocks_text, load_blocks
+from ..cache import invalidate_entity
+from ..seo import geo, jsonld
+from ..seo.site import absolute
+from .public import _first_image_url, _term_names, preview_url
+
+
+def _model(key: str):
+    name = conf.get(key)
+    return apps.get_model(name) if name else None
+
+
+def _json_error(message: str, status: int = 400, **extra) -> JsonResponse:
+    return JsonResponse({"ok": False, "error": message, **extra}, status=status,
+                        json_dumps_params={"ensure_ascii": False})
+
+
+def _json_ok(payload: dict[str, Any], status: int = 200) -> JsonResponse:
+    return JsonResponse({"ok": True, **payload}, status=status,
+                        json_dumps_params={"ensure_ascii": False})
+
+
+def _resolve_user(request: HttpRequest):
+    user = getattr(request, "user", None)
+    if user is not None and getattr(user, "is_authenticated", False):
+        return user
+    auth = request.META.get("HTTP_AUTHORIZATION", "")
+    if auth.startswith("Basic "):
+        try:
+            raw = base64.b64decode(auth[6:].strip()).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError):
+            return None
+        if ":" in raw:
+            username, password = raw.split(":", 1)
+            authed = authenticate(request, username=username, password=password)
+            if authed is not None and authed.is_active:
+                request.user = authed
+                return authed
+    return None
+
+
+def editorial_api(min_role: str = roles.JOURNALIST):
+    def decorator(view_fn):
+        @csrf_exempt
+        @wraps(view_fn)
+        def _wrapped(request: HttpRequest, *args, **kwargs):
+            user = _resolve_user(request)
+            if user is None:
+                resp = _json_error("Требуется авторизация (Session или Basic).", status=401)
+                resp["WWW-Authenticate"] = 'Basic realm="edw-publisher"'
+                return resp
+            if not (user.is_staff or roles.has_role(user, min_role)):
+                return _json_error(f"Недостаточно прав (требуется роль {min_role}).", status=403)
+            if not roles.has_role(user, min_role):
+                return _json_error(f"Недостаточно прав (требуется роль {min_role}).", status=403)
+            return view_fn(request, *args, **kwargs)
+
+        return _wrapped
+
+    return decorator
+
+
+def _parse_json(request: HttpRequest) -> dict[str, Any]:
+    if not request.body:
+        return {}
+    try:
+        data = json.loads(request.body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Некорректный JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Ожидался JSON-объект.")
+    return data
+
+
+def _serialize_pub(pub, request: HttpRequest, include_blocks: bool = False) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": pub.pk,
+        "title": pub.title,
+        "subtitle": pub.subtitle,
+        "lead": pub.lead,
+        "status": pub.status,
+        "is_live": pub.is_live(),
+        "section_path": pub.section_path or "/",
+        "url": absolute(pub.get_detail_url(), request),
+        "markdown_url": absolute(pub.get_markdown_url(), request),
+        "preview_url": absolute(preview_url(pub), request),
+        "effective_layout": pub.effective_layout or conf.get("DEFAULT_LAYOUT"),
+        "layout_key": pub.layout_key,
+        "pinned_layout": pub.pinned_layout,
+        "tags": list(pub.tags or []),
+        "geo_summary": pub.geo_summary,
+        "key_facts": pub.key_facts,
+        "erid": pub.erid,
+        "origin_source": pub.origin_source,
+        "published_at": pub.published_at.isoformat() if pub.published_at else None,
+        "publish_at": pub.publish_at.isoformat() if pub.publish_at else None,
+        "updated_at": pub.updated_at.isoformat() if pub.updated_at else None,
+        "terms": list(pub.terms.values("id", "slug", "name", "path")),
+        "available_transitions": editorial.available_transitions(pub, request.user),
+    }
+    if include_blocks:
+        Block = _model("BLOCK_MODEL")
+        data["blocks"] = [
+            {
+                "id": b.pk,
+                "position": b.position,
+                "block_type": b.block_type,
+                "data": b.data,
+                "skip_routing": b.skip_routing,
+            }
+            for b in Block.objects.filter(entity_id=pub.pk).order_by("position", "id")
+        ]
+    return data
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def list_publications(request: HttpRequest) -> JsonResponse:
+    Pub = _model("PUBLICATION_MODEL")
+    qs = Pub.objects.all().order_by("-created_at", "-id")
+    status = request.GET.get("status", "").strip()
+    if status:
+        qs = qs.filter(status=status)
+    section = request.GET.get("section_path", "").strip()
+    if section:
+        qs = qs.filter(section_path=section)
+    term_slug = request.GET.get("term", "").strip()
+    if term_slug:
+        qs = qs.filter(terms__slug=term_slug).distinct()
+    search = request.GET.get("search", "").strip()
+    if search:
+        qs = qs.filter(Q(title__icontains=search) | Q(subtitle__icontains=search) | Q(lead__icontains=search))
+    total = qs.count()
+    limit = max(1, min(int(request.GET.get("limit") or 25), 100))
+    offset = max(0, int(request.GET.get("offset") or 0))
+    items = [_serialize_pub(p, request, include_blocks=False) for p in qs[offset: offset + limit]]
+    return _json_ok({"count": total, "limit": limit, "offset": offset, "results": items})
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def get_publication(request: HttpRequest, pk: int) -> JsonResponse:
+    Pub = _model("PUBLICATION_MODEL")
+    pub = get_object_or_404(Pub, pk=pk)
+    return _json_ok({"publication": _serialize_pub(pub, request, include_blocks=True)})
+
+
+@editorial_api(roles.JOURNALIST)
+@require_POST
+def analyze_draft(request: HttpRequest) -> JsonResponse:
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    entity_id = body.get("publication_id") or body.get("entity_id")
+    if entity_id:
+        Pub = _model("PUBLICATION_MODEL")
+        pub = get_object_or_404(Pub, pk=int(entity_id))
+        report = ai_service.analyze_entity(pub, record_trace=bool(body.get("record_trace", True)))
+        if body.get("apply"):
+            applied = ai_service.apply_analysis(pub, report)
+            report["applied_term_ids"] = applied
+        return _json_ok({"report": report})
+
+    raw_blocks = body.get("blocks") or []
+    pseudo_blocks = []
+    texts: list[str] = []
+    for idx, b in enumerate(raw_blocks):
+        btype = b.get("block_type", "rich_text")
+        bdata = block_registry.validate(btype, b.get("data") or {})
+        pseudo_blocks.append(
+            type("_B", (), {"block_type": btype, "data": bdata, "skip_routing": bool(b.get("skip_routing", False)),
+                            "position": idx})()
+        )
+        for key in ("html", "markdown", "text", "quote"):
+            if bdata.get(key):
+                texts.append(str(bdata[key]))
+    lead = str(body.get("lead") or "")
+    shape = structural.shape_slugs(pseudo_blocks, lead)
+    shape_ids = structural.shape_term_ids(shape)
+    state = {
+        "title": str(body.get("title") or ""),
+        "subtitle": str(body.get("subtitle") or ""),
+        "lead": lead,
+        "text": (str(body.get("text") or "") or "\n\n".join(texts))[:12000],
+    }
+    try:
+        decoded = ai_service.analyze_text(state)
+    except RuntimeError as exc:
+        decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc)}
+    accepted = [s["term_id"] for s in decoded.get("terms", []) if s.get("accepted")]
+    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), limit=3)
+    return _json_ok({
+        "report": {
+            "entity_id": None,
+            "shape": sorted(shape),
+            "shape_term_ids": shape_ids,
+            "terms": decoded.get("terms", []),
+            "quality": decoded.get("quality"),
+            "backend": decoded.get("backend"),
+            "latency_ms": decoded.get("latency_ms"),
+            "layouts": layouts,
+            "error": decoded.get("error"),
+        }
+    })
+
+
+def _resolve_term_ids(refs: list[Any]) -> list[int]:
+    if not refs:
+        return []
+    from edw.models.term import TermModel
+
+    ids: set[int] = set()
+    slugs: list[str] = []
+    paths: list[str] = []
+    for r in refs:
+        if isinstance(r, int) or (isinstance(r, str) and r.isdigit()):
+            ids.add(int(r))
+        elif isinstance(r, str):
+            if "/" in r:
+                paths.append(r.strip("/"))
+            else:
+                slugs.append(r.strip())
+    if slugs:
+        ids.update(TermModel.objects.filter(slug__in=slugs).values_list("id", flat=True))
+    if paths:
+        ids.update(TermModel.objects.filter(path__in=paths).values_list("id", flat=True))
+    return sorted(ids)
+
+
+def _replace_blocks(entity_id: int, blocks_payload: list[dict[str, Any]]) -> int:
+    Block = _model("BLOCK_MODEL")
+    validated = []
+    for idx, item in enumerate(blocks_payload):
+        btype = str(item.get("block_type") or "rich_text")
+        bdata = block_registry.validate(btype, item.get("data") or {})
+        validated.append(
+            Block(
+                entity_id=entity_id,
+                position=int(item.get("position", idx)),
+                block_type=btype,
+                data=bdata,
+                skip_routing=bool(item.get("skip_routing", False)),
+            )
+        )
+    Block.objects.filter(entity_id=entity_id).delete()
+    if validated:
+        Block.objects.bulk_create(validated)
+    return len(validated)
+
+
+@editorial_api(roles.JOURNALIST)
+@require_POST
+def upsert_publication(request: HttpRequest) -> JsonResponse:
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    Pub = _model("PUBLICATION_MODEL")
+    pk = body.get("id") or body.get("publication_id")
+    created = False
+    try:
+        with transaction.atomic():
+            if pk:
+                pub = get_object_or_404(Pub, pk=int(pk))
+                if not editorial.can_edit(pub, request.user):
+                    return _json_error("Редактирование опубликованных материалов доступно только главному редактору.",
+                                       status=403)
+            else:
+                title = str(body.get("title") or "").strip()
+                if not title:
+                    return _json_error("Поле 'title' обязательно при создании публикации.")
+                pub = Pub(title=title, origin_source=str(body.get("origin_source") or "mcp"))
+                created = True
+
+            editable = (
+                "title", "subtitle", "lead", "geo_summary", "section_path",
+                "pinned_layout", "seo_title", "meta_description", "erid", "no_index", "pinned",
+            )
+            changed = {}
+            for field in editable:
+                if field in body:
+                    val = body[field]
+                    if field == "section_path" and val:
+                        val = "/" + str(val).strip("/") + "/"
+                        if val == "//":
+                            val = "/"
+                    setattr(pub, field, val)
+                    changed[field] = val
+            if "tags" in body and isinstance(body["tags"], list):
+                pub.tags = [str(t).strip() for t in body["tags"] if str(t).strip()]
+                changed["tags"] = pub.tags
+            if "key_facts" in body and isinstance(body["key_facts"], list):
+                pub.key_facts = body["key_facts"]
+                changed["key_facts"] = len(pub.key_facts)
+
+            pub.full_clean()
+            pub.save()
+
+            if "blocks" in body and isinstance(body["blocks"], list):
+                changed["blocks_count"] = _replace_blocks(pub.pk, body["blocks"])
+
+            if "terms" in body and isinstance(body["terms"], list):
+                tids = _resolve_term_ids(body["terms"])
+                if body.get("replace_terms"):
+                    pub.terms.set(tids)
+                elif tids:
+                    pub.terms.add(*tids)
+                changed["term_ids"] = tids
+
+            if created:
+                editorial.assign_author_on_create(pub, request.user)
+            editorial.log_event(
+                pub, request.user, "create" if created else "update",
+                "" if created else pub.status, pub.status,
+                comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
+                changed_fields=changed,
+            )
+    except ValidationError as exc:
+        return _json_error(f"Ошибка валидации: {exc}", status=400)
+    except ValueError as exc:
+        return _json_error(str(exc), status=400)
+
+    analysis = None
+    if body.get("auto_analyze", True):
+        analysis = ai_service.analyze_entity(pub)
+        ai_service.apply_analysis(pub, analysis)
+        pub.refresh_from_db()
+
+    invalidate_entity(pub)
+    return _json_ok({
+        "created": created,
+        "publication": _serialize_pub(pub, request, include_blocks=True),
+        "analysis": analysis,
+    }, status=201 if created else 200)
+
+
+@editorial_api(roles.EDITOR)
+@require_POST
+def upsert_page(request: HttpRequest) -> JsonResponse:
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    Page = _model("PAGE_MODEL")
+    pk = body.get("id") or body.get("page_id")
+    path = body.get("path")
+    created = False
+    try:
+        with transaction.atomic():
+            if pk:
+                page = get_object_or_404(Page, pk=int(pk))
+            elif path:
+                norm_path = "/" if path == "/" else "/" + str(path).strip("/") + "/"
+                page = Page.objects.filter(path=norm_path).first()
+                if page is None:
+                    page = Page(path=norm_path, slug=norm_path.strip("/").split("/")[-1] if norm_path != "/" else "")
+                    created = True
+            else:
+                return _json_error("Укажите 'id' или 'path' страницы.")
+
+            for field in (
+                "title", "menu_title", "lead", "geo_summary", "slug", "layout_key",
+                "in_navigation", "in_sitemaps", "is_published", "position",
+                "seo_title", "meta_description", "meta_keywords", "no_index",
+            ):
+                if field in body:
+                    setattr(page, field, body[field])
+            if "parent_id" in body:
+                page.parent_id = body["parent_id"]
+            if "key_facts" in body and isinstance(body["key_facts"], list):
+                page.key_facts = body["key_facts"]
+
+            page.save()
+            if "blocks" in body and isinstance(body["blocks"], list):
+                _replace_blocks(page.pk, body["blocks"])
+            if "terms" in body and isinstance(body["terms"], list):
+                tids = _resolve_term_ids(body["terms"])
+                if tids:
+                    page.terms.add(*tids)
+    except (ValidationError, ValueError) as exc:
+        return _json_error(str(exc), status=400)
+
+    invalidate_entity(page)
+    return _json_ok({
+        "created": created,
+        "page": {
+            "id": page.pk,
+            "title": page.title,
+            "path": page.path,
+            "url": absolute(page.path, request),
+            "is_published": page.is_published,
+            "layout_key": page.layout_key,
+        },
+    }, status=201 if created else 200)
+
+
+@editorial_api(roles.JOURNALIST)
+@require_POST
+def attach_media(request: HttpRequest) -> JsonResponse:
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    filename = str(body.get("filename") or "").strip()
+    b64 = body.get("content_base64")
+    if not filename or not b64:
+        return _json_error("Обязательны 'filename' и 'content_base64'.")
+    try:
+        raw = base64.b64decode(b64)
+    except binascii.Error:
+        return _json_error("Некорректный base64 в 'content_base64'.")
+    if len(raw) > 20 * 1024 * 1024:
+        return _json_error("Размер файла превышает лимит 20 МБ.")
+
+    from filer.models import File as FilerFile, Folder, Image as FilerImage
+
+    kind = str(body.get("kind") or "").lower()
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    is_image = kind == "image" or (not kind and ext in {"jpg", "jpeg", "png", "webp", "gif"})
+    folder_name = str(body.get("folder") or "Редакция")
+    folder, _ = Folder.objects.get_or_create(name=folder_name, parent=None)
+
+    Model = FilerImage if is_image else FilerFile
+    obj = Model(
+        folder=folder,
+        original_filename=filename,
+        name=str(body.get("title") or filename),
+        description=str(body.get("description") or ""),
+        owner=request.user,
+        is_public=True,
+    )
+    if is_image and hasattr(obj, "default_alt_text"):
+        obj.default_alt_text = str(body.get("alt") or body.get("title") or "")
+        obj.default_caption = str(body.get("caption") or "")
+    obj.file.save(filename, ContentFile(raw), save=True)
+
+    entity_id = body.get("entity_id")
+    if entity_id:
+        from edw.models.related.entity_file import EntityFileModel
+        from edw.models.related.entity_image import EntityImageModel
+
+        if is_image:
+            EntityImageModel.objects.get_or_create(entity_id=int(entity_id), image=obj)
+        else:
+            EntityFileModel.objects.get_or_create(entity_id=int(entity_id), file=obj)
+
+    return _json_ok({
+        "file_id": obj.pk,
+        "kind": "image" if is_image else "file",
+        "filename": obj.original_filename,
+        "size": obj.size,
+        "sha1": obj.sha1,
+        "url": absolute(obj.url, request) if getattr(obj, "url", "") else "",
+    }, status=201)
+
+
+@editorial_api(roles.JOURNALIST)
+@require_POST
+def transition_publication(request: HttpRequest, pk: int) -> JsonResponse:
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    transition_name = str(body.get("transition") or "").strip()
+    if not transition_name:
+        return _json_error("Укажите 'transition' (например send_to_editing, send_to_approval, publish).")
+    Pub = _model("PUBLICATION_MODEL")
+    pub = get_object_or_404(Pub, pk=pk)
+    try:
+        editorial.run_transition(
+            pub, transition_name, request.user,
+            comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
+        )
+    except PermissionDenied as exc:
+        return _json_error(str(exc), status=403)
+    except ValidationError as exc:
+        return _json_error(str(exc), status=400)
+    return _json_ok({"publication": _serialize_pub(pub, request, include_blocks=False)})
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def render_preview(request: HttpRequest, pk: int) -> JsonResponse:
+    Pub = _model("PUBLICATION_MODEL")
+    pub = get_object_or_404(Pub, pk=pk)
+    blocks = load_blocks([pub.pk], live_only=False).get(pub.pk, [])
+    shape = structural.shape_slugs(blocks, pub.lead)
+    shape_ids = structural.shape_term_ids(shape)
+    term_ids = sorted(set(pub.terms.values_list("id", flat=True)) | set(shape_ids))
+    layouts = resolver.rank_layouts(term_ids, limit=3)
+    return _json_ok({
+        "publication_id": pub.pk,
+        "title": pub.title,
+        "status": pub.status,
+        "preview_url": absolute(preview_url(pub), request),
+        "live_url": absolute(pub.get_detail_url(), request),
+        "markdown_url": absolute(pub.get_markdown_url(), request),
+        "effective_layout": pub.effective_layout or conf.get("DEFAULT_LAYOUT"),
+        "ranked_layouts": layouts,
+        "blocks_count": len(blocks),
+        "word_count": len(blocks_text(blocks).split()),
+    })
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def geo_audit(request: HttpRequest) -> JsonResponse:
+    Pub = _model("PUBLICATION_MODEL")
+    Page = _model("PAGE_MODEL")
+    pub_id = request.GET.get("publication_id")
+    page_id = request.GET.get("page_id")
+
+    targets: list[tuple[str, Any]] = []
+    if pub_id:
+        targets.append(("publication", get_object_or_404(Pub, pk=int(pub_id))))
+    elif page_id:
+        targets.append(("page", get_object_or_404(Page, pk=int(page_id))))
+    else:
+        for p in Page.objects.filter(active=True, is_published=True).order_by("path")[:5]:
+            targets.append(("page", p))
+        for p in Pub.objects.published().order_by("-published_at", "-id")[:5]:
+            targets.append(("publication", p))
+
+    bmap = load_blocks([obj.pk for _, obj in targets], live_only=False)
+    items = []
+    for kind, obj in targets:
+        blocks = bmap.get(obj.pk, [])
+        url = absolute(obj.get_detail_url() if kind == "publication" else obj.path, request)
+        issues: list[str] = []
+        score = 100
+        if not (obj.meta_description or getattr(obj, "lead", "")):
+            issues.append("Отсутствует meta_description / лид.")
+            score -= 20
+        if not obj.geo_summary:
+            issues.append("Не заполнена GEO-капсула («Кратко» — geo_summary).")
+            score -= 15
+        if not obj.key_facts:
+            issues.append("Нет проверяемых ключевых фактов (key_facts).")
+            score -= 10
+        text = blocks_text(blocks)
+        if kind == "publication" and len(text) < 250:
+            issues.append("Короткий основной текст (< 250 символов).")
+            score -= 15
+        if kind == "publication":
+            authors = related.authors(obj)
+            graph_doc = jsonld.graph(
+                jsonld.article(obj, url, authors=authors, image_url=_first_image_url(blocks),
+                               about=_term_names(obj), request=request),
+                jsonld.faq_page(blocks), jsonld.videos(blocks), request=request,
+            )
+        else:
+            graph_doc = jsonld.graph(
+                {"@type": "WebPage", "@id": url + "#webpage", "url": url, "name": obj.title},
+                jsonld.faq_page(blocks), jsonld.videos(blocks), request=request,
+            )
+        md = geo.entity_markdown(obj, blocks, url)
+        items.append({
+            "kind": kind,
+            "id": obj.pk,
+            "title": obj.title,
+            "url": url,
+            "score": max(0, score),
+            "jsonld_types": [n.get("@type") for n in graph_doc.get("@graph", [])],
+            "markdown_chars": len(md),
+            "issues": issues,
+        })
+    avg_score = round(sum(i["score"] for i in items) / len(items), 1) if items else 100.0
+    return _json_ok({
+        "average_score": avg_score,
+        "checked_count": len(items),
+        "llms_txt_url": absolute("/llms.txt", request),
+        "llms_full_txt_url": absolute("/llms-full.txt", request),
+        "items": items,
+    })
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def telemetry(request: HttpRequest) -> JsonResponse:
+    from ..telemetry import live_snapshot
+
+    Rollup = _model("TELEMETRY_MODEL")
+    rollups_count = Rollup.objects.count() if Rollup else 0
+    return _json_ok({"rollups_in_db": rollups_count, **live_snapshot()})

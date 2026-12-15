@@ -1,0 +1,39 @@
+"""URL configuration. Include as the LAST pattern of the site URLconf::
+
+    path("", include("edw_publisher.urls")),
+"""
+from django.urls import path, re_path
+
+from .views import ai, api, public
+
+app_name = "edw_publisher"
+
+urlpatterns = [
+    path("robots.txt", public.robots, name="robots"),
+    path("llms.txt", public.llms, name="llms"),
+    path("llms-full.txt", public.llms, {"full": True}, name="llms-full"),
+    path("sitemap.xml", public.sitemap_root, name="sitemap"),
+    path("sitemap-<section>.xml", public.sitemap_section, name="sitemap-section"),
+    path("preview/<str:token>/", public.preview, name="preview"),
+    path("feedback/", public.feedback, name="feedback"),
+    # Admin & pull-worker AI endpoints.
+    path("api/publisher/ai/analyze/<int:pk>/", ai.analyze, name="ai-analyze"),
+    path("api/publisher/ai/apply/<int:pk>/", ai.apply, name="ai-apply"),
+    path("api/publisher/ai/jobs/next/", ai.next_job, name="ai-next-job"),
+    path("api/publisher/ai/jobs/<int:job_id>/result/", ai.job_result, name="ai-job-result"),
+    path("api/publisher/telemetry/", ai.telemetry_report, name="telemetry"),
+    # Authenticated MCP / editorial management API.
+    path("api/publisher/mcp/publications/", api.list_publications, name="mcp-publications"),
+    path("api/publisher/mcp/publications/upsert/", api.upsert_publication, name="mcp-publication-upsert"),
+    path("api/publisher/mcp/publications/<int:pk>/", api.get_publication, name="mcp-publication-detail"),
+    path("api/publisher/mcp/publications/<int:pk>/transition/", api.transition_publication,
+         name="mcp-publication-transition"),
+    path("api/publisher/mcp/publications/<int:pk>/preview/", api.render_preview,
+         name="mcp-publication-preview"),
+    path("api/publisher/mcp/pages/upsert/", api.upsert_page, name="mcp-page-upsert"),
+    path("api/publisher/mcp/analyze-draft/", api.analyze_draft, name="mcp-analyze-draft"),
+    path("api/publisher/mcp/media/attach/", api.attach_media, name="mcp-media-attach"),
+    path("api/publisher/mcp/geo-audit/", api.geo_audit, name="mcp-geo-audit"),
+    path("api/publisher/mcp/telemetry/", api.telemetry, name="mcp-telemetry"),
+    re_path(r"^(?P<path>.*)$", public.router, name="router"),
+]

@@ -1,0 +1,13 @@
+{% load publisher_tags %}
+<section class="blk blk-files" aria-label="{{ data.title|default:'Файлы' }}">
+  {% if data.title %}<h3>{{ data.title }}</h3>{% endif %}
+  <ul>
+  {% for it in data.items %}{% with f=files|file_of:it.file_id %}{% if f %}
+    <li class="blk-files__item">
+      <a href="{{ f.url }}" download>{{ it.title|default:f.original_filename }}</a>
+      <span class="blk-files__meta">{{ f.extension|upper }}, {{ f.size|pretty_size }}</span>
+      {% if it.description %}<p>{{ it.description }}</p>{% endif %}
+    </li>
+  {% endif %}{% endwith %}{% endfor %}
+  </ul>
+</section>

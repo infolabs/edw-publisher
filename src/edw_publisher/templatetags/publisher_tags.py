@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import json
+
+from django import template
+from django.template.loader import get_template
+from django.utils.html import escape, format_html
+from django.utils.safestring import mark_safe
+
+from ..seo import jsonld as jsonld_mod
+from ..seo.site import absolute, is_canonical_host, site_settings
+
+register = template.Library()
+
+
+@register.simple_tag(takes_context=True)
+def render_block(context, block):
+    try:
+        tpl = get_template(block.template)
+    except template.TemplateDoesNotExist:
+        return ""
+    ctx = context.flatten()
+    ctx.update({"block": block, "data": block.data, "files": block.files, "entities": block.entities})
+    return tpl.render(ctx, context.get("request"))
+
+
+@register.simple_tag(takes_context=True)
+def render_blocks(context, blocks):
+    return mark_safe("".join(render_block(context, b) for b in blocks or []))
+
+
+@register.simple_tag
+def jsonld(graph):
+    return jsonld_mod.script_tag(graph) if graph else ""
+
+
+@register.filter
+def file_of(files, file_id):
+    try:
+        return files.get(int(file_id))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+@register.filter
+def entity_of(entities, pk):
+    try:
+        return entities.get(int(pk))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+@register.simple_tag(takes_context=True)
+def abs_url(context, url):
+    return absolute(url, context.get("request"))
+
+
+@register.simple_tag(takes_context=True)
+def verification_meta(context):
+    s = site_settings()
+    if not s:
+        return ""
+    out = []
+    for name, value in (("yandex-verification", s.yandex_verification),
+                        ("google-site-verification", s.google_verification),
+                        ("zen-verification", s.zen_verification)):
+        if value:
+            out.append(format_html('<meta name="{}" content="{}">', name, value))
+    return mark_safe("\n".join(out))
+
+
+@register.inclusion_tag("edw_publisher/partials/counters.html", takes_context=True)
+def counters(context):
+    request = context.get("request")
+    s = site_settings()
+    enabled = bool(request and s and is_canonical_host(request))
+    return {"s": s, "enabled": enabled}
+
+
+@register.simple_tag(takes_context=True)
+def extra_head(context):
+    request = context.get("request")
+    s = site_settings()
+    if not (request and s and s.extra_head_html and is_canonical_host(request)):
+        return ""
+    return mark_safe(s.extra_head_html)
+
+
+@register.inclusion_tag("edw_publisher/partials/datamart.html", takes_context=True)
+def datamart(context, data_mart_id, limit=25, title="", template_name="data_mart", grid_class="", ssr=True, show_tree=True):
+    """React data mart (django-edw bundle) + SSR snapshot and ItemList JSON-LD.
+
+    Variant B: React replaces the snapshot on mount; robots and LLM crawlers
+    that do not execute JS read the snapshot.
+    """
+    from edw import settings as edw_settings
+    from edw.models.data_mart import DataMartModel
+
+    request = context.get("request")
+    dm = DataMartModel.objects.filter(pk=data_mart_id, active=True).first()
+    items = []
+    if dm is not None and ssr:
+        Model = dm.entities_model
+        qs = Model.objects.active().semantic_filter(dm.active_terms_ids,
+                                                    exclude_value=dm.active_exclude_terms_ids or None)
+        if hasattr(qs, "published") and Model.__name__.lower() == "publication":
+            qs = qs.published()
+        qs = edw_settings.filter_rest_queryset("entity_queryset_filter", qs, request=request, view=None)
+        ordering = getattr(dm, "ordering", None)
+        if ordering:
+            try:
+                qs = qs.order_by(*[o.strip() for o in ordering.split(",") if o.strip()])
+            except Exception:
+                pass
+        items = list(qs[: int(limit)])
+    entry_points = {}
+    if dm is not None:
+        entry_points[str(dm.pk)] = {
+            "name": title or dm.name, "url": "", "template_name": template_name or "data_mart",
+            "request_params": [f"limit={int(limit)}"],
+        }
+    graph = jsonld_mod.item_list(items, request, name=title or (dm.name if dm else "")) if items else None
+    return {
+        "dm": dm, "items": items, "title": title or (dm.name if dm else ""),
+        "template_name": template_name or "data_mart",
+        "entry_points_json": json.dumps(entry_points, ensure_ascii=False),
+        "show_tree": show_tree and (template_name not in ("related", "ssr_list")),
+        "grid_class": grid_class,
+        "itemlist_json": mark_safe(json.dumps({"@context": "https://schema.org", **graph}, ensure_ascii=False)
+                                   .replace("</", "<\\/")) if graph else "",
+        "request": request,
+    }
+
+
+@register.filter
+def thumb_url(f, size="800x600"):
+    """easy-thumbnails URL for a filer file; falls back to the original."""
+    if not f:
+        return ""
+    try:
+        from easy_thumbnails.files import get_thumbnailer
+
+        w, h = (int(x) for x in str(size).split("x"))
+        return get_thumbnailer(f.file).get_thumbnail({"size": (w, h), "crop": False, "upscale": False}).url
+    except Exception:
+        try:
+            return f.url
+        except Exception:
+            return ""
+
+
+@register.filter
+def pretty_size(num):
+    try:
+        num = float(num)
+    except (TypeError, ValueError):
+        return ""
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if num < 1024:
+            return f"{num:.0f} {unit}" if unit == "Б" else f"{num:.1f} {unit}"
+        num /= 1024
+    return f"{num:.1f} ТБ"
+
+
+@register.simple_tag
+def embed_src(data):
+    """Normalise watch URLs to embeddable player URLs."""
+    import re
+
+    url = data.get("url", "")
+    provider = data.get("provider")
+    if provider == "youtube":
+        m = re.search(r"(?:v=|youtu\.be/|embed/)([\w-]{11})", url)
+        return f"https://www.youtube-nocookie.com/embed/{m.group(1)}" if m else url
+    if provider == "rutube":
+        m = re.search(r"rutube\.ru/(?:video|play/embed)/([0-9a-f]{32})", url)
+        return f"https://rutube.ru/play/embed/{m.group(1)}" if m else url
+    return url
+
+
+@register.simple_tag
+def esc(value):
+    return escape(value)

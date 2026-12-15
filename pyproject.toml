@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edw-publisher"
+version = "0.1.0.dev0"
+requires-python = ">=3.12"
+description = "Publishing engine for django-edw: typed content blocks, semantic template routing, SEO/GEO layer, syndication feeds, System-One AI tagging (Laya / Jev) and MCP tools"
+readme = "README.md"
+authors = [{name = "InfoLabs LLC", email = "team@infolabs.ru"}]
+license = {file = "LICENSE.txt"}
+classifiers = [
+    "Framework :: Django",
+    "Framework :: Django :: 5.2",
+    "Framework :: Django :: 6.0",
+    "Framework :: Django :: 6.1",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: BSD License",
+]
+dependencies = [
+    "django-edw==0.2.0",
+    "Django>=5.2,<6.2",
+    "django-fsm-2>=4.2,<4.4",
+    "django-filer>=3.6,<3.7",
+    "django-post_office>=3.11,<3.14",
+    "easy-thumbnails>=2.9,<2.11",
+    "nh3>=0.2.17",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+jev = ["typesafe-sdk>=0.7.5,<0.8"]
+onnx = ["onnxruntime>=1.20"]
+test = ["pytest>=8", "pytest-django>=4.9"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+zip-safe = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["edw_publisher*"]
+
+[tool.setuptools.package-data]
+edw_publisher = ["templates/**/*", "static/**/*", "locale/**/*"]

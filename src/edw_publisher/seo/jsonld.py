@@ -1,0 +1,152 @@
+"""Schema.org ``@graph`` builder.
+
+Organization ↔ WebSite ↔ BreadcrumbList ↔ main object (Article / NewsArticle /
+TechArticle / WebPage / CollectionPage + ItemList / Person) ↔ FAQPage ↔
+VideoObject ↔ Quotation. Types follow schema.org core (no non-existent types
+like ``CaseStudy``).
+"""
+from __future__ import annotations
+
+import json
+
+from django.utils.html import escape
+from django.utils.safestring import mark_safe
+
+from .site import absolute, site_name, site_settings, site_url
+
+
+def _iso(dt):
+    return dt.isoformat() if dt else None
+
+
+def organization(request=None) -> dict:
+    s = site_settings()
+    data = dict(getattr(s, "organization_json", None) or {})
+    data.setdefault("@type", "Organization")
+    data.setdefault("name", site_name())
+    data.setdefault("url", site_url(request) + "/")
+    data["@id"] = site_url(request) + "/#organization"
+    return data
+
+
+def website(request=None) -> dict:
+    root = site_url(request)
+    return {
+        "@type": "WebSite", "@id": f"{root}/#website", "url": f"{root}/", "name": site_name(),
+        "inLanguage": "ru-RU", "publisher": {"@id": f"{root}/#organization"},
+    }
+
+
+def breadcrumbs(items: list[tuple[str, str]], request=None) -> dict | None:
+    if not items:
+        return None
+    return {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": i, "name": name, "item": absolute(url, request)}
+            for i, (name, url) in enumerate(items, start=1)
+        ],
+    }
+
+
+def person(p, request=None) -> dict:
+    url = absolute(p.get_detail_url(), request) if hasattr(p, "get_detail_url") else None
+    data = {"@type": "Person", "name": p.name}
+    if url:
+        data["@id"] = url + "#person"
+        data["url"] = url
+    if getattr(p, "position", ""):
+        data["jobTitle"] = p.position
+    data["worksFor"] = {"@id": site_url(request) + "/#organization"}
+    return data
+
+
+def article(pub, url: str, *, article_type: str = "Article", authors=(), image_url: str = "", about=(),
+            request=None) -> dict:
+    data = {
+        "@type": article_type,
+        "@id": f"{url}#article",
+        "mainEntityOfPage": url,
+        "url": url,
+        "headline": pub.title[:110],
+        "description": pub.meta_description or pub.get_short_subtitle(40),
+        "datePublished": _iso(pub.date_published),
+        "dateModified": _iso(pub.updated_at),
+        "inLanguage": "ru-RU",
+        "publisher": {"@id": site_url(request) + "/#organization"},
+        "isPartOf": {"@id": site_url(request) + "/#website"},
+    }
+    if authors:
+        data["author"] = [person(a, request) for a in authors]
+    else:
+        data["author"] = {"@id": site_url(request) + "/#organization"}
+    if image_url:
+        data["image"] = absolute(image_url, request)
+    if about:
+        data["about"] = [{"@type": "Thing", "name": n} for n in about]
+    if pub.tags:
+        data["keywords"] = ", ".join(pub.tags)
+    if getattr(pub, "geo_summary", ""):
+        data["abstract"] = pub.geo_summary
+    return data
+
+
+def faq_page(blocks) -> dict | None:
+    items = []
+    for b in blocks:
+        if b.block_type == "faq":
+            for it in b.data.get("items", []):
+                items.append({"@type": "Question", "name": it["question"],
+                              "acceptedAnswer": {"@type": "Answer", "text": it["answer"]}})
+    return {"@type": "FAQPage", "mainEntity": items} if items else None
+
+
+def videos(blocks) -> list[dict]:
+    out = []
+    for b in blocks:
+        if b.block_type == "embed" and b.data.get("provider") in ("rutube", "vk_video", "youtube"):
+            out.append({"@type": "VideoObject", "name": b.data.get("title") or "Видео",
+                        "embedUrl": b.data["url"], "description": b.data.get("caption") or b.data.get("title") or ""})
+    return out
+
+
+def quotations(blocks) -> list[dict]:
+    out = []
+    for b in blocks:
+        if b.block_type == "official_comment":
+            out.append({"@type": "Quotation", "text": b.data["text"],
+                        "spokenByCharacter": {"@type": "Organization", "name": b.data["origin_name"]}})
+        elif b.block_type == "expert_quote":
+            out.append({"@type": "Quotation", "text": b.data["text"],
+                        "spokenByCharacter": {"@type": "Person", "name": b.data.get("name") or ""}})
+    return out
+
+
+def item_list(entities, request=None, name: str = "") -> dict:
+    elements = []
+    for i, e in enumerate(entities, start=1):
+        url = absolute(e.get_detail_url(), request) if hasattr(e, "get_detail_url") else ""
+        elements.append({"@type": "ListItem", "position": i, "url": url, "name": e.entity_name})
+    return {"@type": "ItemList", "name": name, "numberOfItems": len(elements), "itemListElement": elements}
+
+
+def graph(*nodes, request=None) -> dict:
+    items = [organization(request), website(request)]
+    for n in nodes:
+        if not n:
+            continue
+        if isinstance(n, list):
+            items.extend(x for x in n if x)
+        else:
+            items.append(n)
+    return {"@context": "https://schema.org", "@graph": items}
+
+
+def script_tag(data: dict) -> str:
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    payload = payload.replace("</", "<\\/")
+    return mark_safe(f'<script type="application/ld+json">{payload}</script>')
+
+
+__all__ = ["graph", "script_tag", "article", "breadcrumbs", "faq_page", "item_list", "person", "videos",
+           "quotations", "escape"]

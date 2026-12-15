@@ -1,0 +1,9 @@
+{% if breadcrumbs|length > 1 %}
+<nav class="crumbs" aria-label="Хлебные крошки">
+  <ol>
+    {% for name, url in breadcrumbs %}
+      <li>{% if not forloop.last %}<a href="{{ url }}">{{ name }}</a>{% else %}<span aria-current="page">{{ name }}</span>{% endif %}</li>
+    {% endfor %}
+  </ol>
+</nav>
+{% endif %}

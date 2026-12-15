@@ -1,0 +1,9 @@
+{% load publisher_tags %}
+<aside class="blk blk-incut blk-incut--{% if data.side == 'auto' %}{% cycle 'right' 'left' %}{% else %}{{ data.side }}{% endif %}">
+  <p class="blk-incut__title">{{ data.title|default:"Читайте также" }}</p>
+  <ul>
+  {% for pk in data.publication_ids %}{% with p=entities|entity_of:pk %}{% if p %}
+    <li><a href="{{ p.get_detail_url }}">{{ p.title|default:p.entity_name }}</a></li>
+  {% endif %}{% endwith %}{% endfor %}
+  </ul>
+</aside>

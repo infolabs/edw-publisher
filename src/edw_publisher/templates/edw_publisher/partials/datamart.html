@@ -1,0 +1,39 @@
+{% if dm %}
+{% if template_name == 'ssr_list' %}
+<div class="container datamart-plugin plugin-12 padding-bottom-20 padding-top-20">
+  {% if itemlist_json %}<script type="application/ld+json">{{ itemlist_json }}</script>{% endif %}
+  <div class="datamart-list">
+    {% for it in items %}
+      <div class="datamart-list-item">
+        <h4><a href="{{ it.get_detail_url }}" title="{{ it.entity_name }}">{{ it.entity_name }}</a></h4>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% else %}
+<div class="container ex-data-mart-container">
+  {% if itemlist_json %}<script type="application/ld+json">{{ itemlist_json }}</script>{% endif %}
+  <div class="row padding-top-20 padding-bottom-20 datamart-plugin">
+    <div class="col-md-12">
+      <div class="ex-data-mart{% if grid_class %} {{ grid_class }}{% endif %}"
+           data-selected-entry-point-id="{{ dm.pk }}"
+           data-data-mart-pk="{{ dm.pk }}"
+           data-entry-points='{{ entry_points_json }}'>
+        {# SSR snapshot for robots/LLMs; React replaces it on mount (decision B3, variant B). #}
+        <div class="dm-snapshot">
+          <ul class="dm-snapshot__list">
+            {% for it in items %}
+            <li class="dm-snapshot__item">
+              <a href="{{ it.get_detail_url }}">{{ it.entity_name }}</a>
+              {% if it.get_short_subtitle %}<p>{{ it.get_short_subtitle }}</p>{% endif %}
+              {% if it.date_published %}<time datetime="{{ it.date_published|date:'c' }}">{{ it.date_published|date:"j E Y" }}</time>{% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endif %}

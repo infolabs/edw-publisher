@@ -1,0 +1,15 @@
+<section class="blk blk-form feedback" id="feedback" aria-label="{{ title|default:'Обратная связь' }}">
+  <h2>{{ title|default:"Обсудить проект" }}</h2>
+  {% if text %}<p>{{ text }}</p>{% endif %}
+  <form method="post" action="/feedback/" class="feedback__form" data-feedback-form novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="ts" value="{{ feedback_form.initial.ts }}">
+    <input type="hidden" name="page" value="{{ request.path }}">
+    <label class="hp-field" aria-hidden="true">Сайт<input type="text" name="website" tabindex="-1" autocomplete="off"></label>
+    <label>Имя<input type="text" name="name" required maxlength="120" autocomplete="name"></label>
+    <label>Телефон или e-mail<input type="text" name="contact" required maxlength="200" autocomplete="email"></label>
+    <label>Сообщение<textarea name="message" rows="4" required maxlength="4000"></textarea></label>
+    <button type="submit" class="btn btn--primary">{{ button|default:"Отправить" }}</button>
+    <p class="feedback__status" role="status" aria-live="polite"></p>
+  </form>
+</section>

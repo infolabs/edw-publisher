@@ -1,0 +1,9 @@
+<section class="blk blk-faq" aria-label="{{ data.title|default:'Вопросы и ответы' }}">
+  <h2>{{ data.title|default:"Вопросы и ответы" }}</h2>
+  {% for it in data.items %}
+  <details class="blk-faq__item"{% if forloop.first %} open{% endif %}>
+    <summary>{{ it.question }}</summary>
+    <div>{{ it.answer|linebreaks }}</div>
+  </details>
+  {% endfor %}
+</section>

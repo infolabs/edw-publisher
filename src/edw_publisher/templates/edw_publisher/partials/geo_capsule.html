@@ -1,0 +1,13 @@
+{% if obj.geo_summary or obj.key_facts %}
+<aside class="geo-capsule" aria-label="Кратко">
+  <h2 class="geo-capsule__title">Кратко</h2>
+  {% if obj.geo_summary %}<p class="geo-capsule__summary">{{ obj.geo_summary }}</p>{% endif %}
+  {% if obj.key_facts %}
+  <dl class="geo-capsule__facts">
+    {% for f in obj.key_facts %}
+      {% if f.label %}<div><dt>{{ f.label }}</dt><dd>{{ f.value }}</dd></div>{% else %}<div><dd>{{ f }}</dd></div>{% endif %}
+    {% endfor %}
+  </dl>
+  {% endif %}
+</aside>
+{% endif %}

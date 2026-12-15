@@ -1,0 +1,8 @@
+{% load publisher_tags %}
+<blockquote class="blk blk-official">
+  <p class="blk-official__label">Официальный комментарий</p>
+  {% with logo=files|file_of:data.logo_file_id %}{% if logo %}<img class="blk-official__logo" src="{{ logo|thumb_url:'96x96' }}" alt="{{ data.origin_name }}" width="48" height="48">{% endif %}{% endwith %}
+  <p class="blk-official__origin">{{ data.origin_name }}</p>
+  <p>{{ data.text }}</p>
+  {% if data.origin_url %}<a href="{{ data.origin_url }}" rel="nofollow noopener" target="_blank">Источник</a>{% endif %}
+</blockquote>

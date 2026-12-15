@@ -1,0 +1,19 @@
+{% load publisher_tags %}
+{% if story %}
+<section class="related related--story" aria-labelledby="rel-story">
+  <h2 id="rel-story">По теме</h2>
+  {% include "edw_publisher/partials/cards.html" with items=story %}
+</section>
+{% endif %}
+{% if read_also %}
+<aside class="related related--readalso" aria-labelledby="rel-also">
+  <h2 id="rel-also">Читайте также</h2>
+  {% include "edw_publisher/partials/cards.html" with items=read_also compact=True %}
+</aside>
+{% endif %}
+{% if more_in_section %}
+<section class="related related--section" aria-labelledby="rel-section">
+  <h2 id="rel-section">Ещё в разделе{% if section %} «{{ section.menu_title|default:section.title }}»{% endif %}</h2>
+  {% include "edw_publisher/partials/cards.html" with items=more_in_section %}
+</section>
+{% endif %}

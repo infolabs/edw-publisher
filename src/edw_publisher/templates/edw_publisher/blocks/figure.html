@@ -1,0 +1,5 @@
+{% load publisher_tags %}{% with f=files|file_of:data.file_id %}{% if f %}
+<figure class="blk blk-figure blk-figure--{{ data.align|default:'center' }}">
+  <img src="{{ f|thumb_url:'1600x1200' }}" alt="{{ data.alt|default:data.caption|default:'' }}" loading="{% if block.index < 2 %}eager{% else %}lazy{% endif %}"{% if f.width %} width="{{ f.width }}" height="{{ f.height }}"{% endif %}>
+  {% if data.caption or data.author %}<figcaption>{{ data.caption }}{% if data.caption and data.author %} / {% endif %}{% if data.author %}Фото: {{ data.author }}{% endif %}</figcaption>{% endif %}
+</figure>{% endif %}{% endwith %}

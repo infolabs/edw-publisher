@@ -1,0 +1,280 @@
+"""Publication: typed article with an editorial FSM.
+
+``PublicationMixin`` is abstract and is combined with the site's materialised
+EDW ``Entity``::
+
+    class Publication(PublicationMixin, Entity):
+        class Meta:
+            verbose_name = "Публикация"
+"""
+from __future__ import annotations
+
+from django.contrib.postgres.fields import ArrayField
+from django.contrib.postgres.indexes import GinIndex
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.db.models import Q
+from django.utils import timezone
+from django_fsm import FSMField, transition
+
+from .. import roles
+from ..typograph import typograph_text
+
+DRAFT = "draft"
+ON_EDITING = "on_editing"
+ON_APPROVAL = "on_approval"
+PUBLISHED = "published"
+
+STATUS_CHOICES = (
+    (DRAFT, "Черновик"),
+    (ON_EDITING, "На редактуре"),
+    (ON_APPROVAL, "На утверждении"),
+    (PUBLISHED, "Опубликовано"),
+)
+
+ORIGIN_CHOICES = (
+    ("web", "Редакция"),
+    ("mcp", "MCP-агент"),
+    ("vk", "VK"),
+    ("max", "MAX"),
+    ("legacy_alder", "Миграция Alder"),
+)
+
+# Transitions that must carry an editorial comment (Alder: to_draft,
+# on_approval_to_on_editing).
+COMMENT_REQUIRED = {"to_draft", "return_to_editing"}
+
+
+def _can_journalist(instance, user):
+    return roles.has_role(user, roles.JOURNALIST)
+
+
+def _can_editor(instance, user):
+    return roles.has_role(user, roles.EDITOR)
+
+
+def _can_chief(instance, user):
+    return roles.has_role(user, roles.EDITOR_IN_CHIEF)
+
+
+def live_q(prefix: str = "", now=None) -> Q:
+    """Q of publicly visible publications (status + dates + flags)."""
+    now = now or timezone.now()
+    p = prefix
+    return (
+        Q(**{f"{p}status": PUBLISHED, "active": True})
+        & (Q(**{f"{p}publish_at__isnull": True}) | Q(**{f"{p}publish_at__lte": now}))
+        & (Q(**{f"{p}unpublish_at__isnull": True}) | Q(**{f"{p}unpublish_at__gt": now}))
+        & Q(**{f"{p}archived_at__isnull": True})
+    )
+
+
+class PublicationQuerySetMixin:
+    """Mix into the site's ``EntityQuerySet`` (and ``EntityManager``)."""
+
+    def published(self, now=None):
+        qs = self.get_queryset() if hasattr(self, "get_queryset") else self
+        prefix = "" if qs.model.__name__.lower() == "publication" else "publication__"
+        return qs.filter(live_q(prefix, now))
+
+
+class PublicationMixin(models.Model):
+    title = models.CharField("Заголовок", max_length=255)
+    subtitle = models.CharField("Подзаголовок", max_length=255, blank=True)
+    lead = models.TextField("Лид", blank=True)
+    tags = ArrayField(models.CharField(max_length=100), verbose_name="Теги", default=list, blank=True)
+
+    # GEO answer capsule ("Кратко" + verifiable key facts).
+    geo_summary = models.TextField("Кратко (GEO-капсула)", blank=True)
+    key_facts = models.JSONField("Ключевые факты", default=list, blank=True)
+
+    status = FSMField("Статус", default=DRAFT, choices=STATUS_CHOICES, protected=False, db_index=True)
+    publish_at = models.DateTimeField("Плановая дата выпуска", null=True, blank=True, db_index=True)
+    published_at = models.DateTimeField("Дата публикации", null=True, blank=True, db_index=True)
+    unpublish_at = models.DateTimeField("Снять с публикации", null=True, blank=True)
+    archived_at = models.DateTimeField("В архиве с", null=True, blank=True)
+    pinned = models.BooleanField("Закрепить", default=False)
+
+    erid = models.CharField("Маркировка рекламы (erid)", max_length=64, blank=True)
+    origin_source = models.CharField("Источник", max_length=20, choices=ORIGIN_CHOICES, default="web")
+
+    # Template routing: resolved automatically, a pinned value wins.
+    layout_key = models.CharField("Шаблон (авто)", max_length=64, blank=True)
+    pinned_layout = models.CharField("Шаблон (закреплён)", max_length=64, blank=True)
+
+    seo_title = models.CharField("SEO title", max_length=255, blank=True)
+    meta_description = models.CharField("Meta description", max_length=320, blank=True)
+    no_index = models.BooleanField("Не индексировать", default=False)
+    og_image_path = models.CharField("OG-обложка", max_length=255, blank=True, editable=False)
+
+    statistic = models.PositiveIntegerField("Просмотры", default=0)
+    section_path = models.CharField("Раздел (путь страницы)", max_length=500, blank=True, db_index=True,
+                                    help_text="Например /sozdaem/smi/ — URL статьи будет /sozdaem/smi/<id>.html")
+    legacy_url = models.CharField("Старый URL", max_length=500, blank=True, db_index=True)
+
+    class Meta:
+        abstract = True
+        indexes = [GinIndex(fields=["tags"], name="%(app_label)s_pub_tags_gin")]
+
+    # --- EDW contract -------------------------------------------------------
+    @property
+    def entity_name(self):
+        return self.title
+
+    def __str__(self):
+        return self.title or f"Публикация #{self.pk}"
+
+    def need_terms_validation_after_save(self, origin, **kwargs):
+        changed = (
+            origin is None
+            or getattr(origin, "status", None) != self.status
+            or getattr(origin, "date_published", None) != self.date_published
+        )
+        return super().need_terms_validation_after_save(origin, **kwargs) or changed
+
+    def validate_terms(self, origin, **kwargs):
+        super().validate_terms(origin, **kwargs)
+        from edw.models.term import TermModel
+
+        to_add: list[int] = []
+        to_remove: list[int] = []
+
+        # 1. Sync editorial FSM state term (e.g. entity/publication_wrapper/state/<status>)
+        state_parent = TermModel.objects.filter(path__endswith="publication_wrapper/state").first()
+        if state_parent is not None:
+            siblings = list(state_parent.get_children().values_list("id", "slug"))
+            for tid, tslug in siblings:
+                if tslug == self.status:
+                    to_add.append(tid)
+                else:
+                    to_remove.append(tid)
+
+        # 2. Sync added-year / added-month / added-day decade terms
+        dt = timezone.localtime(self.date_published or timezone.now())
+        year_root = TermModel.objects.filter(slug="added-year", parent__isnull=True).first()
+        if year_root is not None:
+            yslug = f"added-year-{dt.year}"
+            yterm, _ = TermModel.objects.get_or_create(
+                slug=yslug,
+                parent=year_root,
+                defaults={
+                    "name": str(dt.year),
+                    "semantic_rule": TermModel.OR_RULE,
+                    "system_flags": year_root.system_flags,
+                },
+            )
+            for tid in year_root.get_children().exclude(pk=yterm.pk).values_list("id", flat=True):
+                to_remove.append(tid)
+            to_add.append(yterm.pk)
+
+        month_root = TermModel.objects.filter(slug="added-month", parent__isnull=True).first()
+        if month_root is not None:
+            mslug = f"added-month-{dt.month:02d}"
+            mterm = month_root.get_children().filter(slug=mslug).first()
+            if mterm is not None:
+                for tid in month_root.get_children().exclude(pk=mterm.pk).values_list("id", flat=True):
+                    to_remove.append(tid)
+                to_add.append(mterm.pk)
+
+        day_root = TermModel.objects.filter(slug="added-day", parent__isnull=True).first()
+        if day_root is not None:
+            dslug = "added-day-01-10" if dt.day <= 10 else ("added-day-11-20" if dt.day <= 20 else "added-day-21-31")
+            dterm = day_root.get_children().filter(slug=dslug).first()
+            if dterm is not None:
+                for tid in day_root.get_children().exclude(pk=dterm.pk).values_list("id", flat=True):
+                    to_remove.append(tid)
+                to_add.append(dterm.pk)
+
+        if to_remove:
+            self.terms.remove(*to_remove)
+        if to_add:
+            self.terms.add(*to_add)
+
+    def clean(self):
+        super().clean()
+        self.title = typograph_text(self.title)
+        self.subtitle = typograph_text(self.subtitle)
+        self.lead = typograph_text(self.lead)
+        if len(self.title) > 120:
+            raise ValidationError({"title": "Не более 120 символов."})
+        if self.publish_at and self.unpublish_at and self.unpublish_at <= self.publish_at:
+            raise ValidationError({"unpublish_at": "Должна быть позже даты выпуска."})
+
+    # --- Derived ------------------------------------------------------------
+    def get_detail_url(self, data_mart=None):
+        section = self.section_path or "/"
+        if not section.endswith("/"):
+            section += "/"
+        return f"{section}{self.pk}.html"
+
+    def get_absolute_url(self):
+        return self.get_detail_url()
+
+    def get_markdown_url(self):
+        return self.get_detail_url().removesuffix(".html") + ".md"
+
+    @property
+    def effective_layout(self) -> str:
+        return self.pinned_layout or self.layout_key
+
+    @property
+    def date_published(self):
+        return self.published_at or self.publish_at or self.created_at
+
+    def is_live(self, now=None) -> bool:
+        now = now or timezone.now()
+        return (
+            self.status == PUBLISHED
+            and self.active
+            and (self.publish_at is None or self.publish_at <= now)
+            and (self.unpublish_at is None or self.unpublish_at > now)
+            and self.archived_at is None
+        )
+
+    def get_short_subtitle(self, words: int = 24) -> str:
+        from django.utils.text import Truncator
+
+        return Truncator(self.subtitle or self.lead or "").words(words, truncate="\u2026")
+
+    def get_summary_extra(self, context=None):
+        dt = self.date_published
+        return {
+            "url": self.get_detail_url(),
+            "short_subtitle": self.get_short_subtitle(),
+            "published_at": dt.isoformat() if dt else None,
+            "tags": list(self.tags or []),
+            "section_path": self.section_path or "/",
+        }
+
+    # --- Editorial FSM ------------------------------------------------------
+    @transition(field=status, source=DRAFT, target=ON_EDITING, permission=_can_journalist,
+                custom={"label": "На редактуру"})
+    def send_to_editing(self):
+        pass
+
+    @transition(field=status, source=ON_EDITING, target=DRAFT, permission=_can_journalist,
+                custom={"label": "Вернуть в черновик"})
+    def to_draft(self):
+        pass
+
+    @transition(field=status, source=ON_EDITING, target=ON_APPROVAL, permission=_can_editor,
+                custom={"label": "На утверждение"})
+    def send_to_approval(self):
+        pass
+
+    @transition(field=status, source=ON_APPROVAL, target=ON_EDITING, permission=_can_editor,
+                custom={"label": "Вернуть на редактуру"})
+    def return_to_editing(self):
+        pass
+
+    @transition(field=status, source=[ON_APPROVAL, DRAFT, ON_EDITING], target=PUBLISHED,
+                permission=_can_chief, custom={"label": "Опубликовать"})
+    def publish(self):
+        now = timezone.now()
+        if not self.published_at:
+            self.published_at = self.publish_at if (self.publish_at and self.publish_at > now) else now
+
+    @transition(field=status, source=PUBLISHED, target=ON_APPROVAL, permission=_can_chief,
+                custom={"label": "Снять на утверждение"})
+    def unpublish(self):
+        pass

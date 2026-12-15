@@ -1,0 +1,400 @@
+"""Public site views: pages, publications, Markdown mirrors, feeds, robots,
+llms.txt, sitemaps, preview and feedback. One catch-all router keeps legacy
+Alder URLs (``/<section>/<pk>.html``) intact.
+"""
+from __future__ import annotations
+
+import re
+
+from django.apps import apps
+from django.conf import settings as dj_settings
+from django.contrib.sitemaps import Sitemap
+from django.contrib.sitemaps.views import index as sitemap_index
+from django.contrib.sitemaps.views import sitemap as sitemap_view
+from django.core import signing
+from django.core.cache import cache
+from django.http import Http404, HttpResponse, HttpResponsePermanentRedirect, JsonResponse
+from django.shortcuts import get_object_or_404, render
+from django.template import TemplateDoesNotExist
+from django.template.loader import select_template
+from django.utils.cache import patch_vary_headers
+from django.views.decorators.http import require_POST
+
+from .. import conf, related
+from ..blocks.loader import blocks_text, load_blocks, referenced_publication_ids
+from ..feedback import FeedbackForm
+from ..seo import geo, jsonld
+from ..seo.bots import classify
+from ..seo.site import absolute, site_name, site_settings
+from ..syndication import render_feed
+
+PUB_RE = re.compile(r"^(?P<section>/(?:[\w\-]+/)*)(?P<pk>\d+)\.(?P<ext>html|md)$")
+
+
+def _model(key):
+    return apps.get_model(conf.get(key))
+
+
+def _wants_markdown(request) -> bool:
+    accept = request.META.get("HTTP_ACCEPT", "")
+    return "text/markdown" in accept and "text/html" not in accept
+
+
+def _markdown_response(text: str) -> HttpResponse:
+    resp = HttpResponse(text, content_type="text/markdown; charset=utf-8")
+    patch_vary_headers(resp, ["Accept"])
+    resp["X-Robots-Tag"] = "noindex"  # mirrors are for LLM retrieval; HTML is canonical
+    return resp
+
+
+def _count_view(request, pub):
+    if classify(request.META.get("HTTP_USER_AGENT")) != "human":
+        return
+    key = f"edwpub:views:{pub.pk}"
+    if cache.add(key, 1, None) is False:
+        try:
+            cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, None)
+
+
+def _term_names(entity, limit=8):
+    return list(entity.terms.filter(active=True).exclude(slug__startswith="shape-")
+                .exclude(slug__startswith="has-").values_list("name", flat=True)[:limit])
+
+
+def _first_image_url(blocks):
+    for b in blocks:
+        if b.block_type == "figure" and b.data["file_id"] in b.files:
+            return b.files[b.data["file_id"]].url
+        if b.block_type == "gallery" and b.data["items"]:
+            f = b.files.get(b.data["items"][0]["file_id"])
+            if f:
+                return f.url
+    return ""
+
+
+def _layout_template(kind: str, key: str):
+    prefix = conf.get("TEMPLATE_DIRS_PREFIX")
+    names = [f"{prefix}/{key}.html"] if key else []
+    names += [f"{prefix}/{kind}.html", f"edw_publisher/layouts/{kind}.html"]
+    return select_template(names)
+
+
+def _page_for_path(path):
+    Page = _model("PAGE_MODEL")
+    return Page.objects.filter(path=path, active=True).first()
+
+
+def _nav_roots():
+    Page = _model("PAGE_MODEL")
+    home = Page.objects.filter(path="/").first()
+    if home is not None:
+        kids = list(home.get_navigation_children())
+        if kids:
+            return kids
+    return list(
+        Page.objects.filter(parent__isnull=True, in_navigation=True, is_published=True, active=True)
+        .exclude(path="/")
+        .order_by("position", "title")
+    )
+
+
+def base_context(request) -> dict:
+    return {"site_settings": site_settings(), "site_name": site_name(), "nav_roots": _nav_roots(),
+            "feedback_form": FeedbackForm(request=request)}
+
+
+# --- publication -----------------------------------------------------------------
+
+def publication_context(request, pub, preview: bool = False) -> dict:
+    blocks = load_blocks([pub.pk], live_only=not preview).get(pub.pk, [])
+    url = absolute(pub.get_detail_url(), request)
+    authors = related.authors(pub)
+    section = _page_for_path(pub.section_path) if pub.section_path else None
+    crumbs = [(p.menu_title or p.title, p.path) for p in (section.breadcrumbs if section else [])]
+    crumbs.append((pub.title, pub.get_detail_url()))
+
+    registry = related.ShownRegistry(pub.pk, *referenced_publication_ids(blocks))
+    story = related.story_relations(pub, registry)
+    text_len = len(blocks_text(blocks))
+    has_media = any(b.block_type in ("figure", "gallery", "embed") for b in blocks)
+    read_also = related.read_also(pub, registry, limit=6)
+    read_also = read_also[: related.adaptive_readalso_limit(text_len, has_media, len(read_also))]
+    more = related.more_in_section(pub, registry, limit=4)
+
+    about = _term_names(pub)
+    image = _first_image_url(blocks)
+    from edw.models.related import AdditionalEntityCharacteristicOrMarkModel
+
+    project_url = (
+        AdditionalEntityCharacteristicOrMarkModel.objects
+        .filter(entity_id=pub.pk, term__slug__in=("redirect-url", "adres-sajta"))
+        .values_list("value", flat=True)
+        .first()
+    ) or ""
+    article_type = conf.get("ARTICLE_TYPE") or "Article"
+    graph = jsonld.graph(
+        jsonld.breadcrumbs(crumbs, request),
+        jsonld.article(pub, url, article_type=article_type, authors=authors, image_url=image, about=about,
+                       request=request),
+        jsonld.faq_page(blocks), jsonld.videos(blocks), jsonld.quotations(blocks),
+        request=request,
+    )
+    return {
+        **base_context(request),
+        "object": pub, "publication": pub, "blocks": blocks, "authors": authors, "section": section,
+        "breadcrumbs": crumbs, "story": story, "read_also": read_also, "more_in_section": more,
+        "about": about, "project_url": project_url, "canonical_url": url,
+        "markdown_url": absolute(pub.get_markdown_url(), request),
+        "og_image": absolute(pub.og_image_path or image, request), "jsonld": graph, "preview": preview,
+        "meta_title": pub.seo_title or f"{pub.title} — {site_name()}",
+        "meta_description": pub.meta_description or pub.get_short_subtitle(30),
+        "robots": "noindex, follow" if (pub.no_index or preview) else "index, follow",
+    }
+
+
+def render_publication(request, pub, preview=False):
+    ctx = publication_context(request, pub, preview=preview)
+    template = _layout_template("publication", pub.effective_layout)
+    resp = HttpResponse(template.render(ctx, request))
+    patch_vary_headers(resp, ["Accept"])
+    if preview:
+        resp["X-Robots-Tag"] = "noindex, nofollow"
+    return resp
+
+
+def publication_markdown(request, pub):
+    blocks = load_blocks([pub.pk]).get(pub.pk, [])
+    return geo.entity_markdown(pub, blocks, absolute(pub.get_detail_url(), request),
+                               authors=related.authors(pub), about=_term_names(pub))
+
+
+# --- page ------------------------------------------------------------------------
+
+def page_context(request, page) -> dict:
+    blocks = load_blocks([page.pk]).get(page.pk, [])
+    page_has_h1 = any("<h1" in str(b.data.get("html", "")).lower() for b in blocks)
+    url = absolute(page.path, request)
+    crumbs = [(p.menu_title or p.title, p.path) for p in page.breadcrumbs]
+    nodes = [jsonld.breadcrumbs(crumbs, request) if not page.is_home else None,
+             {"@type": "WebPage", "@id": url + "#webpage", "url": url, "name": page.seo_title or page.title,
+              "description": page.meta_description or page.lead, "inLanguage": "ru-RU",
+              "isPartOf": {"@id": absolute("/", request).rstrip("/") + "/#website"}},
+             jsonld.faq_page(blocks), jsonld.videos(blocks)]
+    return {
+        **base_context(request),
+        "object": page, "page": page, "blocks": blocks, "breadcrumbs": crumbs, "canonical_url": url,
+        "markdown_url": absolute(f"{page.path}index.md", request), "jsonld": jsonld.graph(*nodes, request=request),
+        "meta_title": page.seo_title or (site_name() if page.is_home else f"{page.title} — {site_name()}"),
+        "meta_description": page.meta_description or page.lead,
+        "meta_keywords": page.meta_keywords,
+        "robots": "noindex, follow" if page.no_index else "index, follow",
+        "children": list(page.get_navigation_children()),
+        "page_has_h1": page_has_h1,
+        "og_image": absolute(_first_image_url(blocks), request),
+    }
+
+
+def render_page(request, page):
+    template = _layout_template("page", page.layout_key or ("home" if page.is_home else ""))
+    resp = HttpResponse(template.render(page_context(request, page), request))
+    patch_vary_headers(resp, ["Accept"])
+    return resp
+
+
+def page_markdown(request, page):
+    blocks = load_blocks([page.pk]).get(page.pk, [])
+    return geo.entity_markdown(page, blocks, absolute(page.path, request))
+
+
+# --- router ----------------------------------------------------------------------
+
+def router(request, path=""):
+    path = "/" + path.lstrip("/")
+    Pub = _model("PUBLICATION_MODEL")
+    Page = _model("PAGE_MODEL")
+
+    feed_name = conf.get("FEED_MODEL")
+    if feed_name:
+        feed = apps.get_model(feed_name).objects.filter(path=path, is_active=True).first()
+        if feed is not None:
+            request._edwpub_route = f"feed:{feed.adapter_key}"
+            body, ctype = render_feed(feed, request)
+            return HttpResponse(body, content_type=ctype)
+
+    m = PUB_RE.match(path)
+    if m:
+        pub = Pub.objects.published().filter(pk=int(m["pk"])).first()
+        if pub is None:
+            raise Http404
+        canonical = pub.get_detail_url()
+        if m["ext"] == "md":
+            request._edwpub_route = "publication:md"
+            return _markdown_response(publication_markdown(request, pub))
+        if path != canonical:
+            return HttpResponsePermanentRedirect(canonical)
+        _count_view(request, pub)
+        if _wants_markdown(request):
+            request._edwpub_route = "publication:md"
+            return _markdown_response(publication_markdown(request, pub))
+        request._edwpub_route = "publication"
+        return render_publication(request, pub)
+
+    if path.endswith("/index.md"):
+        page = Page.objects.filter(path=path.removesuffix("index.md"), active=True, is_published=True).first()
+        if page is None:
+            raise Http404
+        request._edwpub_route = "page:md"
+        return _markdown_response(page_markdown(request, page))
+
+    if not path.endswith("/"):
+        from django.urls import Resolver404, resolve
+
+        try:
+            match = resolve(path + "/")
+            if match.view_name != "edw_publisher:router":
+                qs = request.META.get("QUERY_STRING", "")
+                target = f"{path}/?{qs}" if qs else f"{path}/"
+                return HttpResponsePermanentRedirect(target)
+        except Resolver404:
+            pass
+        if Page.objects.filter(path=path + "/", active=True, is_published=True).exists():
+            return HttpResponsePermanentRedirect(path + "/")
+    page = Page.objects.filter(path=path, active=True, is_published=True).first()
+    if page is not None:
+        if _wants_markdown(request):
+            request._edwpub_route = "page:md"
+            return _markdown_response(page_markdown(request, page))
+        request._edwpub_route = "page"
+        return render_page(request, page)
+
+    # Legacy redirects (old Alder URLs that changed, only for live/published objects).
+    pub_legacy = Pub.objects.published().filter(legacy_url=path).first()
+    if pub_legacy is not None and pub_legacy.get_absolute_url() != path:
+        return HttpResponsePermanentRedirect(pub_legacy.get_absolute_url())
+    page_legacy = Page.objects.filter(legacy_url=path, active=True, is_published=True).first()
+    if page_legacy is not None and page_legacy.get_absolute_url() != path:
+        return HttpResponsePermanentRedirect(page_legacy.get_absolute_url())
+    raise Http404
+
+
+# --- preview ---------------------------------------------------------------------
+
+def preview_token(pub) -> str:
+    return signing.dumps({"pk": pub.pk}, salt=conf.get("PREVIEW_SALT"))
+
+
+def preview_url(pub) -> str:
+    return f"/preview/{preview_token(pub)}/"
+
+
+def preview(request, token):
+    try:
+        data = signing.loads(token, salt=conf.get("PREVIEW_SALT"), max_age=conf.get("PREVIEW_MAX_AGE"))
+    except signing.BadSignature:
+        raise Http404 from None
+    pub = get_object_or_404(_model("PUBLICATION_MODEL"), pk=data["pk"])
+    request._edwpub_route = "preview"
+    return render_publication(request, pub, preview=True)
+
+
+# --- GEO / robots / sitemaps -------------------------------------------------------
+
+def robots(request):
+    allow = getattr(dj_settings, "EDW_PUBLISHER_ALLOW_INDEX", True)
+    return HttpResponse(geo.robots_txt(request, allow_index=allow), content_type="text/plain; charset=utf-8")
+
+
+def llms(request, full=False):
+    key = f"edwpub:seo:llms:{int(full)}"
+    body = cache.get(key)
+    if body is None:
+        Page = _model("PAGE_MODEL")
+        Pub = _model("PUBLICATION_MODEL")
+        pages = list(Page.objects.filter(active=True, is_published=True, no_index=False).order_by("path"))
+        pubs = list(Pub.objects.published().filter(no_index=False).order_by("-published_at")[:500])
+        bodies = None
+        if full:
+            bmap = load_blocks([p.pk for p in pubs] + [p.pk for p in pages])
+            bodies = [geo.entity_markdown(p, bmap.get(p.pk, []), absolute(p.path, request)) for p in pages]
+            bodies += [geo.entity_markdown(p, bmap.get(p.pk, []), absolute(p.get_detail_url(), request))
+                       for p in pubs]
+        body = geo.llms_txt(pages, pubs, request, full=full, full_bodies=bodies)
+        cache.set(key, body, 900)
+    request._edwpub_route = "llms"
+    return HttpResponse(body, content_type="text/plain; charset=utf-8")
+
+
+class PagesSitemap(Sitemap):
+    changefreq = "weekly"
+    priority = 0.6
+
+    def items(self):
+        return _model("PAGE_MODEL").objects.filter(active=True, is_published=True, no_index=False).order_by("path")
+
+    def location(self, obj):
+        return obj.path
+
+    def lastmod(self, obj):
+        return obj.updated_at
+
+
+class PublicationsSitemap(Sitemap):
+    changefreq = "monthly"
+    priority = 0.5
+    limit = 5000
+
+    def items(self):
+        return _model("PUBLICATION_MODEL").objects.published().filter(no_index=False).order_by("-published_at")
+
+    def lastmod(self, obj):
+        return obj.updated_at
+
+
+class LatestPublicationsSitemap(PublicationsSitemap):
+    changefreq = "hourly"
+    priority = 0.8
+
+    def items(self):
+        return super().items()[:100]
+
+
+SITEMAPS = {"pages": PagesSitemap, "last-publications": LatestPublicationsSitemap,
+            "publications": PublicationsSitemap}
+
+
+def sitemap_root(request):
+    request._edwpub_route = "sitemap"
+    return sitemap_index(request, sitemaps=SITEMAPS, sitemap_url_name="edw_publisher:sitemap-section")
+
+
+def sitemap_section(request, section):
+    if section not in SITEMAPS:
+        feed_name = conf.get("FEED_MODEL")
+        if feed_name:
+            feed = apps.get_model(feed_name).objects.filter(path=f"/sitemap-{section}.xml", is_active=True).first()
+            if feed is not None:
+                request._edwpub_route = f"feed:{feed.adapter_key}"
+                body, ctype = render_feed(feed, request)
+                return HttpResponse(body, content_type=ctype)
+    request._edwpub_route = "sitemap"
+    return sitemap_view(request, sitemaps=SITEMAPS, section=section)
+
+
+# --- feedback --------------------------------------------------------------------
+
+@require_POST
+def feedback(request):
+    form = FeedbackForm(request.POST, request=request)
+    if form.is_valid():
+        sent = form.send()
+        return JsonResponse({"ok": True, "sent": sent})
+    return JsonResponse({"ok": False, "errors": form.errors.get_json_data()}, status=400)
+
+
+def not_found(request, exception=None):
+    try:
+        return render(request, "404.html", base_context(request), status=404)
+    except TemplateDoesNotExist:
+        return HttpResponse("Not found", status=404)

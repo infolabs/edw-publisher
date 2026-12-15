@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% load publisher_tags %}
+{% block og_type %}<meta property="og:type" content="article">
+<meta property="article:published_time" content="{{ publication.date_published|date:'c' }}">
+<meta property="article:modified_time" content="{{ publication.updated_at|date:'c' }}">
+{% for a in authors %}<meta property="article:author" content="{{ a.name }}">{% endfor %}
+{% for t in publication.tags %}<meta property="article:tag" content="{{ t }}">{% endfor %}{% endblock %}
+{% block body_class %}publication layout-{{ publication.effective_layout|default:'article' }}{% endblock %}
+{% block content %}
+<article class="pub" itemscope>
+  {% include "edw_publisher/partials/breadcrumbs.html" %}
+  <header class="pub__header">
+    <h1 class="pub__title">{{ publication.title }}</h1>
+    {% if publication.subtitle %}<p class="pub__subtitle">{{ publication.subtitle }}</p>{% endif %}
+    <div class="pub__meta">
+      <time datetime="{{ publication.date_published|date:'c' }}">{{ publication.date_published|date:"j E Y" }}</time>
+      {% for a in authors %}<span class="pub__author">{{ a.name }}</span>{% endfor %}
+    </div>
+  </header>
+  {% include "edw_publisher/partials/geo_capsule.html" with obj=publication %}
+  {% if publication.lead %}<p class="pub__lead">{{ publication.lead }}</p>{% endif %}
+  <div class="pub__body">{% render_blocks blocks %}</div>
+  {% include "edw_publisher/partials/related.html" %}
+</article>
+{% endblock %}

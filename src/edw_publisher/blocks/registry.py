@@ -1,0 +1,337 @@
+"""Block-type registry: validation, sanitising, text/markdown export.
+
+Each block type declares its JSON shape in a tiny schema DSL (no external
+jsonschema dependency) and how it contributes to plain text, Markdown and the
+structural tagger. Sites may register extra types with :func:`register`.
+"""
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+import nh3
+
+ALLOWED_TAGS = {
+    "div", "section", "header", "footer", "article", "aside", "nav",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "p", "br", "strong", "b", "em", "i", "u", "s", "sub", "sup", "small",
+    "a", "ul", "ol", "li", "dl", "dt", "dd",
+    "blockquote", "table", "thead", "tbody", "tr", "th", "td", "caption",
+    "code", "pre", "hr", "span", "figure", "figcaption", "img", "iframe",
+}
+_COMMON_ATTRS = {"class", "id", "style", "title", "role", "aria-hidden", "aria-label",
+                 "itemscope", "itemtype", "itemprop"}
+ALLOWED_ATTRS = {
+    "*": _COMMON_ATTRS,
+    "a": {"href", "target", "data-entity-ref", "data-type"},
+    "img": {"src", "alt", "width", "height", "loading"},
+    "span": {"data-entity-ref"},
+    "td": {"colspan", "rowspan"},
+    "th": {"colspan", "rowspan", "scope"},
+    "iframe": {"src", "width", "height", "frameborder", "allowfullscreen", "loading"},
+}
+
+EMBED_PROVIDERS = {
+    "rutube": ("rutube.ru",),
+    "vk_video": ("vk.com", "vkvideo.ru", "vk.ru"),
+    "youtube": ("youtube.com", "www.youtube.com", "youtu.be", "www.youtube-nocookie.com"),
+    "yandex_maps": ("yandex.ru", "yandex.com"),
+}
+
+_ALL_EMBED_HOSTS = tuple(h for hosts in EMBED_PROVIDERS.values() for h in hosts)
+_INLINE_IFRAME_RE = re.compile(r"<iframe\b[^>]*>.*?</iframe>", re.I | re.S)
+_SRC_ATTR_RE = re.compile(r'\bsrc=["\']([^"\']+)["\']', re.I)
+
+
+def _filter_untrusted_iframes(html_str: str) -> str:
+    def _check(m: re.Match) -> str:
+        tag = m.group(0)
+        sm = _SRC_ATTR_RE.search(tag)
+        if not sm:
+            return ""
+        host = (urlparse(sm.group(1)).hostname or "").lower()
+        if any(host == h or host.endswith("." + h) for h in _ALL_EMBED_HOSTS):
+            return tag
+        return ""
+
+    return _INLINE_IFRAME_RE.sub(_check, html_str)
+
+
+def sanitize_html(value: str) -> str:
+    cleaned = nh3.clean(
+        value or "",
+        tags=ALLOWED_TAGS,
+        attributes=ALLOWED_ATTRS,
+        url_schemes={"http", "https", "mailto", "tel"},
+        link_rel="noopener",
+    )
+    return _filter_untrusted_iframes(cleaned)
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_BLOCK_END_RE = re.compile(r"</(p|h[1-6]|li|blockquote|tr|figcaption)>", re.I)
+
+
+def html_to_text(value: str) -> str:
+    text = _BLOCK_END_RE.sub("\n", value or "")
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    text = html.unescape(_TAG_RE.sub("", text)).replace("\u00a0", " ")
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+", " ", text)).strip()
+
+
+def html_to_markdown(value: str) -> str:
+    s = value or ""
+    s = re.sub(r"<h2[^>]*>(.*?)</h2>", r"\n## \1\n", s, flags=re.I | re.S)
+    s = re.sub(r"<h3[^>]*>(.*?)</h3>", r"\n### \1\n", s, flags=re.I | re.S)
+    s = re.sub(r"<h4[^>]*>(.*?)</h4>", r"\n#### \1\n", s, flags=re.I | re.S)
+    s = re.sub(r"<(strong|b)>(.*?)</\1>", r"**\2**", s, flags=re.I | re.S)
+    s = re.sub(r"<(em|i)>(.*?)</\1>", r"*\2*", s, flags=re.I | re.S)
+    s = re.sub(r'<a [^>]*href="([^"]+)"[^>]*>(.*?)</a>', r"[\2](\1)", s, flags=re.I | re.S)
+    s = re.sub(r"<li[^>]*>(.*?)</li>", r"- \1\n", s, flags=re.I | re.S)
+    s = re.sub(r"<blockquote[^>]*>(.*?)</blockquote>", lambda m: "\n> " + html_to_text(m.group(1)) + "\n", s,
+               flags=re.I | re.S)
+    return html_to_text(s)
+
+
+# --- tiny schema DSL -----------------------------------------------------------
+
+def _str(max_len: int = 10000, required: bool = False):
+    def check(v, path):
+        if v in (None, ""):
+            if required:
+                raise ValueError(f"{path}: обязательное поле")
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"{path}: ожидается строка")
+        if len(v) > max_len:
+            raise ValueError(f"{path}: длиннее {max_len} символов")
+        return v
+    return check
+
+
+def _int(required: bool = False, minimum: int | None = None):
+    def check(v, path):
+        if v in (None, ""):
+            if required:
+                raise ValueError(f"{path}: обязательное поле")
+            return None
+        try:
+            iv = int(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{path}: ожидается целое число") from None
+        if minimum is not None and iv < minimum:
+            raise ValueError(f"{path}: не меньше {minimum}")
+        return iv
+    return check
+
+
+def _choice(options: tuple[str, ...], default: str):
+    def check(v, path):
+        v = v or default
+        if v not in options:
+            raise ValueError(f"{path}: одно из {', '.join(options)}")
+        return v
+    return check
+
+
+def _list(item_schema: dict, max_items: int = 200, required: bool = False):
+    def check(v, path):
+        v = v or []
+        if not isinstance(v, list):
+            raise ValueError(f"{path}: ожидается список")
+        if required and not v:
+            raise ValueError(f"{path}: нужен хотя бы один элемент")
+        if len(v) > max_items:
+            raise ValueError(f"{path}: не более {max_items} элементов")
+        return [_validate_obj(item_schema, it, f"{path}[{i}]") for i, it in enumerate(v)]
+    return check
+
+
+def _int_list(max_items: int = 50):
+    def check(v, path):
+        v = v or []
+        if not isinstance(v, list):
+            raise ValueError(f"{path}: ожидается список")
+        return [int(x) for x in v][:max_items]
+    return check
+
+
+def _validate_obj(schema: dict, value: Any, path: str = "data") -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: ожидается объект")
+    unknown = set(value) - set(schema)
+    if unknown:
+        raise ValueError(f"{path}: неизвестные поля {sorted(unknown)}")
+    return {key: check(value.get(key), f"{path}.{key}") for key, check in schema.items()}
+
+
+# --- registry --------------------------------------------------------------------
+
+@dataclass
+class BlockType:
+    key: str
+    label: str
+    schema: dict
+    template: str = ""
+    to_text: Callable[[dict], str] = field(default=lambda d: "")
+    to_markdown: Callable[[dict], str] | None = None
+    media_ids: Callable[[dict], list[int]] = field(default=lambda d: [])
+    entity_ids: Callable[[dict], list[int]] = field(default=lambda d: [])
+    shape_terms: tuple[str, ...] = ()
+    post_validate: Callable[[dict], dict] | None = None
+
+    def markdown(self, data: dict) -> str:
+        return (self.to_markdown or self.to_text)(data)
+
+
+_REGISTRY: dict[str, BlockType] = {}
+
+
+def register(block_type: BlockType) -> BlockType:
+    if not block_type.template:
+        block_type.template = f"edw_publisher/blocks/{block_type.key}.html"
+    _REGISTRY[block_type.key] = block_type
+    return block_type
+
+
+def get(key: str) -> BlockType:
+    try:
+        return _REGISTRY[key]
+    except KeyError:
+        raise ValueError(f"Неизвестный тип блока: {key}") from None
+
+
+def all_types() -> dict[str, BlockType]:
+    return dict(_REGISTRY)
+
+
+def choices() -> list[tuple[str, str]]:
+    return [(k, v.label) for k, v in _REGISTRY.items()]
+
+
+def validate(key: str, data: Any) -> dict:
+    bt = get(key)
+    clean = _validate_obj(bt.schema, data or {})
+    if bt.post_validate:
+        clean = bt.post_validate(clean)
+    return clean
+
+
+# --- built-in types --------------------------------------------------------------
+
+def _rich_post(d):
+    d["html"] = sanitize_html(d["html"])
+    return d
+
+
+def _embed_post(d):
+    host = (urlparse(d["url"]).hostname or "").lower()
+    allowed = EMBED_PROVIDERS.get(d["provider"], ())
+    if not any(host == h or host.endswith("." + h) for h in allowed):
+        raise ValueError(f"data.url: домен {host or '?'} не разрешён для {d['provider']}")
+    return d
+
+
+_MEDIA_ITEM = {"file_id": _int(required=True), "caption": _str(500), "author": _str(255), "alt": _str(255)}
+_FILE_ITEM = {"file_id": _int(required=True), "title": _str(255), "description": _str(1000)}
+_KPI_ITEM = {"value": _str(40, required=True), "unit": _str(40), "label": _str(255, required=True), "note": _str(500)}
+_FAQ_ITEM = {"question": _str(500, required=True), "answer": _str(5000, required=True)}
+
+register(BlockType(
+    "rich_text", "Текст", {"html": _str(200000, required=True)},
+    to_text=lambda d: html_to_text(d["html"]), to_markdown=lambda d: html_to_markdown(d["html"]),
+    post_validate=_rich_post,
+))
+register(BlockType(
+    "markdown", "Текст (Markdown)", {"text": _str(200000, required=True)},
+    to_text=lambda d: d["text"], to_markdown=lambda d: d["text"],
+))
+register(BlockType(
+    "figure", "Изображение", {**_MEDIA_ITEM, "align": _choice(("wide", "center", "left", "right"), "center")},
+    to_text=lambda d: d.get("caption") or "", to_markdown=lambda d: f"*{d['caption']}*" if d.get("caption") else "",
+    media_ids=lambda d: [d["file_id"]], shape_terms=("has-figure",),
+))
+register(BlockType(
+    "gallery", "Галерея", {"title": _str(255), "items": _list(_MEDIA_ITEM, required=True)},
+    to_text=lambda d: "\n".join(i["caption"] for i in d["items"] if i.get("caption")),
+    media_ids=lambda d: [i["file_id"] for i in d["items"]], shape_terms=("has-gallery",),
+))
+register(BlockType(
+    "file_attachments", "Файлы для скачивания", {"title": _str(255), "items": _list(_FILE_ITEM, required=True)},
+    to_text=lambda d: "\n".join(i.get("title") or "" for i in d["items"]),
+    to_markdown=lambda d: "\n".join(f"- {i.get('title') or 'Файл'}" for i in d["items"]),
+    media_ids=lambda d: [i["file_id"] for i in d["items"]], shape_terms=("has-attachments",),
+))
+register(BlockType(
+    "embed", "Видео / карта", {
+        "provider": _choice(tuple(EMBED_PROVIDERS), "rutube"), "url": _str(1000, required=True),
+        "title": _str(255), "caption": _str(500),
+    },
+    to_text=lambda d: d.get("title") or "", to_markdown=lambda d: f"[{d.get('title') or 'Видео'}]({d['url']})",
+    shape_terms=("has-video",), post_validate=_embed_post,
+))
+register(BlockType(
+    "metrics_kpi", "Ключевые показатели", {"title": _str(255), "items": _list(_KPI_ITEM, max_items=12, required=True)},
+    to_text=lambda d: "\n".join(f"{i['label']}: {i['value']} {i.get('unit') or ''}".strip() for i in d["items"]),
+    to_markdown=lambda d: "\n".join(f"- **{i['label']}:** {i['value']} {i.get('unit') or ''}".rstrip()
+                                    for i in d["items"]),
+    shape_terms=("has-metrics-kpi",),
+))
+register(BlockType(
+    "callout", "Акцентная врезка", {
+        "style": _choice(("info", "accent", "warning", "quote"), "info"), "title": _str(255),
+        "text": _str(5000, required=True),
+    },
+    to_text=lambda d: f"{d.get('title') or ''}\n{d['text']}".strip(),
+    to_markdown=lambda d: "> " + (f"**{d['title']}** " if d.get("title") else "") + d["text"],
+))
+register(BlockType(
+    "datamart_embed", "Витрина данных", {
+        "data_mart_id": _int(required=True), "title": _str(255), "limit": _int(minimum=1),
+        "view": _choice(("tile", "list"), "tile"), "ordering": _str(64),
+        "template_name": _choice(("data_mart", "related", "ssr_list"), "data_mart"),
+        "grid_class": _str(120),
+    },
+    shape_terms=("has-datamart",),
+))
+register(BlockType(
+    "faq", "Вопросы и ответы", {"title": _str(255), "items": _list(_FAQ_ITEM, max_items=30, required=True)},
+    to_text=lambda d: "\n".join(f"{i['question']}\n{i['answer']}" for i in d["items"]),
+    to_markdown=lambda d: "\n\n".join(f"**{i['question']}**\n\n{i['answer']}" for i in d["items"]),
+    shape_terms=("has-faq",),
+))
+register(BlockType(
+    "lead_form", "Форма обратной связи", {"title": _str(255), "text": _str(2000), "button": _str(60)},
+))
+register(BlockType(
+    "related_incut", "Врезка «Читайте также»", {
+        "publication_ids": _int_list(6), "side": _choice(("auto", "left", "right", "inline"), "auto"),
+        "title": _str(255),
+    },
+    entity_ids=lambda d: d["publication_ids"],
+))
+register(BlockType(
+    "official_comment", "Официальный комментарий", {
+        "origin_name": _str(255, required=True), "text": _str(300, required=True), "origin_url": _str(500),
+        "logo_file_id": _int(), "bind_to": _str(2000), "person_id": _int(),
+    },
+    to_text=lambda d: f"{d['origin_name']}: {d['text']}",
+    to_markdown=lambda d: f"> **{d['origin_name']}:** {d['text']}",
+    media_ids=lambda d: [d["logo_file_id"]] if d.get("logo_file_id") else [],
+    entity_ids=lambda d: [d["person_id"]] if d.get("person_id") else [],
+))
+register(BlockType(
+    "expert_quote", "Цитата эксперта", {
+        "text": _str(3000, required=True), "person_id": _int(), "name": _str(255), "position": _str(255),
+    },
+    to_text=lambda d: d["text"],
+    to_markdown=lambda d: f"> {d['text']}" + (f"\n> — {d['name']}" if d.get("name") else ""),
+    entity_ids=lambda d: [d["person_id"]] if d.get("person_id") else [],
+))
+register(BlockType(
+    "poll_embed", "Опрос", {"poll_id": _int(required=True), "title": _str(255)},
+    shape_terms=("has-poll",),
+))

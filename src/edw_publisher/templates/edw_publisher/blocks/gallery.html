@@ -1,0 +1,12 @@
+{% load publisher_tags %}
+<figure class="blk blk-gallery">
+  {% if data.title %}<figcaption class="blk-gallery__title">{{ data.title }}</figcaption>{% endif %}
+  <div class="blk-gallery__track">
+  {% for it in data.items %}{% with f=files|file_of:it.file_id %}{% if f %}
+    <a class="blk-gallery__item" href="{{ f.url }}" target="_blank" rel="noopener">
+      <img src="{{ f|thumb_url:'800x600' }}" alt="{{ it.alt|default:it.caption|default:'' }}" loading="lazy">
+      {% if it.caption %}<span>{{ it.caption }}</span>{% endif %}
+    </a>
+  {% endif %}{% endwith %}{% endfor %}
+  </div>
+</figure>

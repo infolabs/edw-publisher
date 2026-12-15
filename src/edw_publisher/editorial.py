@@ -1,0 +1,139 @@
+"""Editorial workflow service: one entry point for admin, REST and MCP.
+
+Checks the role matrix, requires comments where Alder did, writes the
+editorial journal, maintains Publication → Person relations and records the
+human-gold AI trace on publication.
+"""
+from __future__ import annotations
+
+from django.apps import apps
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django_fsm import can_proceed, has_transition_perm
+
+from . import conf, roles
+from .models.publication import COMMENT_REQUIRED, PUBLISHED
+
+# Relation term slugs are the legacy Alder ones, so migrated relations keep working.
+REL_OWNER = "publication-owner"
+REL_JOURNALIST = "journalist"
+REL_EDITOR = "editor"
+REL_CHIEF = "editor_in_chief"
+REL_NAMES = {REL_OWNER: "Владелец", REL_JOURNALIST: "Журналист", REL_EDITOR: "Редактор",
+             REL_CHIEF: "Главный редактор"}
+REL_ROOT_SLUG = "publication-rel"
+
+TRANSITION_ROLE_REL = {
+    "send_to_editing": REL_JOURNALIST,
+    "to_draft": REL_EDITOR,
+    "send_to_approval": REL_EDITOR,
+    "return_to_editing": REL_CHIEF,
+    "publish": REL_CHIEF,
+    "unpublish": REL_CHIEF,
+}
+
+
+def ensure_relation_terms() -> dict[str, int]:
+    from edw.models.term import TermModel
+
+    ids = {}
+    existing = {t.slug: t for t in TermModel.objects.filter(slug__in=list(REL_NAMES))}
+    root = None
+    for slug, name in REL_NAMES.items():
+        term = existing.get(slug)
+        if term is None:
+            if root is None:
+                root = TermModel.objects.filter(slug=REL_ROOT_SLUG, parent=None).first() or \
+                    TermModel.objects.create(slug=REL_ROOT_SLUG, name="Роли в публикации", parent=None,
+                                             semantic_rule=TermModel.OR_RULE)
+            term = TermModel(slug=slug, name=name, parent=root, semantic_rule=TermModel.OR_RULE)
+            term.attributes.is_relation = True
+            term.save()
+        ids[slug] = term.pk
+    return ids
+
+
+def available_transitions(entity, user) -> list[dict]:
+    out = []
+    for t in entity.get_available_status_transitions():
+        method = getattr(entity, t.name)
+        if has_transition_perm(method, user):
+            out.append({"name": t.name, "target": t.target, "label": (t.custom or {}).get("label", t.name),
+                        "comment_required": t.name in COMMENT_REQUIRED})
+    return out
+
+
+def run_transition(entity, name: str, user, comment: str = "", via: str = "admin"):
+    method = getattr(entity, name, None)
+    if method is None or not hasattr(method, "_django_fsm"):
+        raise ValidationError(f"Неизвестный переход: {name}")
+    if not can_proceed(method):
+        raise ValidationError(f"Переход «{name}» недоступен из статуса «{entity.status}»")
+    if not has_transition_perm(method, user):
+        raise PermissionDenied(f"Недостаточно прав для перехода «{name}»")
+    if via == "mcp" and name == "publish" and conf.get("MCP_PUBLISH_POLICY") != "allow_publish":
+        raise PermissionDenied("Политика MCP запрещает публикацию (draft_only)")
+    if name in COMMENT_REQUIRED and not (comment or "").strip():
+        raise ValidationError("Для этого перехода нужен комментарий")
+
+    from_state = entity.status
+    with transaction.atomic():
+        method()
+        entity.save()
+        log_event(entity, user, name, from_state, entity.status, comment, via)
+        _assign_people(entity, user, name, from_state)
+    if entity.status == PUBLISHED:
+        from .ai.service import record_gold
+
+        record_gold(entity)
+    from .cache import invalidate_entity
+
+    invalidate_entity(entity)
+    return entity
+
+
+def log_event(entity, user, transition, from_state, to_state, comment="", via="admin", changed_fields=None):
+    name = conf.get("EDITORIAL_EVENT_MODEL")
+    if not name:
+        return None
+    Event = apps.get_model(name)
+    return Event.objects.create(
+        entity_id=entity.pk, actor=user if getattr(user, "pk", None) else None,
+        actor_role=roles.get_role(user) or "", via=via, transition=transition or "",
+        from_state=from_state or "", to_state=to_state or "", comment=comment or "",
+        changed_fields=changed_fields or {},
+    )
+
+
+def _assign_people(entity, user, transition, from_state):
+    person = roles.get_person(user)
+    if person is None:
+        return
+    rel = TRANSITION_ROLE_REL.get(transition)
+    ensure_relation_terms()
+    if from_state == "draft" and not entity.get_forward_related_entities(REL_OWNER).exists():
+        entity.set_forward_relations(REL_OWNER, [person.pk])
+    if transition == "send_to_editing" and not entity.get_forward_related_entities(REL_JOURNALIST).exists():
+        entity.set_forward_relations(REL_JOURNALIST, [person.pk])
+    elif rel and rel != REL_JOURNALIST:
+        entity.set_forward_relations(rel, [person.pk])
+    if transition == "publish" and from_state == "draft":
+        entity.set_forward_relations(REL_EDITOR, [person.pk])
+
+
+def assign_author_on_create(entity, user):
+    person = roles.get_person(user)
+    if person is None:
+        return
+    ensure_relation_terms()
+    if not entity.get_forward_related_entities(REL_OWNER).exists():
+        entity.set_forward_relations(REL_OWNER, [person.pk])
+    if not entity.get_forward_related_entities(REL_JOURNALIST).exists():
+        entity.set_forward_relations(REL_JOURNALIST, [person.pk])
+
+
+def can_edit(entity, user) -> bool:
+    """Published materials are editable by the editor-in-chief only (Alder rule)."""
+    if getattr(entity, "status", None) == PUBLISHED:
+        return roles.has_role(user, roles.EDITOR_IN_CHIEF)
+    return roles.has_role(user, roles.JOURNALIST)

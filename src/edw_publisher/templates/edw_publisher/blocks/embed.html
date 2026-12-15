@@ -1,0 +1,5 @@
+{% load publisher_tags %}
+<figure class="blk blk-embed blk-embed--{{ data.provider }}">
+  <div class="blk-embed__frame"><iframe src="{% embed_src data %}" title="{{ data.title|default:'Видео' }}" loading="lazy" allow="clipboard-write; autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>
+  {% if data.caption %}<figcaption>{{ data.caption }}</figcaption>{% endif %}
+</figure>
