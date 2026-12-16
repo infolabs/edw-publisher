@@ -378,6 +378,9 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
 
     ensure_og_cover(pub)
     invalidate_entity(pub)
+    from ..crosspost.outbox import schedule_outbound_sync
+
+    schedule_outbound_sync(pub)
     return _json_ok({
         "created": created,
         "publication": _serialize_pub(pub, request, include_blocks=True),
@@ -611,6 +614,9 @@ def transition_publication(request: HttpRequest, pk: int) -> JsonResponse:
             comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
         )
         invalidate_entity(pub)
+        from ..crosspost.outbox import schedule_outbound_sync
+
+        schedule_outbound_sync(pub)
         return _json_ok({"publication": _serialize_pub(pub, request, include_blocks=False)})
 
     try:
@@ -754,3 +760,44 @@ def training_dataset(request: HttpRequest) -> JsonResponse:
     only_paired = (request.GET.get("only_paired") or "").lower() in ("1", "true", "yes")
     bundle = ai_dataset.export_training_dataset(limit=limit, only_paired_or_gold=only_paired)
     return _json_ok(bundle)
+
+
+@editorial_api(roles.EDITOR)
+@require_POST
+def crosspost_sync(request: HttpRequest) -> JsonResponse:
+    from ..crosspost.outbox import CHANNELS, process_publication_outbox
+
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    pub_id = body.get("publication_id")
+    raw_chs = body.get("channels")
+    chs = [c for c in (raw_chs or []) if c in CHANNELS] or None
+    Sync = _model("EXTERNAL_SYNC_MODEL") if conf.get("EXTERNAL_SYNC_MODEL") else None
+    if Sync is None:
+        return _json_error("Модуль EXTERNAL_SYNC_MODEL не подключён.", status=400)
+
+    results = {}
+    if pub_id:
+        Pub = _model("PUBLICATION_MODEL")
+        pub = get_object_or_404(Pub, pk=int(pub_id))
+        results[str(pub.pk)] = process_publication_outbox(pub.pk, channels=chs or list(CHANNELS))
+        rows = list(
+            Sync.objects.filter(entity_id=pub.pk).values(
+                "channel", "direction", "sync_state", "external_id", "external_url", "last_error"
+            )
+        )
+    else:
+        pending_ids = sorted(
+            set(Sync.objects.filter(direction="out", sync_state__in=("pending", "failed")).values_list("entity_id", flat=True))
+        )
+        for pid in pending_ids[:50]:
+            results[str(pid)] = process_publication_outbox(int(pid), channels=chs)
+        rows = list(
+            Sync.objects.order_by("-updated_at")[:30].values(
+                "entity_id", "channel", "direction", "sync_state", "external_id", "external_url", "last_error"
+            )
+        )
+    return _json_ok({"results": results, "sync_records": rows})

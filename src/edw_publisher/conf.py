@@ -23,6 +23,13 @@ DEFAULTS: dict[str, Any] = {
     "AI_TRACE_MODEL": None,
     "EDITORIAL_EVENT_MODEL": None,
     "TELEMETRY_MODEL": None,
+    "EXTERNAL_SYNC_MODEL": None,
+    "POLL_MODEL": None,
+    "POLL_OPTION_MODEL": None,
+    "POLL_VOTE_MODEL": None,
+    "FORM_DEFINITION_MODEL": None,
+    "FORM_FIELD_MODEL": None,
+    "FORM_SUBMISSION_MODEL": None,
     # Public site.
     "SITE_NAME": "",
     "SITE_URL": "",
@@ -66,8 +73,36 @@ DEFAULTS: dict[str, Any] = {
         # Term folders (path or slug) compiled into System-One questions.
         "tag_roots": [],
         "min_confidence": 0.55,
+        # Uncertainty routing: when fast Laya primary confidence < threshold, escalate to fallback teacher.
+        "uncertainty_threshold": 0.0,
+        "uncertainty_fallback_backend": "jev",
         # Bearer token of the pull worker (remote Laya on the GPU node).
         "worker_token": "",
+    },
+    # Two-way crossposting (Site <-> VK / MAX) with transactional Outbox & anti-echo.
+    "CROSSPOST": {
+        "enabled": False,
+        "inbound_default_status": "on_editing",
+        "ca_bundle": "",
+        "vk": {
+            "enabled": False,
+            "group_id": "",
+            "access_token": "",
+            "secret": "",
+            "confirmation_code": "",
+            "api_version": "5.199",
+            "data_mart_slug": "",
+            "dry_run": False,
+        },
+        "max": {
+            "enabled": False,
+            "chat_id": "",
+            "access_token": "",
+            "webhook_secret": "",
+            "base_url": "https://platform-api2.max.ru",
+            "data_mart_slug": "",
+            "dry_run": False,
+        },
     },
     # Editorial policy for MCP agents: draft_only | allow_publish
     "MCP_PUBLISH_POLICY": "draft_only",
@@ -86,7 +121,29 @@ DEFAULTS: dict[str, Any] = {
         "rate_limit_per_hour": 5,
         "smartcaptcha_server_key": "",
     },
+    # Dynamic Form Designer & Variant B multi-layer anti-spam.
+    "FORMS": {
+        "min_fill_seconds": 3,
+        "max_token_age_seconds": 3600,
+        "pow_required": True,
+        "pow_difficulty_bits": 12,
+        "rate_limit_per_hour": 10,
+        "step_up_threshold": 30,
+        "quarantine_threshold": 50,
+        "reject_threshold": 90,
+        "smartcaptcha_client_key": "",
+        "smartcaptcha_server_key": "",
+    },
 }
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    for k, v in override.items():
+        if isinstance(base.get(k), dict) and isinstance(v, dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = deepcopy(v)
+    return base
 
 
 def get(key: str) -> Any:
@@ -94,10 +151,14 @@ def get(key: str) -> Any:
     value = deepcopy(DEFAULTS.get(key))
     override = user.get(key, None)
     if isinstance(value, dict) and isinstance(override, dict):
-        value.update(override)
-        return value
+        return _deep_merge(value, override)
     return override if key in user else value
 
 
 def ai(key: str) -> Any:
     return get("AI").get(key)
+
+
+def crosspost(key: str | None = None) -> Any:
+    cfg = get("CROSSPOST") or {}
+    return cfg if key is None else cfg.get(key)

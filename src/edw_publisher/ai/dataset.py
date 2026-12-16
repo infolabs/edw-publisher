@@ -188,6 +188,7 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
 
         positives: list[dict[str, Any]] = []
         hard_negatives: list[dict[str, Any]] = []
+        question_targets: dict[str, dict[str, Any]] = {}
         kl_values: list[float] = []
 
         for qkey, slot in slots.items():
@@ -200,22 +201,33 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
                 t_prob = float(t_ans.get("noul")) if t_ans.get("noul") is not None else None
                 s_prob = float(s_ans.get("noul")) if s_ans.get("noul") is not None else None
                 is_pos = (tid in gold_set) if has_gold else bool(t_prob is not None and t_prob >= 0.5)
-                target_prob = (1.0 if is_pos else 0.0) if has_gold else (t_prob if t_prob is not None else 0.0)
+                if has_gold and t_prob is not None:
+                    soft_true = 0.80 * (1.0 if is_pos else 0.0) + 0.20 * t_prob
+                elif has_gold:
+                    soft_true = 1.0 if is_pos else 0.0
+                else:
+                    soft_true = t_prob if t_prob is not None else 0.0
+                soft_true = min(0.995, max(0.005, float(soft_true)))
                 if s_prob is not None and (has_gold or t_prob is not None):
-                    kl = _safe_kl_bernoulli(target_prob, s_prob)
+                    kl = _safe_kl_bernoulli(soft_true, s_prob)
                     kl_values.append(kl)
                 else:
                     kl = 0.0
 
+                sample_weight = 1.0
                 if is_pos:
                     positives.append({
                         "question": qkey,
                         "kind": "noul",
                         "term_id": tid,
                         "slug": tslug,
-                        "soft_prob": round(t_prob if t_prob is not None else 1.0, 4),
+                        "soft_prob": round(soft_true, 4),
                     })
+                    if s_prob is not None and s_prob < 0.5:
+                        sample_weight = round(1.0 + min(2.0, max(0.25, kl)), 4)
                 elif s_prob is not None and s_prob >= 0.5:
+                    div_w = round(max(0.1, kl), 4)
+                    sample_weight = round(1.0 + min(2.0, div_w), 4)
                     hard_negatives.append({
                         "question": qkey,
                         "kind": "noul_false_positive",
@@ -223,8 +235,14 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
                         "slug": tslug,
                         "student_prob": round(s_prob, 4),
                         "teacher_prob": round(t_prob, 4) if t_prob is not None else 0.0,
-                        "divergence_weight": round(max(0.1, kl), 4),
+                        "divergence_weight": div_w,
                     })
+                question_targets[qkey] = {
+                    "type": "noul",
+                    "target": [round(1.0 - soft_true, 5), round(soft_true, 5)],
+                    "label": 1 if is_pos else 0,
+                    "weight": sample_weight,
+                }
 
             elif slot.kind == "choice":
                 t_probs = t_ans.get("probabilities") or {}
@@ -244,6 +262,10 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
                 if chosen_opt is None and t_ans.get("choice") in slot.term_ids:
                     chosen_opt = t_ans["choice"]
 
+                q_def = (tr.questions or {}).get(qkey) or {}
+                opt_keys = list((q_def.get("criteria") or slot.term_ids).keys())
+                sample_weight = 1.0
+
                 if chosen_opt and chosen_opt in slot.term_ids:
                     pos_tid = slot.term_ids[chosen_opt]
                     positives.append({
@@ -258,6 +280,8 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
                     stu_choice = s_ans.get("choice")
                     if stu_choice and stu_choice != chosen_opt and stu_choice in slot.term_ids:
                         neg_tid = slot.term_ids[stu_choice]
+                        div_w = round(max(0.25, kl), 4)
+                        sample_weight = round(1.0 + min(2.0, div_w), 4)
                         hard_negatives.append({
                             "question": qkey,
                             "kind": "xor_sibling_confusion",
@@ -266,8 +290,56 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
                             "term_id": neg_tid,
                             "slug": (slot.slugs or {}).get(neg_tid, stu_choice),
                             "student_prob": round(float(s_probs.get(stu_choice, s_ans.get("confidence") or 0.5)), 4),
-                            "divergence_weight": round(max(0.25, kl), 4),
+                            "divergence_weight": div_w,
                         })
+
+                if opt_keys and (chosen_opt in opt_keys or t_probs):
+                    raw_dist = []
+                    has_gold_in_branch = has_gold and any(slot.term_ids.get(ok) in gold_set for ok in opt_keys)
+                    for ok in opt_keys:
+                        tp_val = float(t_probs.get(ok, 0.0)) if t_probs else (1.0 if ok == chosen_opt else 0.0)
+                        if has_gold_in_branch and chosen_opt == ok:
+                            val = 0.75 + 0.25 * tp_val
+                        elif has_gold_in_branch:
+                            val = 0.25 * tp_val
+                        else:
+                            val = tp_val
+                        raw_dist.append(max(1e-4, val))
+                    norm_s = sum(raw_dist) or 1.0
+                    dist = [round(v / norm_s, 5) for v in raw_dist]
+                    lbl_idx = int(max(range(len(dist)), key=dist.__getitem__))
+                    question_targets[qkey] = {
+                        "type": "choice",
+                        "options": opt_keys,
+                        "target": dist,
+                        "label": lbl_idx,
+                        "weight": sample_weight,
+                    }
+
+        # Include score questions (e.g. GEO factual quality rubric) when teacher answered them
+        for qkey, qdef in (tr.questions or {}).items():
+            if qdef.get("type") != "score":
+                continue
+            t_ans = (tr.teacher_answers or {}).get(qkey) or {}
+            k_levels = len(qdef.get("criteria") or [])
+            if k_levels < 2:
+                continue
+            t_probs = t_ans.get("probabilities") or {}
+            if t_probs:
+                raw_dist = [max(1e-4, float(t_probs.get(str(i), 0.0))) for i in range(k_levels)]
+            elif t_ans.get("score") is not None:
+                sc = float(t_ans["score"])
+                raw_dist = [max(1e-4, math.exp(-1.5 * ((i - sc) ** 2))) for i in range(k_levels)]
+            else:
+                continue
+            norm_s = sum(raw_dist) or 1.0
+            dist = [round(v / norm_s, 5) for v in raw_dist]
+            question_targets[qkey] = {
+                "type": "score",
+                "target": dist,
+                "label": int(max(range(len(dist)), key=dist.__getitem__)),
+                "weight": 1.0,
+            }
 
         shape_ids = structural.shape_term_ids(structural.shape_slugs(blocks, pub.lead))
         pos_term_ids = {p["term_id"] for p in positives}
@@ -279,6 +351,7 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
         records.append({
             "trace_id": tr.pk,
             "entity_id": pub.pk,
+            "status": pub.status,
             "term_tree_version": tr.term_tree_version,
             "label_source": "gold" if has_gold else f"silver:{tr.teacher_backend or 'unknown'}",
             "teacher_backend": tr.teacher_backend,
@@ -286,6 +359,8 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
             "agreement": tr.agreement,
             "mean_kl": round(sum(kl_values) / len(kl_values), 4) if kl_values else None,
             "anchor": state,
+            "questions": tr.questions,
+            "question_targets": question_targets,
             "positives": positives,
             "hard_negatives": hard_negatives,
             "target_layout": target_layout,

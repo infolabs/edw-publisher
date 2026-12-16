@@ -1,0 +1,10 @@
+{% load publisher_tags %}
+{% with form_def=forms|form_of:data.form_slug %}
+  {% if form_def %}
+    <section class="container il-feedback-wrap blk blk-form" id="feedback-{{ form_def.slug }}" aria-label="{{ data.title|default:form_def.title }}">
+      <div class="il-feedback-card">
+        {% render_publisher_form form_def title_override=data.title %}
+      </div>
+    </section>
+  {% endif %}
+{% endwith %}

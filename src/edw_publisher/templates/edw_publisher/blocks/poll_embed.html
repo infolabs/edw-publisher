@@ -1,1 +1,51 @@
-<div class="blk blk-poll" data-poll-id="{{ data.poll_id }}">{% if data.title %}<p>{{ data.title }}</p>{% endif %}</div>
+{% load publisher_tags %}
+{% with poll=polls|poll_of:data.poll_id %}
+{% if poll %}
+  {% poll_summary poll as ps %}
+  <section class="blk blk-poll" data-poll-widget data-poll-id="{{ poll.pk }}" aria-label="Опрос">
+    <div class="blk-poll__head">
+      <span class="blk-poll__badge">Опрос</span>
+      <h3 class="blk-poll__title">{{ data.title|default:poll.title }}</h3>
+      {% if poll.description %}<p class="blk-poll__desc">{{ poll.description }}</p>{% endif %}
+    </div>
+
+    {% if not ps.voted and ps.is_open %}
+      <form method="post" action="/api/publisher/polls/{{ poll.pk }}/vote/" class="blk-poll__form" data-poll-form>
+        {% csrf_token %}
+        <div class="blk-poll__options">
+          {% for opt in ps.options %}
+            <label class="blk-poll__choice">
+              <input type="{% if poll.allow_multiple %}checkbox{% else %}radio{% endif %}"
+                     name="option_id" value="{{ opt.id }}" {% if not poll.allow_multiple and forloop.first %}required{% endif %}>
+              <span>{{ opt.text }}</span>
+            </label>
+          {% endfor %}
+        </div>
+        <div class="blk-poll__actions">
+          <button type="submit" class="mk-btn mk-btn--main mk-btn--sm">Голосовать</button>
+          <span class="blk-poll__meta">Проголосовало: <b data-poll-total>{{ ps.total }}</b></span>
+        </div>
+      </form>
+    {% endif %}
+
+    <div class="blk-poll__results{% if not ps.voted and ps.is_open %} d-none{% endif %}" data-poll-results>
+      {% for opt in ps.options %}
+        <div class="blk-poll__bar-row{% if opt.voted %} is-voted{% endif %}">
+          <div class="blk-poll__bar-label">
+            <span>{{ opt.text }}</span>
+            <strong>{{ opt.percent }}% ({{ opt.votes }})</strong>
+          </div>
+          <div class="blk-poll__bar-track">
+            <div class="blk-poll__bar-fill" style="width: {{ opt.percent }}%;"></div>
+          </div>
+        </div>
+      {% endfor %}
+      <p class="blk-poll__meta mt-2 mb-0">
+        Всего голосов: <b data-poll-total>{{ ps.total }}</b>{% if not ps.is_open %} · Опрос завершён{% endif %}
+      </p>
+    </div>
+  </section>
+{% elif data.title %}
+  <div class="blk blk-poll" data-poll-id="{{ data.poll_id }}"><p class="mb-0"><strong>{{ data.title }}</strong></p></div>
+{% endif %}
+{% endwith %}

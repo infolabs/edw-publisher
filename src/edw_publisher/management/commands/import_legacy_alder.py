@@ -479,6 +479,26 @@ class Command(BaseCommand):
         for r in cur.fetchall():
             pub_blockitems[r["parent_id"]].append(r)
 
+        def _try_fetch(sql: str) -> list[dict]:
+            try:
+                cur.execute(sql)
+                return list(cur.fetchall())
+            except Exception:
+                return []
+
+        from edw_publisher import etl_helpers
+
+        hottags_rows = _try_fetch("SELECT * FROM alder_hottag")
+        block_subjects_map: dict[int, list[int]] = defaultdict(list)
+        for r in _try_fetch("SELECT blockitem_id, entity_id FROM alder_blockitem_subjects ORDER BY id"):
+            block_subjects_map[int(r["blockitem_id"])].append(int(r["entity_id"]))
+        pub_comments_by_entity: dict[int, list[dict]] = defaultdict(list)
+        for r in _try_fetch("SELECT * FROM alder_publicationcomment ORDER BY id"):
+            pub_comments_by_entity[int(r.get("entity_id") or r.get("publication_id") or 0)].append(r)
+        polls_rows = _try_fetch("SELECT * FROM alder_poll") or _try_fetch("SELECT * FROM polls_poll")
+        poll_choices_rows = _try_fetch("SELECT * FROM alder_pollchoice") or _try_fetch("SELECT * FROM polls_choice")
+        related_polls_rows = _try_fetch("SELECT * FROM alder_entityrelatedpoll")
+
         pubs_export = export_data.get("publications") or {}
         cur.execute("""
             SELECT p.*, e.created_at, e.updated_at, e.active
@@ -578,6 +598,10 @@ class Command(BaseCommand):
             for bi in pub_blockitems.get(pk, []):
                 raw_txt = bi["text"] or bi["text_final"] or ""
                 cleaned_html, embeds = _clean_page_builder_html(raw_txt, extract_embeds=True)
+                if cleaned_html and hottags_rows:
+                    cleaned_html, _ = etl_helpers.apply_hottags_to_html(
+                        cleaned_html, hottags_rows, exclude_entity_id=pk
+                    )
                 if cleaned_html:
                     Block.objects.create(
                         entity_id=pk, position=pos, block_type="rich_text",
@@ -586,6 +610,14 @@ class Command(BaseCommand):
                     )
                     pos += 1
                     pub_blocks_created += 1
+                b_subjs = block_subjects_map.get(int(bi["id"]), [])
+                if b_subjs:
+                    inc = etl_helpers.import_blockitem_subjects(
+                        pk, int(bi["id"]), b_subjs, position=pos, block_model=Block
+                    )
+                    if inc is not None:
+                        pos += 1
+                        pub_blocks_created += 1
                 for prov, src in embeds:
                     Block.objects.create(
                         entity_id=pk, position=pos, block_type="embed",
@@ -644,6 +676,21 @@ class Command(BaseCommand):
                 )
                 pos += 1
                 pub_blocks_created += 1
+
+            p_comments = pub_comments_by_entity.get(pk, [])
+            if p_comments:
+                c_blks = etl_helpers.import_publication_comments(
+                    pk, p_comments, start_position=pos, block_model=Block, valid_file_ids=valid_filer_ids
+                )
+                pos += len(c_blks)
+                pub_blocks_created += len(c_blks)
+
+        if polls_rows or related_polls_rows:
+            poll_stats = etl_helpers.import_legacy_polls_and_embeds(
+                polls_rows, poll_choices_rows, related_polls_rows,
+                block_model=Block, valid_entity_ids=valid_entity_ids,
+            )
+            pub_blocks_created += poll_stats["poll_embeds"]
 
         # Bump entity PK sequence above 1000 before creating Pages and LayoutTemplates
         _reset_pg_sequences()
@@ -996,6 +1043,7 @@ class Command(BaseCommand):
         feeds_spec = [
             ("rss", "Инфолабс — все публикации (RSS 2.0)", "/feed/rss.xml", "rss2_media", dm_news),
             ("yandex-rss", "Инфолабс — Яндекс Лента", "/feed/yandex.rss", "rss2_media", dm_yandex or dm_news),
+            ("yandex-news", "Инфолабс — Яндекс / Дзен Новости", "/feed/yandex_news.rss", "yandex_news", dm_yandex or dm_news),
             ("yandex-dzen", "Инфолабс — Дзен", "/feed/yandex_dzen.rss", "dzen_channel", dm_yandex or dm_news),
             ("google-rss", "Инфолабс — Google News RSS", "/feed/google.rss", "rss2_media", dm_google or dm_news),
             ("news-sitemap", "Инфолабс — Google News Sitemap", "/sitemap-news.xml", "google_news_sitemap", dm_news),

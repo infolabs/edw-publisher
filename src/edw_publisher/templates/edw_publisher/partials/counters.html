@@ -27,4 +27,17 @@ window.edwpubGoal=function(g){try{ym({{ s.yandex_metrika_id }},"reachGoal",g)}ca
 <script async src="https://st.top100.ru/top100/top100.js"></script>
 <script>(window.top100Counters=window.top100Counters||[]).push({{ s.rambler_top100_id }});</script>
 {% endif %}
+{% if s.mediascope_id %}
+<script>
+(function(w,d,c){
+  (w[c]=w[c]||[]).push(function(){
+    try{new TNS.TnsCounter({account:"{{ s.mediascope_id }}",tmsec:"edw_total"});}catch(e){}
+  });
+  var t=d.getElementsByTagName("script")[0],s=d.createElement("script");
+  s.type="text/javascript";s.async=true;s.src="https://www.tns-counter.ru/tcode.js";
+  t.parentNode.insertBefore(s,t);
+})(window,document,"tnscounter_callback");
+</script>
+<noscript><img src="https://www.tns-counter.ru/V13a****{{ s.mediascope_id }}/ru/UTF-8/tmsec=edw_total/" width="0" height="0" alt="" style="position:absolute;left:-9999px"></noscript>
+{% endif %}
 {% endif %}

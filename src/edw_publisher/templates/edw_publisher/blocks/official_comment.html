@@ -1,8 +1,26 @@
 {% load publisher_tags %}
+{% with spk=entities|entity_of:data.person_id logo=files|file_of:data.logo_file_id %}
 <blockquote class="blk blk-official">
-  <p class="blk-official__label">Официальный комментарий</p>
-  {% with logo=files|file_of:data.logo_file_id %}{% if logo %}<img class="blk-official__logo" src="{{ logo|thumb_url:'96x96' }}" alt="{{ data.origin_name }}" width="48" height="48">{% endif %}{% endwith %}
-  <p class="blk-official__origin">{{ data.origin_name }}</p>
-  <p>{{ data.text }}</p>
-  {% if data.origin_url %}<a href="{{ data.origin_url }}" rel="nofollow noopener" target="_blank">Источник</a>{% endif %}
+  <div class="blk-official__head">
+    <span class="blk-official__label">Официальный комментарий</span>
+    <div class="blk-official__source">
+      {% if logo %}<img class="blk-official__logo" src="{{ logo|thumb_url:'96x96' }}" alt="{{ data.origin_name }}" width="40" height="40" loading="lazy">{% endif %}
+      <div>
+        <strong class="blk-official__origin">{{ data.origin_name }}</strong>
+        {% if spk %}
+          <span class="blk-official__person">
+            · <a href="{{ spk.get_detail_url }}">{{ spk.name }}</a>{% if spk.position %} ({{ spk.position }}){% endif %}
+          </span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% if data.bind_to %}<p class="blk-official__bind">По поводу: «{{ data.bind_to }}»</p>{% endif %}
+  <p class="blk-official__text">{{ data.text }}</p>
+  {% if data.origin_url %}
+    <footer class="blk-official__footer">
+      <a href="{{ data.origin_url }}" rel="nofollow noopener" target="_blank">Официальный источник →</a>
+    </footer>
+  {% endif %}
 </blockquote>
+{% endwith %}

@@ -186,3 +186,245 @@ class BaseTelemetryRollup(models.Model):
             models.UniqueConstraint(fields=["bucket", "route", "audience", "fmt"],
                                     name="%(app_label)s_telemetry_unique"),
         ]
+
+
+class BasePoll(models.Model):
+    """Interactive editorial poll embeddable via ``poll_embed`` block."""
+
+    title = models.CharField("Вопрос опроса", max_length=300)
+    description = models.TextField("Пояснение", blank=True)
+    is_active = models.BooleanField("Активен", default=True, db_index=True)
+    allow_multiple = models.BooleanField("Несколько вариантов", default=False)
+    closes_at = models.DateTimeField("Приём голосов до", null=True, blank=True)
+    legacy_id = models.IntegerField("Старый ID (Alder)", null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("-created_at", "-id")
+        verbose_name = "Опрос"
+        verbose_name_plural = "Опросы"
+
+    def __str__(self):
+        return self.title
+
+    def is_open(self, now=None) -> bool:
+        from django.utils import timezone
+
+        if not self.is_active:
+            return False
+        if self.closes_at and (now or timezone.now()) >= self.closes_at:
+            return False
+        return True
+
+    def total_votes(self) -> int:
+        return sum(int(o.votes_count or 0) for o in self.options.all())
+
+    def options_summary(self, voted_ids: set[int] | None = None) -> list[dict]:
+        opts = list(self.options.all())
+        total = sum(int(o.votes_count or 0) for o in opts)
+        voted = voted_ids or set()
+        out = []
+        for o in opts:
+            cnt = int(o.votes_count or 0)
+            pct = round((cnt * 100.0) / total, 1) if total > 0 else 0.0
+            out.append({
+                "id": o.pk,
+                "text": o.text,
+                "votes": cnt,
+                "percent": pct,
+                "voted": o.pk in voted,
+            })
+        return out
+
+
+class BasePollOption(models.Model):
+    text = models.CharField("Вариант ответа", max_length=255)
+    position = models.PositiveSmallIntegerField("Порядок", default=0)
+    votes_count = models.PositiveIntegerField("Голосов", default=0)
+
+    class Meta:
+        abstract = True
+        ordering = ("position", "id")
+        verbose_name = "Вариант опроса"
+        verbose_name_plural = "Варианты опроса"
+
+    def __str__(self):
+        return self.text
+
+
+class BasePollVote(models.Model):
+    """Zero-PII deduplicated vote token (HMAC-SHA256 hash, never raw IP)."""
+
+    voter_token = models.CharField("Хэш избирателя", max_length=64, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        abstract = True
+        verbose_name = "Голос опроса"
+        verbose_name_plural = "Голоса опросов"
+
+
+class BaseFormDefinition(models.Model):
+    """Configurable form definition (replaces legacy django-form-designer-ai)."""
+
+    slug = models.SlugField("Код формы (слаг)", max_length=80, unique=True)
+    title = models.CharField("Заголовок формы", max_length=255)
+    description = models.TextField("Вступительный текст", blank=True)
+    submit_label = models.CharField("Текст кнопки отправки", max_length=100, default="Отправить")
+    success_message = models.CharField(
+        "Сообщение об успешной отправке",
+        max_length=255,
+        default="Заявка успешно отправлена.",
+    )
+    error_message = models.CharField(
+        "Сообщение при ошибке",
+        max_length=255,
+        default="Проверьте правильность заполнения полей.",
+    )
+    is_active = models.BooleanField("Активна", default=True, db_index=True)
+
+    # Storage, delivery & 152-FZ controls
+    log_submissions = models.BooleanField("Сохранять записи в журнале форм", default=True)
+    send_email = models.BooleanField("Отправлять уведомления на e-mail", default=True)
+    mail_to = models.CharField(
+        "Получатели e-mail (через запятую)",
+        max_length=500,
+        blank=True,
+        help_text="Если не указано — используются получатели FEEDBACK.recipients из настроек сайта.",
+    )
+    mail_subject = models.CharField("Тема письма", max_length=255, blank=True)
+    webhook_url = models.URLField("Webhook URL (опционально)", blank=True)
+    purge_after_delivery = models.BooleanField(
+        "Удалять из журнала после успешной доставки",
+        default=False,
+        help_text="Удаляет запись из БД сразу после успешной отправки на e-mail или webhook.",
+    )
+    require_consent = models.BooleanField("Требовать согласие на обработку данных", default=False)
+    consent_label = models.CharField(
+        "Текст согласия",
+        max_length=400,
+        blank=True,
+        default="Согласен(на) на обработку контактных данных для обратной связи",
+    )
+    require_pow = models.BooleanField("Фоновая защита Proof-of-Work", default=True)
+    legacy_id = models.IntegerField("Старый ID (Alder)", null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("slug",)
+        verbose_name = "Форма"
+        verbose_name_plural = "Формы"
+
+    def __str__(self):
+        return f"{self.title} ({self.slug})"
+
+    def recipient_list(self) -> list[str]:
+        from .. import conf
+
+        raw = [addr.strip() for addr in (self.mail_to or "").replace(";", ",").split(",") if addr.strip()]
+        if raw:
+            return raw
+        fb = conf.get("FEEDBACK") or {}
+        return [str(x).strip() for x in (fb.get("recipients") or []) if str(x).strip()]
+
+
+class BaseFormField(models.Model):
+    """Ordered field inside a ``BaseFormDefinition``."""
+
+    FIELD_TYPES = (
+        ("text", "Строка"),
+        ("contact", "Телефон или e-mail"),
+        ("email", "E-mail"),
+        ("phone", "Телефон"),
+        ("textarea", "Многострочный текст"),
+        ("number", "Число"),
+        ("select", "Выпадающий список"),
+        ("radio", "Переключатели"),
+        ("checkbox", "Флажок"),
+        ("date", "Дата"),
+        ("hidden", "Скрытое поле"),
+    )
+
+    position = models.PositiveSmallIntegerField("Порядок", default=0)
+    name = models.SlugField("Имя поля (ключ)", max_length=80)
+    label = models.CharField("Подпись поля", max_length=255)
+    field_type = models.CharField("Тип поля", max_length=20, choices=FIELD_TYPES, default="text")
+    required = models.BooleanField("Обязательное", default=True)
+    placeholder = models.CharField("Подсказка (placeholder)", max_length=255, blank=True)
+    help_text = models.CharField("Пояснение под полем", max_length=255, blank=True)
+    choices_text = models.TextField(
+        "Варианты выбора (по одному в строке)",
+        blank=True,
+        help_text="Для списков и переключателей: строка или значение|подпись.",
+    )
+    default_value = models.CharField("Значение по умолчанию", max_length=255, blank=True)
+    min_length = models.PositiveIntegerField("Мин. длина", null=True, blank=True)
+    max_length = models.PositiveIntegerField("Макс. длина", null=True, blank=True)
+    validation_regex = models.CharField("Регулярное выражение", max_length=255, blank=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("position", "id")
+        verbose_name = "Поле формы"
+        verbose_name_plural = "Поля формы"
+
+    def __str__(self):
+        return f"{self.label} ({self.name})"
+
+    def parsed_choices(self) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for line in (self.choices_text or "").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if "|" in s:
+                val, lbl = s.split("|", 1)
+                out.append((val.strip(), lbl.strip()))
+            else:
+                out.append((s, s))
+        return out
+
+
+class BaseFormSubmission(models.Model):
+    """JSONB form submission journal entry with spam quarantine & delivery audit."""
+
+    STATUS_NEW = "new"
+    STATUS_PROCESSED = "processed"
+    STATUS_DELIVERED = "delivered"
+    STATUS_SPAM = "spam"
+
+    STATUS_CHOICES = (
+        (STATUS_NEW, "Новая"),
+        (STATUS_PROCESSED, "Обработана"),
+        (STATUS_DELIVERED, "Доставлена"),
+        (STATUS_SPAM, "Спам (карантин)"),
+    )
+
+    status = models.CharField("Статус", max_length=16, choices=STATUS_CHOICES, default=STATUS_NEW, db_index=True)
+    data = models.JSONField("Данные заявки", default=dict)
+    field_labels = models.JSONField("Подписи полей", default=dict, blank=True)
+    page_url = models.CharField("Страница отправки", max_length=500, blank=True)
+    spam_score = models.PositiveSmallIntegerField("Спам-скор", default=0)
+    spam_reasons = models.JSONField("Сработавшие эвристики", default=list, blank=True)
+    sender_hash = models.CharField("Хэш отправителя", max_length=64, blank=True, db_index=True)
+    delivered_email = models.BooleanField("Отправлено по e-mail", default=False)
+    delivered_webhook = models.BooleanField("Отправлено по webhook", default=False)
+    delivery_error = models.TextField("Ошибка доставки", blank=True)
+    created_at = models.DateTimeField("Дата создания", auto_now_add=True, db_index=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("-created_at", "-id")
+        verbose_name = "Запись журнала формы"
+        verbose_name_plural = "Журналы форм"
+
+    def __str__(self):
+        return f"#{self.pk} ({self.get_status_display()})"
+
+    def formatted_pairs(self) -> list[tuple[str, Any]]:
+        labels = self.field_labels or {}
+        payload = self.data or {}
+        return [(str(labels.get(k) or k), v) for k, v in payload.items()]

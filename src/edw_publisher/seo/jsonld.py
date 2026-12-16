@@ -88,6 +88,8 @@ def article(pub, url: str, *, article_type: str = "Article", authors=(), image_u
         data["keywords"] = ", ".join(pub.tags)
     if getattr(pub, "geo_summary", ""):
         data["abstract"] = pub.geo_summary
+    if getattr(pub, "erid", ""):
+        data["disambiguatingDescription"] = f"Реклама. erid: {pub.erid}"
     return data
 
 
@@ -110,12 +112,25 @@ def videos(blocks) -> list[dict]:
     return out
 
 
-def quotations(blocks) -> list[dict]:
+def quotations(blocks, request=None) -> list[dict]:
     out = []
     for b in blocks:
         if b.block_type == "official_comment":
-            out.append({"@type": "Quotation", "text": b.data["text"],
-                        "spokenByCharacter": {"@type": "Organization", "name": b.data["origin_name"]}})
+            org = {"@type": "Organization", "name": b.data["origin_name"]}
+            if b.data.get("origin_url"):
+                org["url"] = b.data["origin_url"]
+            node = {
+                "@type": "Quotation",
+                "text": b.data["text"],
+                "spokenByCharacter": org,
+            }
+            if b.data.get("origin_url"):
+                node["isBasedOn"] = b.data["origin_url"]
+            pid = b.data.get("person_id")
+            spk = b.entities.get(int(pid)) if pid and getattr(b, "entities", None) else None
+            if spk is not None:
+                node["creator"] = person(spk, request)
+            out.append(node)
         elif b.block_type == "expert_quote":
             out.append({"@type": "Quotation", "text": b.data["text"],
                         "spokenByCharacter": {"@type": "Person", "name": b.data.get("name") or ""}})

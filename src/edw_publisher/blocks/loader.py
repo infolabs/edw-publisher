@@ -23,6 +23,8 @@ class RenderedBlock:
     template: str
     files: dict[int, Any] = field(default_factory=dict)
     entities: dict[int, Any] = field(default_factory=dict)
+    polls: dict[int, Any] = field(default_factory=dict)
+    forms: dict[str, Any] = field(default_factory=dict)
     index: int = 0
     incut_side: str = "right"
 
@@ -31,9 +33,23 @@ class RenderedBlock:
         return registry.get(self.block_type)
 
     def text(self) -> str:
+        if self.block_type == "poll_embed":
+            poll = self.polls.get(self.data.get("poll_id"))
+            if poll:
+                opts = ", ".join(o.text for o in poll.options.all())
+                return f"Опрос: {poll.title}" + (f" ({opts})" if opts else "")
+            return self.data.get("title") or ""
         return self.spec.to_text(self.data)
 
     def markdown(self) -> str:
+        if self.block_type == "poll_embed":
+            poll = self.polls.get(self.data.get("poll_id"))
+            if poll:
+                lines = [f"### Опрос: {poll.title}"]
+                for o in poll.options.all():
+                    lines.append(f"- {o.text} ({o.votes_count})")
+                return "\n".join(lines)
+            return f"**Опрос:** {self.data.get('title')}" if self.data.get("title") else ""
         return self.spec.markdown(self.data)
 
 
@@ -53,6 +69,8 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
 
     file_ids: set[int] = set()
     ref_ids: set[int] = set()
+    poll_ids: set[int] = set()
+    form_slugs: set[str] = set()
     known = registry.all_types()
     for row in rows:
         spec = known.get(row.block_type)
@@ -60,6 +78,10 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
             continue
         file_ids.update(i for i in spec.media_ids(row.data) if i)
         ref_ids.update(i for i in spec.entity_ids(row.data) if i)
+        if row.block_type == "poll_embed" and (row.data or {}).get("poll_id"):
+            poll_ids.add(int(row.data["poll_id"]))
+        if row.block_type == "form_embed" and (row.data or {}).get("form_slug"):
+            form_slugs.add(str(row.data["form_slug"]).strip())
 
     files = {f.pk: f for f in File.objects.filter(pk__in=file_ids)} if file_ids else {}
     entities = {}
@@ -68,6 +90,24 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
         entities = {e.pk: e for e in qs}
         if live_only:
             entities = {k: v for k, v in entities.items() if not hasattr(v, "is_live") or v.is_live()}
+
+    polls: dict[int, Any] = {}
+    poll_model_name = conf.get("POLL_MODEL")
+    if poll_ids and poll_model_name:
+        Poll = apps.get_model(poll_model_name)
+        pqs = Poll.objects.filter(pk__in=poll_ids).prefetch_related("options")
+        if live_only:
+            pqs = pqs.filter(is_active=True)
+        polls = {p.pk: p for p in pqs}
+
+    forms: dict[str, Any] = {}
+    form_model_name = conf.get("FORM_DEFINITION_MODEL")
+    if form_slugs and form_model_name:
+        FormDef = apps.get_model(form_model_name)
+        fqs = FormDef.objects.filter(slug__in=form_slugs).prefetch_related("fields")
+        if live_only:
+            fqs = fqs.filter(is_active=True)
+        forms = {f.slug: f for f in fqs}
 
     result: dict[int, list[RenderedBlock]] = {i: [] for i in ids}
     incut_counts: dict[int, int] = {i: 0 for i in ids}
@@ -87,8 +127,8 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
                 incut_side = req_side
         lst.append(RenderedBlock(
             id=row.pk, position=row.position, block_type=row.block_type, data=row.data,
-            template=spec.template, files=files, entities=entities, index=len(lst),
-            incut_side=incut_side,
+            template=spec.template, files=files, entities=entities, polls=polls, forms=forms,
+            index=len(lst), incut_side=incut_side,
         ))
     return result
 

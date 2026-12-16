@@ -15,6 +15,7 @@
     <div class="pub__meta">
       <time datetime="{{ publication.date_published|date:'c' }}">{{ publication.date_published|date:"j E Y" }}</time>
       {% for a in authors %}<span class="pub__author">{{ a.name }}</span>{% endfor %}
+      {% if publication.erid %}<span class="pub__erid erid-tag">Реклама · erid: {{ publication.erid }}</span>{% endif %}
     </div>
   </header>
   {% include "edw_publisher/partials/geo_capsule.html" with obj=publication %}

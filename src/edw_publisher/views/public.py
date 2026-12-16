@@ -151,7 +151,7 @@ def publication_context(request, pub, preview: bool = False) -> dict:
         jsonld.breadcrumbs(crumbs, request),
         jsonld.article(pub, url, article_type=article_type, authors=authors, image_url=effective_og, about=about,
                        request=request),
-        jsonld.faq_page(blocks), jsonld.videos(blocks), jsonld.quotations(blocks),
+        jsonld.faq_page(blocks), jsonld.videos(blocks), jsonld.quotations(blocks, request=request),
         request=request,
     )
     return {

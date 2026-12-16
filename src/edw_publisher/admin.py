@@ -238,6 +238,9 @@ class BasePublicationAdmin(PublicationBulkTransitionMixin, ModernEntityChildAdmi
             obj.status, obj.status, via="admin",
             changed_fields={k: str(form.cleaned_data.get(k))[:120] for k in form.changed_data if k != "working_terms"},
         )
+        from .crosspost.outbox import schedule_outbound_sync
+
+        schedule_outbound_sync(obj)
 
     def save_related(self, request, form, formsets, change):
         if (
@@ -1125,3 +1128,225 @@ class BaseTelemetryRollupAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+def make_poll_option_inline(option_model):
+    class PollOptionInline(admin.TabularInline):
+        model = option_model
+        extra = 2
+        ordering = ("position", "id")
+        fields = ("position", "text", "votes_count")
+
+    return PollOptionInline
+
+
+class BasePollAdmin(admin.ModelAdmin):
+    list_display = ("id", "title", "is_active", "allow_multiple", "closes_at", "total_votes_col", "created_at")
+    list_display_links = ("id", "title")
+    list_filter = ("is_active", "allow_multiple")
+    search_fields = ("title", "description")
+    readonly_fields = ("created_at",)
+
+    @admin.display(description="Голосов")
+    def total_votes_col(self, obj):
+        return obj.total_votes()
+
+    def get_inlines(self, request, obj=None):
+        opt_name = conf.get("POLL_OPTION_MODEL")
+        if opt_name:
+            return [make_poll_option_inline(apps.get_model(opt_name))]
+        return []
+
+
+class BaseExternalPublicationSyncAdmin(admin.ModelAdmin):
+    list_display = ("id", "entity", "channel", "direction", "sync_state", "external_id", "external_url", "updated_at")
+    list_filter = ("channel", "direction", "sync_state")
+    search_fields = ("external_id", "external_url", "last_error")
+    readonly_fields = ("updated_at",)
+
+
+def make_form_field_inline(field_model):
+    class FormFieldInline(admin.TabularInline):
+        model = field_model
+        extra = 1
+        ordering = ("position", "id")
+        fields = (
+            "position", "name", "label", "field_type", "required",
+            "placeholder", "choices_text", "validation_regex",
+        )
+
+    return FormFieldInline
+
+
+class BaseFormDefinitionAdmin(admin.ModelAdmin):
+    list_display = (
+        "id", "slug", "title", "is_active", "log_submissions",
+        "send_email", "purge_after_delivery", "submissions_summary_col", "updated_at",
+    )
+    list_display_links = ("id", "slug", "title")
+    list_filter = ("is_active", "log_submissions", "send_email", "purge_after_delivery", "require_consent")
+    search_fields = ("slug", "title", "description", "mail_to")
+    readonly_fields = ("created_at", "updated_at")
+    fieldsets = (
+        ("Основные параметры формы", {
+            "fields": (
+                "slug", "title", "description", "submit_label",
+                "success_message", "error_message", "is_active",
+            ),
+        }),
+        ("Журналирование, доставка и защита (152-ФЗ / Антиспам)", {
+            "fields": (
+                "log_submissions", "send_email", "mail_to", "mail_subject",
+                "webhook_url", "purge_after_delivery",
+                "require_consent", "consent_label", "require_pow",
+                "created_at", "updated_at",
+            ),
+        }),
+    )
+
+    @admin.display(description="Заявок (чистых / спам)")
+    def submissions_summary_col(self, obj):
+        if not hasattr(obj, "submissions"):
+            return "—"
+        total = obj.submissions.count()
+        spam = obj.submissions.filter(status="spam").count()
+        return f"{total - spam} / {spam}"
+
+    def get_inlines(self, request, obj=None):
+        field_model_name = conf.get("FORM_FIELD_MODEL")
+        if field_model_name:
+            return [make_form_field_inline(apps.get_model(field_model_name))]
+        return []
+
+
+class BaseFormSubmissionAdmin(admin.ModelAdmin):
+    change_list_template = "admin/edw_publisher/formsubmission/change_list.html"
+    date_hierarchy = "created_at"
+    list_display = (
+        "form_definition", "created_at", "id", "status_badge_col",
+        "formatted_data_col", "delivery_col", "spam_score",
+    )
+    list_display_links = ("form_definition", "created_at", "id")
+    list_filter = ("form_definition", "status", "delivered_email", "created_at")
+    search_fields = ("=id", "page_url", "data")
+    readonly_fields = (
+        "form_definition", "created_at", "page_url", "formatted_data_col",
+        "data", "field_labels", "spam_score", "spam_reasons",
+        "sender_hash", "delivered_email", "delivered_webhook", "delivery_error",
+    )
+    actions = ("export_selected_csv", "mark_processed", "mark_as_spam", "restore_from_spam")
+
+    @admin.display(description="Статус")
+    def status_badge_col(self, obj):
+        palette = {
+            "new": ("#dbeafe", "#1e40af"),
+            "delivered": ("#dcfce7", "#166534"),
+            "processed": ("#f1f5f9", "#334155"),
+            "spam": ("#fee2e2", "#991b1b"),
+        }
+        bg, fg = palette.get(obj.status, ("#f1f5f9", "#334155"))
+        return format_html(
+            '<span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:11.5px;font-weight:700;background:{};color:{};">{}</span>',
+            bg,
+            fg,
+            obj.get_status_display(),
+        )
+
+    @admin.display(description="Данные")
+    def formatted_data_col(self, obj):
+        pairs = obj.formatted_pairs()
+        if not pairs:
+            return "—"
+        rows = []
+        for lbl, val in pairs:
+            disp = "Да" if val is True else ("Нет" if val is False else str(val))
+            rows.append(format_html("<div><strong>{}:</strong> {}</div>", lbl, disp))
+        return format_html("{}", mark_safe("".join(str(r) for r in rows)))
+
+    @admin.display(description="Доставка")
+    def delivery_col(self, obj):
+        if obj.status == "spam":
+            return "Карантин"
+        flags = []
+        if obj.delivered_email:
+            flags.append("E-mail ✓")
+        if obj.delivered_webhook:
+            flags.append("Webhook ✓")
+        if obj.delivery_error:
+            flags.append("Ошибка ⚠")
+        return ", ".join(flags) if flags else "Только журнал"
+
+    def get_urls(self):
+        custom = [
+            path(
+                "export-csv/",
+                self.admin_site.admin_view(self.export_filtered_csv_view),
+                name=f"{self.model._meta.app_label}_{self.model._meta.model_name}_export_csv",
+            ),
+        ]
+        return custom + super().get_urls()
+
+    def changelist_view(self, request, extra_context=None):
+        extra = dict(extra_context or {})
+        qs = request.META.get("QUERY_STRING", "")
+        extra["export_csv_url"] = f"export-csv/?{qs}" if qs else "export-csv/"
+        return super().changelist_view(request, extra_context=extra)
+
+    def _render_csv_response(self, queryset):
+        import csv
+        from django.http import HttpResponse
+
+        resp = HttpResponse(content_type="text/csv; charset=utf-8")
+        resp["Content-Disposition"] = 'attachment; filename="form_submissions.csv"'
+        resp.write("\ufeff")  # UTF-8 BOM for Excel
+        writer = csv.writer(resp, delimiter=";")
+        rows = list(queryset.select_related("form_definition").order_by("-created_at", "-id")[:5000])
+
+        extra_keys: list[str] = []
+        key_labels: dict[str, str] = {}
+        for r in rows:
+            labels_map = r.field_labels or {}
+            for k in (r.data or {}).keys():
+                if k not in extra_keys:
+                    extra_keys.append(k)
+                if k not in key_labels and labels_map.get(k):
+                    key_labels[k] = str(labels_map[k])
+
+        header = ["ID", "Форма", "Дата создания", "Статус", "Страница", "Спам-скор"] + [
+            key_labels.get(k, k) for k in extra_keys
+        ]
+        writer.writerow(header)
+        for r in rows:
+            d = r.data or {}
+            writer.writerow(
+                [
+                    r.pk,
+                    r.form_definition.slug if r.form_definition_id else "",
+                    r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+                    r.get_status_display(),
+                    r.page_url,
+                    r.spam_score,
+                ]
+                + [d.get(k, "") for k in extra_keys]
+            )
+        return resp
+
+    def export_filtered_csv_view(self, request):
+        cl = self.get_changelist_instance(request)
+        return self._render_csv_response(cl.get_queryset(request))
+
+    @admin.action(description="Экспортировать выбранные записи в CSV")
+    def export_selected_csv(self, request, queryset):
+        return self._render_csv_response(queryset)
+
+    @admin.action(description="Отметить как обработанные")
+    def mark_processed(self, request, queryset):
+        queryset.update(status="processed")
+
+    @admin.action(description="Пометить как спам (в карантин)")
+    def mark_as_spam(self, request, queryset):
+        queryset.update(status="spam")
+
+    @admin.action(description="Не спам (вернуть в «Новые»)")
+    def restore_from_spam(self, request, queryset):
+        queryset.update(status="new")

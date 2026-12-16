@@ -24,8 +24,13 @@ def entity_markdown(entity, blocks, url: str, *, authors=(), about=()) -> str:
         lines.append("authors: [" + ", ".join(_yaml_escape(a.name) for a in authors) + "]")
     if about:
         lines.append("topics: [" + ", ".join(_yaml_escape(a) for a in about) + "]")
+    erid_val = (getattr(entity, "erid", "") or "").strip()
+    if erid_val:
+        lines.append(f"erid: {_yaml_escape(erid_val)}")
     lines.append(f"source: {_yaml_escape(site_name())}")
     lines += ["---", "", f"# {title}", ""]
+    if erid_val:
+        lines += [f"> **Реклама · erid: {erid_val}**", ""]
     if getattr(entity, "subtitle", ""):
         lines += [f"_{entity.subtitle}_", ""]
     summary = getattr(entity, "geo_summary", "")

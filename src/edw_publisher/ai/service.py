@@ -64,6 +64,7 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
         "quality": decoded.get("quality"),
         "backend": decoded.get("backend"),
         "latency_ms": decoded.get("latency_ms"),
+        "uncertainty": decoded.get("raw", {}).get("raw") or {},
         "layouts": layouts,
         "error": decoded.get("error"),
         "analyzed_at": timezone.now().isoformat(),
@@ -71,6 +72,14 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
     if record_trace and decoded.get("questions"):
         _record_trace(entity, decoded)
     _run_shadow(entity, state, decoded)
+    return report
+
+
+def analyze_publication(entity, *, apply: bool = False, chain=None, record_trace: bool = True) -> dict:
+    """Analyze a publication and optionally apply accepted terms and routed layout."""
+    report = analyze_entity(entity, chain=chain, record_trace=record_trace)
+    if apply:
+        report["applied_term_ids"] = apply_analysis(entity, report)
     return report
 
 

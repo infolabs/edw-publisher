@@ -16,6 +16,20 @@ from ..seo.site import absolute, site_name, site_settings, site_url
 
 _ADAPTERS: dict[str, type["FeedAdapter"]] = {}
 
+DEFAULT_YANDEX_GENRE_MAP: dict[str, str] = {
+    "news": "lenta",
+    "lenta": "lenta",
+    "short-news": "lenta",
+    "message": "message",
+    "press-release": "message",
+    "interview": "interview",
+    "article": "article",
+    "longread": "article",
+    "case_study": "article",
+    "analytics": "article",
+    "dokumentaciya": "article",
+}
+
 
 def register_feed_adapter(cls):
     _ADAPTERS[cls.key] = cls
@@ -48,6 +62,17 @@ def file_url(f) -> str:
         return ""
 
 
+def _file_size(f) -> int:
+    for attr in ("_file_size", "size"):
+        try:
+            val = getattr(f, attr, 0)
+            if val:
+                return int(val)
+        except Exception:
+            continue
+    return 0
+
+
 def block_html(b: RenderedBlock, request=None, figure_min_width: int = 0) -> str:
     """Minimal semantic HTML of a block for <content:encoded> / <yandex:full-text>."""
     d = b.data
@@ -72,11 +97,28 @@ def block_html(b: RenderedBlock, request=None, figure_min_width: int = 0) -> str
         return f"<ul>{rows}</ul>"
     if b.block_type in ("callout", "expert_quote"):
         return f"<blockquote>{escape(d['text'])}</blockquote>"
+    if b.block_type == "official_comment":
+        origin = escape(d.get("origin_name") or "")
+        return f"<blockquote><p><b>{origin}:</b> {escape(d['text'])}</p></blockquote>"
     if b.block_type == "faq":
         return "".join(f"<h3>{escape(i['question'])}</h3><p>{escape(i['answer'])}</p>" for i in d["items"])
     if b.block_type == "embed":
         return f'<p><a href={quoteattr(d["url"])}>{escape(d.get("title") or "Видео")}</a></p>'
     return ""
+
+
+def _yandex_analytics_tags() -> list[str]:
+    s = site_settings()
+    if not s:
+        return []
+    tags: list[str] = []
+    if s.yandex_metrika_id:
+        tags.append(f'<yandex:analytics type="Yandex" id={quoteattr(s.yandex_metrika_id)}/>')
+    if s.liveinternet:
+        tags.append('<yandex:analytics type="LiveInternet"/>')
+    if getattr(s, "mediascope_id", ""):
+        tags.append(f'<yandex:analytics type="Mediascope" id={quoteattr(s.mediascope_id)}/>')
+    return tags
 
 
 class FeedAdapter:
@@ -87,19 +129,37 @@ class FeedAdapter:
     def render(self, feed, items, blocks_map, request=None) -> str:  # pragma: no cover
         raise NotImplementedError
 
-    # helpers
-    def enclosure(self, pub, blocks):
+    def enclosures(self, pub, blocks, request=None) -> list[tuple[str, str, int]]:
+        seen: set[str] = set()
+        out: list[tuple[str, str, int]] = []
         for b in blocks:
-            if b.block_type in ("figure", "gallery"):
-                fid = b.data["file_id"] if b.block_type == "figure" else (b.data["items"] or [{}])[0].get("file_id")
+            fids: list[int] = []
+            if b.block_type == "figure" and b.data.get("file_id"):
+                fids.append(b.data["file_id"])
+            elif b.block_type == "gallery":
+                fids.extend(it.get("file_id") for it in (b.data.get("items") or []) if it.get("file_id"))
+            for fid in fids:
                 f = b.files.get(fid)
-                if f:
-                    mime = getattr(f, "mime_type", "") or "image/jpeg"
-                    return absolute(file_url(f), None), mime, getattr(f, "_file_size", 0) or 0
-        return None
+                if not f:
+                    continue
+                u = file_url(f)
+                if not u:
+                    continue
+                abs_u = absolute(u, request)
+                if abs_u in seen:
+                    continue
+                seen.add(abs_u)
+                mime = getattr(f, "mime_type", "") or "image/jpeg"
+                out.append((abs_u, mime, _file_size(f)))
+        return out
+
+    def enclosure(self, pub, blocks, request=None):
+        encs = self.enclosures(pub, blocks, request=request)
+        return encs[0] if encs else None
 
     def channel_head(self, feed, request, extra_ns: str = "") -> list[str]:
         root = site_url(request)
+        opts = feed.options or {}
         return [
             '<?xml version="1.0" encoding="UTF-8"?>',
             f'<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" '
@@ -107,7 +167,7 @@ class FeedAdapter:
             "<channel>",
             f"<title>{escape(feed.title or site_name())}</title>",
             f"<link>{escape(root)}/</link>",
-            f"<description>{escape(feed.options.get('description') or site_name())}</description>",
+            f"<description>{escape(opts.get('description') or site_name())}</description>",
             "<language>ru</language>",
             f'<atom:link href={quoteattr(root + feed.path)} rel="self" type="application/rss+xml"/>',
         ]
@@ -122,16 +182,22 @@ class Rss2MediaAdapter(FeedAdapter):
         out = self.channel_head(feed, request)
         for pub in items:
             blocks = blocks_map.get(pub.pk, [])
-            url = absolute(pub.get_detail_url(), request)
-            body = "".join(block_html(b, request) for b in blocks)
+            raw_url = absolute(pub.get_detail_url(), request)
+            url = pub.with_erid_url(raw_url) if hasattr(pub, "with_erid_url") else raw_url
+            body = ""
+            if getattr(pub, "erid", ""):
+                body += f"<p><b>Реклама · erid: {escape(pub.erid)}</b></p>"
+            body += "".join(block_html(b, request) for b in blocks)
             out += ["<item>", f"<title>{escape(pub.title)}</title>", f"<link>{escape(url)}</link>",
-                    f'<guid isPermaLink="true">{escape(url)}</guid>',
+                    f'<guid isPermaLink="true">{escape(raw_url)}</guid>',
                     f"<pubDate>{rfc822(pub.date_published)}</pubDate>",
                     f"<description>{escape(pub.lead or pub.get_short_subtitle(40))}</description>",
                     f"<content:encoded>{cdata(body)}</content:encoded>"]
+            for author_name in getattr(pub, "_author_names", []):
+                out.append(f"<author>{escape(author_name)}</author>")
             for tag in pub.tags:
                 out.append(f"<category>{escape(tag)}</category>")
-            enc = self.enclosure(pub, blocks)
+            enc = self.enclosure(pub, blocks, request=request)
             if enc:
                 out.append(f'<enclosure url={quoteattr(enc[0])} type={quoteattr(enc[1])} length="{enc[2]}"/>')
                 out.append(f'<media:content url={quoteattr(enc[0])} medium="image"/>')
@@ -146,20 +212,28 @@ class DzenChannelAdapter(FeedAdapter):
     label = "Дзен (Студия, канал)"
 
     def render(self, feed, items, blocks_map, request=None):
-        out = self.channel_head(feed, request)
+        out = self.channel_head(feed, request, extra_ns=' xmlns:yandex="http://news.yandex.ru"')
+        out.extend(_yandex_analytics_tags())
         for pub in items:
             blocks = blocks_map.get(pub.pk, [])
-            url = absolute(pub.get_detail_url(), request)
-            body = f"<p>{escape(pub.lead)}</p>" if pub.lead else ""
+            raw_url = absolute(pub.get_detail_url(), request)
+            url = pub.with_erid_url(raw_url) if hasattr(pub, "with_erid_url") else raw_url
+            body = ""
+            if getattr(pub, "erid", ""):
+                body += f"<p><b>Реклама · erid: {escape(pub.erid)}</b></p>"
+            if pub.lead:
+                body += f"<p>{escape(pub.lead)}</p>"
             body += "".join(block_html(b, request, figure_min_width=700) for b in blocks)
             out += ["<item>", f"<title>{escape(pub.title)}</title>", f"<link>{escape(url)}</link>",
-                    f"<guid>{escape(url)}</guid>", f"<pubDate>{rfc822(pub.date_published)}</pubDate>",
-                    "<media:rating scheme=\"urn:simple\">nonadult</media:rating>",
+                    f"<guid>{escape(raw_url)}</guid>", f"<pubDate>{rfc822(pub.date_published)}</pubDate>",
+                    '<media:rating scheme="urn:simple">nonadult</media:rating>',
                     f"<description>{escape(pub.lead or pub.get_short_subtitle(40))}</description>",
                     f"<content:encoded>{cdata(body)}</content:encoded>"]
-            enc = self.enclosure(pub, blocks)
+            for author_name in getattr(pub, "_author_names", []):
+                out.append(f"<author>{escape(author_name)}</author>")
+            enc = self.enclosure(pub, blocks, request=request)
             if enc:
-                out.append(f'<enclosure url={quoteattr(enc[0])} type={quoteattr(enc[1])}/>')
+                out.append(f'<enclosure url={quoteattr(enc[0])} type={quoteattr(enc[1])} length="{enc[2]}"/>')
             out.append("</item>")
         out += ["</channel>", "</rss>"]
         return "\n".join(out)
@@ -167,27 +241,34 @@ class DzenChannelAdapter(FeedAdapter):
 
 @register_feed_adapter
 class YandexNewsAdapter(FeedAdapter):
-    """Dzen News / СМИ2 / Rambler protocol (``xmlns:yandex``). For registered media."""
+    """Dzen News / СМИ2 / Rambler / Mail protocol (``xmlns:yandex``). For registered media."""
 
     key = "yandex_news"
     label = "Дзен Новости / Яндекс-формат (СМИ)"
 
     def render(self, feed, items, blocks_map, request=None):
+        opts = feed.options or {}
         out = self.channel_head(feed, request, extra_ns=' xmlns:yandex="http://news.yandex.ru"')
-        s = site_settings()
-        if s and s.yandex_metrika_id:
-            out.append(f'<yandex:analytics type="Yandex" id="{escape(s.yandex_metrika_id)}"/>')
-        if s and s.liveinternet:
-            out.append('<yandex:analytics type="LiveInternet"/>')
+        out.extend(_yandex_analytics_tags())
+        genre_map = {**DEFAULT_YANDEX_GENRE_MAP, **(opts.get("genre_map") or {})}
+        default_genre = opts.get("default_genre") or "message"
         for pub in items:
+            if getattr(pub, "erid", "") and not opts.get("include_ads"):
+                continue
             blocks = blocks_map.get(pub.pk, [])
             url = absolute(pub.get_detail_url(), request)
-            full = (pub.lead + "\n\n" if pub.lead else "") + blocks_text(blocks)
+            full_blocks = [b for b in blocks if b.block_type != "official_comment"]
+            full = (pub.lead + "\n\n" if pub.lead else "") + blocks_text(full_blocks)
             out += ["<item>", f"<title>{escape(pub.title.rstrip('.'))}</title>", f"<link>{escape(url)}</link>",
+                    f"<guid isPermaLink=\"true\">{escape(url)}</guid>",
                     f"<pubDate>{rfc822(pub.date_published)}</pubDate>",
-                    f"<description>{escape(pub.lead)}</description>",
-                    f"<yandex:full-text>{escape(full)}</yandex:full-text>"]
-            genre = feed.options.get("genre_map", {}).get(str(getattr(pub, "_genre_slug", "")), "message")
+                    f"<description>{escape(pub.lead or pub.get_short_subtitle(40))}</description>",
+                    f"<yandex:full-text>{escape(full.strip())}</yandex:full-text>"]
+            for author_name in getattr(pub, "_author_names", []):
+                out.append(f"<author>{escape(author_name)}</author>")
+            for tag in pub.tags:
+                out.append(f"<category>{escape(tag)}</category>")
+            genre = genre_map.get(str(getattr(pub, "_genre_slug", "")), default_genre)
             out.append(f"<yandex:genre>{escape(genre)}</yandex:genre>")
             for b in blocks:
                 if b.block_type == "official_comment":
@@ -195,8 +276,8 @@ class YandexNewsAdapter(FeedAdapter):
                     attrs = f' origin-name={quoteattr(d["origin_name"])}'
                     if d.get("origin_url"):
                         attrs += f" origin={quoteattr(d['origin_url'])}"
-                    out += ["<yandex:official-comment>", f"<yandex:comment-text{attrs}>{escape(d['text'])}"
-                            "</yandex:comment-text>"]
+                    out += ["<yandex:official-comment>",
+                            f"<yandex:comment-text{attrs}>{escape(d['text'])}</yandex:comment-text>"]
                     for line in (d.get("bind_to") or "").splitlines():
                         if line.strip():
                             out.append(f"<yandex:bind-to>{escape(line.strip())}</yandex:bind-to>")
@@ -205,12 +286,13 @@ class YandexNewsAdapter(FeedAdapter):
             if related:
                 out.append("<yandex:related>")
                 for r in related:
+                    if getattr(r, "erid", ""):
+                        continue
                     out.append(f'<link url={quoteattr(absolute(r.get_detail_url(), request))}>'
                                f"{escape(r.title)}</link>")
                 out.append("</yandex:related>")
-            enc = self.enclosure(pub, blocks)
-            if enc:
-                out.append(f'<enclosure url={quoteattr(enc[0])} type={quoteattr(enc[1])}/>')
+            for enc in self.enclosures(pub, blocks, request=request):
+                out.append(f'<enclosure url={quoteattr(enc[0])} type={quoteattr(enc[1])} length="{enc[2]}"/>')
             out.append("</item>")
         out += ["</channel>", "</rss>"]
         return "\n".join(out)

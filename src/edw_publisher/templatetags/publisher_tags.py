@@ -26,7 +26,14 @@ def render_block(context, block):
     except template.TemplateDoesNotExist:
         return ""
     ctx = context.flatten()
-    ctx.update({"block": block, "data": block.data, "files": block.files, "entities": block.entities})
+    ctx.update({
+        "block": block,
+        "data": block.data,
+        "files": block.files,
+        "entities": block.entities,
+        "polls": getattr(block, "polls", {}),
+        "forms": getattr(block, "forms", {}),
+    })
     return tpl.render(ctx, context.get("request"))
 
 
@@ -54,6 +61,78 @@ def entity_of(entities, pk):
         return entities.get(int(pk))
     except (TypeError, ValueError, AttributeError):
         return None
+
+
+@register.filter
+def poll_of(polls, pk):
+    try:
+        return (polls or {}).get(int(pk))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+@register.filter
+def form_of(forms_map, slug):
+    if not forms_map or not slug:
+        return None
+    return forms_map.get(str(slug).strip())
+
+
+@register.simple_tag(takes_context=True)
+def render_publisher_form(context, form_or_slug, title_override="", is_modal=False):
+    from ..forms_builder import get_form_definition_model, issue_form_challenge
+
+    form_def = None
+    if hasattr(form_or_slug, "slug") and hasattr(form_or_slug, "fields"):
+        form_def = form_or_slug
+    elif form_or_slug:
+        Model = get_form_definition_model()
+        if Model is not None:
+            form_def = Model.objects.prefetch_related("fields").filter(slug=str(form_or_slug), is_active=True).first()
+    if form_def is None:
+        return ""
+    req = context.get("request")
+    tpl = get_template("edw_publisher/partials/dynamic_form.html")
+    ctx = {
+        "request": req,
+        "form_def": form_def,
+        "fields": list(form_def.fields.all().order_by("position", "id")),
+        "challenge": issue_form_challenge(form_def.slug),
+        "page_url": getattr(req, "path", "") if req is not None else "",
+        "title_override": title_override,
+        "is_modal": bool(is_modal),
+    }
+    return mark_safe(tpl.render(ctx, req))
+
+
+@register.filter
+def with_erid(url, erid):
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    token = (erid or "").strip()
+    if not token or not url:
+        return url
+    parts = urlsplit(str(url))
+    q = dict(parse_qsl(parts.query, keep_blank_values=True))
+    q.setdefault("erid", token)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
+
+
+@register.simple_tag(takes_context=True)
+def poll_summary(context, poll):
+    from ..views.polls import voted_option_ids
+
+    if not poll:
+        return {"voted": False, "is_open": False, "total": 0, "options": []}
+    req = context.get("request")
+    vids = voted_option_ids(req, poll)
+    return {
+        "voted": bool(vids),
+        "voted_ids": vids,
+        "is_open": poll.is_open(),
+        "total": poll.total_votes(),
+        "options": poll.options_summary(vids),
+    }
 
 
 @register.simple_tag(takes_context=True)

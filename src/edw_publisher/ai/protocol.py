@@ -63,6 +63,7 @@ class DecisionResult:
         return {
             "backend": self.backend, "model": self.model, "latency_ms": round(self.latency_ms, 1),
             "answers": {k: a.as_dict() for k, a in self.answers.items()},
+            "raw": self.raw,
         }
 
 

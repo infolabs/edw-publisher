@@ -127,8 +127,10 @@ def run_transition(entity, name: str, user, comment: str = "", via: str = "admin
 
         record_gold(entity)
     from .cache import invalidate_entity
+    from .crosspost.outbox import schedule_outbound_sync
 
     invalidate_entity(entity)
+    schedule_outbound_sync(entity)
     return entity
 
 

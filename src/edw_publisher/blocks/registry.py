@@ -18,7 +18,7 @@ ALLOWED_TAGS = {
     "div", "section", "header", "footer", "article", "aside", "nav",
     "h1", "h2", "h3", "h4", "h5", "h6",
     "p", "br", "strong", "b", "em", "i", "u", "s", "sub", "sup", "small",
-    "a", "ul", "ol", "li", "dl", "dt", "dd",
+    "a", "button", "ul", "ol", "li", "dl", "dt", "dd",
     "blockquote", "table", "thead", "tbody", "tr", "th", "td", "caption",
     "code", "pre", "hr", "span", "figure", "figcaption", "img", "iframe",
 }
@@ -26,7 +26,8 @@ _COMMON_ATTRS = {"class", "id", "style", "title", "role", "aria-hidden", "aria-l
                  "itemscope", "itemtype", "itemprop"}
 ALLOWED_ATTRS = {
     "*": _COMMON_ATTRS,
-    "a": {"href", "target", "data-entity-ref", "data-type", "data-video-src", "data-open-feedback"},
+    "a": {"href", "target", "data-entity-ref", "data-type", "data-video-src", "data-open-feedback", "data-open-form"},
+    "button": {"type", "data-open-feedback", "data-open-form"},
     "img": {"src", "alt", "width", "height", "loading"},
     "span": {"data-entity-ref"},
     "td": {"colspan", "rowspan"},
@@ -358,7 +359,7 @@ register(BlockType(
 ))
 register(BlockType(
     "official_comment", "Официальный комментарий", {
-        "origin_name": _str(255, required=True), "text": _str(300, required=True), "origin_url": _str(500),
+        "origin_name": _str(255, required=True), "text": _str(3000, required=True), "origin_url": _str(500),
         "logo_file_id": _int(), "bind_to": _str(2000), "person_id": _int(),
     },
     to_text=lambda d: f"{d['origin_name']}: {d['text']}",
@@ -377,4 +378,7 @@ register(BlockType(
 register(BlockType(
     "poll_embed", "Опрос", {"poll_id": _int(required=True), "title": _str(255)},
     shape_terms=("has-poll",),
+))
+register(BlockType(
+    "form_embed", "Форма (Дизайнер форм)", {"form_slug": _str(80, required=True), "title": _str(255)},
 ))

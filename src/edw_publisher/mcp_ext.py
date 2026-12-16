@@ -469,3 +469,28 @@ def register_extension(server, client) -> None:
         },
         handler=handle_export_dataset,
     ))
+
+    def handle_crosspost_sync(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/crosspost/sync/", args)
+        records = payload.get("sync_records") or []
+        lines = [f"Кросспостинг VK / MAX (`обработано={len(payload.get('results') or {})}`, `записей={len(records)}`):"]
+        for r in records[:15]:
+            lines.append(
+                f"- `{r.get('channel')}` [{r.get('direction')}:{r.get('sync_state')}] "
+                f"`ext_id={r.get('external_id') or '—'}` {r.get('external_url') or r.get('last_error') or ''}"
+            )
+        return _wrap("\n".join(lines), payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_crosspost_sync",
+        title="Синхронизация кросспостинга Сайт ⇄ VK / MAX",
+        description="Синхронизирует исходящий Outbox кросспостинга или конкретную публикацию (`publication_id`) в каналы `vk` и `max` с защитой от эхо-петель.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "publication_id": {"type": "integer"},
+                "channels": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        handler=handle_crosspost_sync,
+    ))

@@ -4,7 +4,8 @@
 """
 from django.urls import path, re_path
 
-from .views import ai, api, public
+from .crosspost import webhooks as crosspost_webhooks
+from .views import ai, api, forms as forms_views, polls, public
 
 app_name = "edw_publisher"
 
@@ -17,10 +18,16 @@ urlpatterns = [
     path("preview/<str:token>.md", public.preview, {"as_markdown": True}, name="preview-md"),
     path("preview/<str:token>/", public.preview, name="preview"),
     path("feedback/", public.feedback, name="feedback"),
+    path("forms/<slug:slug>/render/", forms_views.form_render, name="form-render"),
+    path("forms/<slug:slug>/submit/", forms_views.form_submit, name="form-submit"),
+    path("api/publisher/polls/<int:poll_id>/vote/", polls.poll_vote, name="poll-vote"),
+    path("api/publisher/webhooks/vk/", crosspost_webhooks.vk_webhook, name="vk-webhook"),
+    path("api/publisher/webhooks/max/", crosspost_webhooks.max_webhook, name="max-webhook"),
     # Admin & pull-worker AI endpoints.
     path("api/publisher/ai/analyze/<int:pk>/", ai.analyze, name="ai-analyze"),
     path("api/publisher/ai/enqueue/<int:pk>/", ai.enqueue, name="ai-enqueue"),
     path("api/publisher/ai/apply/<int:pk>/", ai.apply, name="ai-apply"),
+    path("api/publisher/ai/reload/", ai.reload_model, name="ai-reload"),
     path("api/publisher/ai/jobs/next/", ai.next_job, name="ai-next-job"),
     path("api/publisher/ai/jobs/<int:job_id>/", ai.job_status, name="ai-job-status"),
     path("api/publisher/ai/jobs/<int:job_id>/result/", ai.job_result, name="ai-job-result"),
@@ -42,5 +49,6 @@ urlpatterns = [
     path("api/publisher/mcp/geo-audit/", api.geo_audit, name="mcp-geo-audit"),
     path("api/publisher/mcp/telemetry/", api.telemetry, name="mcp-telemetry"),
     path("api/publisher/mcp/training-dataset/", api.training_dataset, name="mcp-training-dataset"),
+    path("api/publisher/mcp/crosspost/sync/", api.crosspost_sync, name="mcp-crosspost-sync"),
     re_path(r"^(?P<path>.*)$", public.router, name="router"),
 ]

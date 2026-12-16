@@ -79,6 +79,9 @@ class PublicationQuerySetMixin:
 
 
 class PublicationMixin(models.Model):
+    EDW_DATE_FILTER_FIELD = "published_at"
+    EDW_DATE_FILTER_LABEL = "Период публикации"
+
     title = models.CharField("Заголовок", max_length=255)
     subtitle = models.CharField("Подзаголовок", max_length=255, blank=True)
     lead = models.TextField("Лид", blank=True)
@@ -212,6 +215,18 @@ class PublicationMixin(models.Model):
 
     def get_markdown_url(self):
         return self.get_detail_url().removesuffix(".html") + ".md"
+
+    def with_erid_url(self, url: str) -> str:
+        """Append ``?erid=<token>`` to outbound promotional links per ORD rules."""
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+        token = (self.erid or "").strip()
+        if not token or not url:
+            return url
+        parts = urlsplit(url)
+        q = dict(parse_qsl(parts.query, keep_blank_values=True))
+        q.setdefault("erid", token)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
 
     @property
     def effective_layout(self) -> str:

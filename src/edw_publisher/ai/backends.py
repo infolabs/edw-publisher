@@ -1,10 +1,11 @@
-"""System-One backends and the fallback chain."""
+"""System-One backends, atomic ONNX hot-reload and Uncertainty Routing."""
 from __future__ import annotations
 
 import logging
 import os
 import re
-from typing import Any
+import threading
+from typing import Any, Callable
 
 import httpx
 
@@ -29,6 +30,12 @@ class LayaHttpBackend(DecisionBackend):
         except httpx.HTTPError:
             return False
 
+    def reload_remote(self, *, onnx_path: str = "", ckpt: str = "") -> dict[str, Any]:
+        payload = {k: v for k, v in (("onnx_path", onnx_path), ("ckpt", ckpt)) if v}
+        resp = httpx.post(f"{self.url}/v1/reload", json=payload, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json()
+
     def decide(self, state, questions):
         payload = {
             "model": conf.ai("laya_model"),
@@ -47,27 +54,70 @@ class LayaHttpBackend(DecisionBackend):
 
 
 class LayaOnnxBackend(DecisionBackend):
-    """In-process ``laya.onnx_agent.ONNXAgent`` (needs the ``laya`` package)."""
+    """In-process ``laya.onnx_agent.ONNXAgent`` with zero-downtime atomic hot-reload."""
 
     key = "laya_onnx"
-    _agent = None
+    _lock = threading.RLock()
+    _agent: Any = None
+    _loaded_sig: tuple[str, str, float] | None = None
+    _generation: int = 0
+    _agent_factory: Callable[..., Any] | None = None
+
+    @classmethod
+    def _build_onnx_agent(cls, ckpt: str, onnx_path: str) -> Any:
+        if cls._agent_factory is not None:
+            return cls._agent_factory(ckpt, onnx_path=onnx_path)
+        from laya.onnx_agent import ONNXAgent  # type: ignore
+
+        return ONNXAgent(ckpt, onnx_path=onnx_path)
+
+    @classmethod
+    def reload_model(cls, *, ckpt: str | None = None, onnx_path: str | None = None) -> dict[str, Any]:
+        """Atomically construct a new ONNXAgent and swap the active reference."""
+        eff_ckpt = ckpt if ckpt is not None else (conf.ai("laya_onnx_ckpt") or "")
+        eff_onnx = onnx_path if onnx_path is not None else (conf.ai("laya_onnx_path") or "")
+        if not eff_onnx or not os.path.exists(eff_onnx):
+            raise FileNotFoundError(f"ONNX-файл модели не найден: {eff_onnx!r}")
+        mtime = os.path.getmtime(eff_onnx)
+        # Build outside the swap pointer so concurrent readers keep using the old agent until ready
+        new_agent = cls._build_onnx_agent(eff_ckpt, eff_onnx)
+        with cls._lock:
+            cls._agent = new_agent
+            cls._loaded_sig = (eff_ckpt, eff_onnx, mtime)
+            cls._generation += 1
+            gen = cls._generation
+        return {"generation": gen, "ckpt": eff_ckpt, "onnx_path": eff_onnx, "mtime": mtime}
 
     def _get_agent(self):
-        if LayaOnnxBackend._agent is None:
-            from laya.onnx_agent import ONNXAgent  # type: ignore
-
-            LayaOnnxBackend._agent = ONNXAgent(conf.ai("laya_onnx_ckpt"), onnx_path=conf.ai("laya_onnx_path"))
-        return LayaOnnxBackend._agent
+        eff_ckpt = conf.ai("laya_onnx_ckpt") or ""
+        eff_onnx = conf.ai("laya_onnx_path") or ""
+        mtime = os.path.getmtime(eff_onnx) if (eff_onnx and os.path.exists(eff_onnx)) else 0.0
+        sig = (eff_ckpt, eff_onnx, mtime)
+        agent = LayaOnnxBackend._agent
+        if agent is not None and LayaOnnxBackend._loaded_sig == sig:
+            return agent
+        with LayaOnnxBackend._lock:
+            if LayaOnnxBackend._agent is not None and LayaOnnxBackend._loaded_sig == sig:
+                return LayaOnnxBackend._agent
+            LayaOnnxBackend.reload_model(ckpt=eff_ckpt, onnx_path=eff_onnx)
+            return LayaOnnxBackend._agent
 
     def available(self) -> bool:
-        return bool(conf.ai("laya_onnx_path")) and os.path.exists(conf.ai("laya_onnx_path"))
+        path = conf.ai("laya_onnx_path")
+        return bool(path) and os.path.exists(path)
 
     def decide(self, state, questions):
+        agent = self._get_agent()
         with Timer() as t:
-            data = self._get_agent().system_one(state, {k: q.as_payload() for k, q in questions.items()})
+            data = agent.system_one(state, {k: q.as_payload() for k, q in questions.items()})
         answers = data.get("answers", data) if isinstance(data, dict) else {}
-        return DecisionResult(backend=self.key, model=conf.ai("laya_model"), latency_ms=t.ms,
-                              answers={k: Answer.from_payload(v) for k, v in answers.items()})
+        return DecisionResult(
+            backend=self.key,
+            model=conf.ai("laya_model"),
+            latency_ms=t.ms,
+            raw={"generation": LayaOnnxBackend._generation},
+            answers={k: Answer.from_payload(v) for k, v in answers.items()},
+        )
 
 
 class JevBackend(DecisionBackend):
@@ -140,11 +190,103 @@ class StubBackend(DecisionBackend):
         return DecisionResult(backend=self.key, model="keyword-stub", latency_ms=t.ms, answers=answers)
 
 
-BACKENDS = {cls.key: cls for cls in (LayaHttpBackend, LayaOnnxBackend, JevBackend, StubBackend)}
+BACKENDS: dict[str, type[DecisionBackend]] = {
+    cls.key: cls for cls in (LayaHttpBackend, LayaOnnxBackend, JevBackend, StubBackend)
+}
 
 
 def build(key: str) -> DecisionBackend:
     return BACKENDS[key]()
+
+
+def answer_confidence_value(ans: Answer) -> float:
+    """Calibrated probability mass on the reported decision (`max(p)`)."""
+    if ans.type == "choice":
+        if ans.probabilities:
+            return max((float(v) for v in ans.probabilities.values()), default=0.0)
+        return float(ans.confidence or 0.0)
+    if ans.type == "noul":
+        p = float(ans.noul if ans.noul is not None else 0.5)
+        return max(p, 1.0 - p)
+    if ans.probabilities:
+        return max((float(v) for v in ans.probabilities.values()), default=float(ans.confidence or 0.5))
+    return float(ans.confidence if ans.confidence is not None else 0.5)
+
+
+def uncertain_question_keys(
+    result: DecisionResult,
+    questions: dict[str, Question],
+    threshold: float,
+) -> tuple[list[str], float]:
+    """Identify questions whose calibrated confidence falls below ``threshold``."""
+    confs: list[float] = []
+    low_keys: list[str] = []
+    for qkey in questions:
+        ans = result.answers.get(qkey)
+        c = answer_confidence_value(ans) if ans is not None else 0.0
+        confs.append(c)
+        if threshold > 0.0 and c < threshold:
+            low_keys.append(qkey)
+    min_conf = min(confs) if confs else 1.0
+    return low_keys, min_conf
+
+
+def _maybe_escalate_uncertain(
+    state: Any,
+    questions: dict[str, Question],
+    primary: DecisionResult,
+) -> DecisionResult:
+    threshold = float(conf.ai("uncertainty_threshold") or 0.0)
+    low_keys, min_conf = uncertain_question_keys(primary, questions, threshold)
+    primary.raw = dict(primary.raw or {})
+    primary.raw["min_confidence"] = round(min_conf, 4)
+
+    if threshold <= 0.0 or not low_keys:
+        primary.raw["uncertainty_escalated"] = False
+        return primary
+
+    fallback_key = (conf.ai("uncertainty_fallback_backend") or "").strip()
+    if not fallback_key or fallback_key == primary.backend or primary.backend == "stub":
+        primary.raw["uncertainty_escalated"] = False
+        return primary
+    if fallback_key not in BACKENDS:
+        primary.raw["uncertainty_escalated"] = False
+        return primary
+
+    fb = build(fallback_key)
+    if not fb.available():
+        primary.raw["uncertainty_escalated"] = False
+        primary.raw["escalation_skipped"] = f"{fallback_key}:unavailable"
+        return primary
+
+    sub_questions = {k: questions[k] for k in low_keys}
+    try:
+        fb_res = fb.decide(state, sub_questions)
+    except Exception as exc:
+        log.warning("Uncertainty escalation to %s failed: %s", fallback_key, exc)
+        primary.raw["uncertainty_escalated"] = False
+        primary.raw["escalation_error"] = str(exc)
+        return primary
+
+    merged_answers = dict(primary.answers)
+    merged_answers.update(fb_res.answers)
+    orig_backend = primary.backend
+    return DecisionResult(
+        backend=f"{orig_backend}+{fb_res.backend}",
+        model=f"{primary.model}+{fb_res.model}".strip("+"),
+        latency_ms=round(primary.latency_ms + fb_res.latency_ms, 2),
+        answers=merged_answers,
+        raw={
+            **primary.raw,
+            "uncertainty_escalated": True,
+            "escalated_from": orig_backend,
+            "escalated_to": fb_res.backend,
+            "escalated_questions": sorted(low_keys),
+            "primary_min_confidence": round(min_conf, 4),
+            "uncertainty_threshold": threshold,
+            "fallback_latency_ms": fb_res.latency_ms,
+        },
+    )
 
 
 def decide_with_chain(state, questions, chain: list[str] | None = None) -> DecisionResult:
@@ -155,7 +297,8 @@ def decide_with_chain(state, questions, chain: list[str] | None = None) -> Decis
             errors.append(f"{key}: unavailable")
             continue
         try:
-            return backend.decide(state, questions)
+            res = backend.decide(state, questions)
+            return _maybe_escalate_uncertain(state, questions, res)
         except Exception as exc:  # fall through to the next backend
             log.warning("System-One backend %s failed: %s", key, exc)
             errors.append(f"{key}: {exc}")

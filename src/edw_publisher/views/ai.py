@@ -190,3 +190,34 @@ def telemetry_report(request):
     from ..telemetry import live_snapshot
 
     return JsonResponse(live_snapshot(), json_dumps_params={"ensure_ascii": False})
+
+
+@csrf_exempt
+@require_POST
+def reload_model(request):
+    """Trigger atomic hot-reload of local Laya ONNX weights or remote Laya sidecar."""
+    is_chief = bool(
+        getattr(request, "user", None)
+        and request.user.is_authenticated
+        and roles.has_role(request.user, roles.EDITOR_IN_CHIEF)
+    )
+    if not (is_chief or _worker_ok(request)):
+        return HttpResponseForbidden("editor_in_chief or worker token required")
+
+    from ..ai import backends
+
+    body = json.loads(request.body or "{}") if request.body else {}
+    onnx_path = (body.get("onnx_path") or "").strip()
+    ckpt = (body.get("ckpt") or "").strip()
+    target = (body.get("target") or "auto").strip()
+
+    out: dict[str, object] = {"ok": True}
+    if target in ("auto", "onnx") and (onnx_path or conf.ai("laya_onnx_path")):
+        out["onnx"] = backends.LayaOnnxBackend.reload_model(
+            ckpt=ckpt or None,
+            onnx_path=onnx_path or None,
+        )
+    if target == "http":
+        http_b = backends.LayaHttpBackend()
+        out["http"] = http_b.reload_remote(onnx_path=onnx_path, ckpt=ckpt)
+    return JsonResponse(out, json_dumps_params={"ensure_ascii": False})
