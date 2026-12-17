@@ -13,7 +13,7 @@ from typing import Any
 
 from django.conf import settings
 from django.contrib.staticfiles import finders
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .. import conf
 from .site import site_name
@@ -214,5 +214,61 @@ def ensure_og_cover(pub, *, force: bool = False) -> str:
     if getattr(pub, "og_image_path", "") != public_url:
         pub.og_image_path = public_url
         type(pub).objects.filter(pk=pub.pk).update(og_image_path=public_url)
+
+    return public_url
+
+
+def person_avatar_url(person, size: int = 240) -> str:
+    """Return a cached, lightweight square WebP portrait derivative (< 20 KB) for ``Person.photo``."""
+    if person is None or not getattr(person, "photo_id", None):
+        return ""
+    photo = getattr(person, "photo", None)
+    if photo is None or not getattr(photo, "file", None):
+        return ""
+    try:
+        src_path = Path(photo.file.path)
+    except Exception:
+        return ""
+    if not src_path.is_file():
+        return ""
+
+    size = max(64, min(int(size or 240), 1024))
+    src_sig = f"{getattr(photo, 'sha1', '')}:{photo.file.name}:{src_path.stat().st_size}:{size}:v2"
+    digest = hashlib.sha256(src_sig.encode("utf-8")).hexdigest()[:12]
+    rel_path = f"avatars/person-{person.pk or 'x'}-{digest}-{size}.webp"
+    media_root = Path(settings.MEDIA_ROOT)
+    out_file = media_root / rel_path
+    public_url = f"{settings.MEDIA_URL.rstrip('/')}/{rel_path}"
+
+    if not out_file.exists():
+        try:
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            with Image.open(src_path) as raw_im:
+                im = ImageOps.exif_transpose(raw_im)
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                    im = Image.alpha_composite(bg, rgba).convert("RGB")
+                elif im.mode != "RGB":
+                    im = im.convert("RGB")
+
+                w, h = im.size
+                if w > h:
+                    left = (w - h) // 2
+                    im = im.crop((left, 0, left + h, h))
+                elif h > w:
+                    # Upper-middle portrait bias so head & eyes are never cropped off
+                    top = int((h - w) * 0.20)
+                    im = im.crop((0, top, w, top + w))
+
+                if im.size != (size, size):
+                    im = im.resize((size, size), Image.Resampling.LANCZOS)
+                im.save(out_file, format="WEBP", quality=84, method=6)
+        except Exception as exc:
+            log.warning("person_avatar_url fallback for person #%s: %s", getattr(person, "pk", None), exc)
+            try:
+                return photo.url
+            except Exception:
+                return ""
 
     return public_url

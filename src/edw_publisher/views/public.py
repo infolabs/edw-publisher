@@ -26,6 +26,7 @@ from ..blocks.loader import blocks_text, load_blocks, referenced_publication_ids
 from ..feedback import FeedbackForm
 from ..seo import geo, jsonld
 from ..seo.bots import classify
+from ..seo.og import person_avatar_url
 from ..seo.site import absolute, site_name, site_settings
 from ..syndication import render_feed
 
@@ -276,12 +277,15 @@ def person_context(request, person, preview: bool = False) -> dict:
     related_pubs = related.person_related_publications(person, blocks=blocks, limit=12)
 
     photo_url = ""
+    og_photo_url = ""
     if getattr(person, "photo_id", None) and getattr(person, "photo", None):
         try:
-            photo_url = person.photo.url
+            photo_url = person_avatar_url(person, size=240) or person.photo.url
+            og_photo_url = person_avatar_url(person, size=512) or photo_url
         except Exception:
             photo_url = ""
-    effective_img = photo_url or _first_image_url(blocks)
+            og_photo_url = ""
+    effective_img = og_photo_url or _first_image_url(blocks)
 
     graph = jsonld.graph(
         jsonld.breadcrumbs(crumbs, request),

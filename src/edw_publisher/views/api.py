@@ -31,7 +31,7 @@ from ..blocks import registry as block_registry
 from ..blocks.loader import blocks_text, load_blocks
 from ..cache import invalidate_entity
 from ..seo import geo, jsonld
-from ..seo.og import ensure_og_cover
+from ..seo.og import ensure_og_cover, person_avatar_url
 from ..seo.site import absolute, site_settings
 from .public import _first_image_url, _person_competency_terms, _term_names, person_preview_url, preview_url
 
@@ -594,6 +594,37 @@ def attach_media(request: HttpRequest) -> JsonResponse:
     kind = str(body.get("kind") or "").lower()
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     is_image = kind == "image" or (not kind and ext in {"jpg", "jpeg", "png", "webp", "gif"})
+
+    # Auto-normalize oversized / uncompressed opaque raster images (> 200 KB) to WebP
+    if is_image and ext in {"png", "jpg", "jpeg", "bmp", "tiff", "tif"} and len(raw) > 200 * 1024:
+        try:
+            import io
+            from PIL import Image as PilImage, ImageOps as PilImageOps
+
+            with PilImage.open(io.BytesIO(raw)) as pil_in:
+                im = PilImageOps.exif_transpose(pil_in)
+                has_alpha = (
+                    (im.mode in ("RGBA", "LA") and im.getchannel("A").getextrema()[0] < 255)
+                    or (im.mode == "P" and "transparency" in im.info)
+                )
+                w, h = im.size
+                if max(w, h) > 1600:
+                    im.thumbnail((1600, 1600), PilImage.Resampling.LANCZOS)
+                if not has_alpha:
+                    im = im.convert("RGB")
+                else:
+                    im = im.convert("RGBA")
+                out_buf = io.BytesIO()
+                im.save(out_buf, format="WEBP", quality=86, method=6)
+                webp_bytes = out_buf.getvalue()
+                if len(webp_bytes) < len(raw):
+                    raw = webp_bytes
+                    stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+                    filename = f"{stem}.webp"
+                    ext = "webp"
+        except Exception:
+            pass
+
     folder_name = str(body.get("folder") or "Редакция")
     folder, _ = Folder.objects.get_or_create(name=folder_name, parent=None)
 
@@ -831,9 +862,12 @@ def telemetry(request: HttpRequest) -> JsonResponse:
 
 def _serialize_person(person, request: HttpRequest, include_blocks: bool = False) -> dict[str, Any]:
     photo_url = ""
+    avatar_url = ""
     if getattr(person, "photo_id", None) and getattr(person, "photo", None):
         try:
-            photo_url = absolute(person.photo.url, request)
+            avatar_rel = person_avatar_url(person, size=240)
+            avatar_url = absolute(avatar_rel, request) if avatar_rel else ""
+            photo_url = avatar_url or absolute(person.photo.url, request)
         except Exception:
             photo_url = ""
     md_rel = person.get_markdown_url()

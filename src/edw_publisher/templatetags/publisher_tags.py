@@ -9,6 +9,7 @@ from django.utils.safestring import mark_safe
 
 from ..blocks import registry as block_registry
 from ..seo import jsonld as jsonld_mod
+from ..seo.og import person_avatar_url as _build_person_avatar_url
 from ..seo.site import absolute, is_canonical_host, site_settings
 
 register = template.Library()
@@ -154,11 +155,19 @@ def verification_meta(context):
     return mark_safe("\n".join(out))
 
 
+@register.simple_tag
+def person_avatar_url(person, size=180):
+    return _build_person_avatar_url(person, size=int(size or 180))
+
+
 @register.inclusion_tag("edw_publisher/partials/counters.html", takes_context=True)
 def counters(context):
+    from django.conf import settings as dj_settings
+
     request = context.get("request")
     s = site_settings()
-    enabled = bool(request and s and is_canonical_host(request))
+    counters_on = bool(getattr(dj_settings, "EDW_PUBLISHER_COUNTERS_ENABLED", True))
+    enabled = bool(request and s and counters_on and is_canonical_host(request))
     return {"s": s, "enabled": enabled}
 
 
