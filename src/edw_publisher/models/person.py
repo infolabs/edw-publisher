@@ -104,10 +104,28 @@ class PersonMixin(models.Model):
         return self.name
 
     @property
+    def is_ai_agent(self) -> bool:
+        if (self.slug or "").strip().lower() in ("ai", "agentnyy-ii", "ai-contour", "ai-agents"):
+            return True
+        if self.pk and hasattr(self, "terms"):
+            try:
+                return any(
+                    getattr(t, "active", True) and str(getattr(t, "path", "")).startswith("person-kind/ai")
+                    for t in self.terms.all()
+                )
+            except Exception:
+                return False
+        return False
+
+    @property
     def initials(self) -> str:
         parts = [p for p in re.split(r"\s+", (self.name or "").strip()) if p]
         if not parts:
             return "ИЛ"
+        for token in parts:
+            cleaned = token.strip("«»\"'().,-—").upper()
+            if cleaned in ("ИИ", "AI"):
+                return cleaned
         if len(parts) == 1:
             return parts[0][:2].upper()
         return (parts[0][0] + parts[1][0]).upper()
@@ -115,6 +133,14 @@ class PersonMixin(models.Model):
     @property
     def experience_years_display(self) -> str:
         return format_years_ru(self.experience_years)
+
+    @property
+    def stage_badge_label(self) -> str:
+        if self.experience_years:
+            return f"{self.experience_years_display} в ИТ"
+        if self.is_ai_agent:
+            return "24/7 в контуре"
+        return ""
 
     @property
     def effective_section_path(self) -> str:
@@ -214,6 +240,8 @@ class PersonMixin(models.Model):
             "headline": self.headline,
             "experience_years": self.experience_years,
             "experience_years_display": exp_disp,
+            "stage_badge_label": self.stage_badge_label,
+            "is_ai_agent": self.is_ai_agent,
             "short_bio": short_bio,
             "short_subtitle": self.position or self.headline,
             "competencies": competencies,

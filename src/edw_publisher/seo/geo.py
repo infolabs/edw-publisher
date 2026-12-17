@@ -36,7 +36,10 @@ def entity_markdown(entity, blocks, url: str, *, authors=(), about=()) -> str:
     elif getattr(entity, "position", ""):
         pos_line = f"**{entity.position}**"
         if getattr(entity, "experience_years", None):
-            pos_line += f" · Стаж в отрасли: {entity.experience_years} лет"
+            exp_txt = getattr(entity, "experience_years_display", "") or f"{entity.experience_years} лет"
+            pos_line += f" · Стаж в отрасли: {exp_txt}"
+        elif getattr(entity, "is_ai_agent", False):
+            pos_line += " · Режим работы: 24/7 в контуре · GitHub: https://github.com/infolabs"
         lines += [pos_line, ""]
         if getattr(entity, "headline", ""):
             lines += [f"_{entity.headline}_", ""]

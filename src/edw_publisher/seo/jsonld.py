@@ -51,13 +51,34 @@ def breadcrumbs(items: list[tuple[str, str]], request=None) -> dict | None:
 
 def person(p, request=None, *, blocks=(), competencies=(), image_url: str = "") -> dict:
     url = absolute(p.get_detail_url(), request) if hasattr(p, "get_detail_url") else None
-    data: dict = {"@type": "Person", "name": p.name}
+    desc = getattr(p, "geo_summary", "") or getattr(p, "headline", "") or getattr(p, "bio", "")
+    if getattr(p, "is_ai_agent", False):
+        data: dict = {
+            "@type": "SoftwareApplication",
+            "name": p.name,
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Linux, macOS, Docker",
+            "creator": {"@id": site_url(request) + "/#organization"},
+            "provider": {"@id": site_url(request) + "/#organization"},
+            "codeRepository": "https://github.com/infolabs",
+        }
+        if url:
+            data["@id"] = url.rstrip("/") + "/#software" if not url.endswith("/") else url + "#software"
+            data["url"] = url
+        if desc:
+            data["description"] = desc[:400]
+        if image_url:
+            data["image"] = absolute(image_url, request)
+        if competencies:
+            data["featureList"] = list(competencies)
+        return data
+
+    data = {"@type": "Person", "name": p.name}
     if url:
         data["@id"] = url.rstrip("/") + "/#person" if not url.endswith("/") else url + "#person"
         data["url"] = url
     if getattr(p, "position", ""):
         data["jobTitle"] = p.position
-    desc = getattr(p, "geo_summary", "") or getattr(p, "headline", "") or getattr(p, "bio", "")
     if desc:
         data["description"] = desc[:400]
     if image_url:
@@ -103,9 +124,10 @@ def person(p, request=None, *, blocks=(), competencies=(), image_url: str = "") 
 
 def profile_page(p, url: str, *, blocks=(), competencies=(), image_url: str = "", request=None) -> list[dict]:
     person_node = person(p, request=request, blocks=blocks, competencies=competencies, image_url=image_url)
+    is_ai = bool(getattr(p, "is_ai_agent", False))
     page_node: dict = {
-        "@type": "ProfilePage",
-        "@id": f"{url}#profilepage",
+        "@type": "WebPage" if is_ai else "ProfilePage",
+        "@id": f"{url}#{'webpage' if is_ai else 'profilepage'}",
         "url": url,
         "name": f"{p.name} — {getattr(p, 'position', '')}".strip(" —"),
         "inLanguage": "ru-RU",
