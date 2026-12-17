@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from django.http import Http404, HttpResponseBadRequest, HttpResponseNotAllowed, JsonResponse
-from django.shortcuts import redirect, render
+from django.middleware.csrf import get_token
+from django.shortcuts import redirect
 from django.template.loader import render_to_string
 from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import ensure_csrf_cookie
 
 from ..forms_builder import (
     get_form_definition_model,
@@ -24,10 +26,18 @@ def _get_active_form_or_404(slug: str):
 
 
 @never_cache
+@ensure_csrf_cookie
 def form_render(request, slug: str):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
     form_def = _get_active_form_or_404(slug)
+    csrf_tok = get_token(request)
+    if request.GET.get("csrf_only") in ("1", "true"):
+        return JsonResponse({
+            "ok": True,
+            "slug": form_def.slug,
+            "csrf_token": csrf_tok,
+        })
     challenge = issue_form_challenge(form_def.slug)
     page_url = (request.GET.get("page") or request.META.get("HTTP_REFERER") or "")[:500]
     is_modal = request.GET.get("modal") in ("1", "true")
@@ -46,6 +56,7 @@ def form_render(request, slug: str):
         "ok": True,
         "slug": form_def.slug,
         "title": form_def.title,
+        "csrf_token": csrf_tok,
         "challenge": challenge,
         "html": html,
     })

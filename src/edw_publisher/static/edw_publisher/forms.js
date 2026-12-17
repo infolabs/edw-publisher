@@ -10,11 +10,49 @@
   if (window.__edwPublisherFormsReady) return;
   window.__edwPublisherFormsReady = true;
 
-  function getCsrfToken(form) {
-    var inp = form && form.querySelector('input[name="csrfmiddlewaretoken"]');
-    if (inp && inp.value) return inp.value;
+  function getCsrfCookie() {
     var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
     return m ? decodeURIComponent(m[1]) : "";
+  }
+
+  function getCsrfToken(form) {
+    var cookieTok = getCsrfCookie();
+    var inp = form && form.querySelector('input[name="csrfmiddlewaretoken"]');
+    if (cookieTok) {
+      if (inp && !form._csrfFetchedToken) inp.value = cookieTok;
+      return (form && form._csrfFetchedToken) ? form._csrfFetchedToken : cookieTok;
+    }
+    if (inp && inp.value) return inp.value;
+    return "";
+  }
+
+  function ensureCsrfCookieForForm(form) {
+    if (!form) return Promise.resolve("");
+    var existing = getCsrfCookie();
+    if (existing) {
+      var inp = form.querySelector('input[name="csrfmiddlewaretoken"]');
+      if (inp && !form._csrfFetchedToken) inp.value = existing;
+      return Promise.resolve(existing);
+    }
+    if (form._csrfPromise) return form._csrfPromise;
+    var slug = form.getAttribute("data-publisher-form") || "contact_main";
+    form._csrfPromise = fetch("/forms/" + encodeURIComponent(slug) + "/render/?csrf_only=1", {
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin",
+    })
+      .then(function (resp) { return resp.ok ? resp.json() : null; })
+      .then(function (data) {
+        if (data && data.csrf_token) {
+          form._csrfFetchedToken = data.csrf_token;
+          var inp2 = form.querySelector('input[name="csrfmiddlewaretoken"]');
+          if (inp2) inp2.value = data.csrf_token;
+          return data.csrf_token;
+        }
+        return getCsrfCookie();
+      })
+      .catch(function () { return ""; })
+      .finally(function () { form._csrfPromise = null; });
+    return form._csrfPromise;
   }
 
   function countLeadingZeroBits(bytes) {
@@ -141,6 +179,7 @@
     var markTouched = function () {
       var jt = form.querySelector('input[name="_js_touch"]');
       if (jt) jt.value = "1";
+      ensureCsrfCookieForForm(form);
       ensurePowForForm(form);
     };
 
@@ -177,14 +216,16 @@
       if (btn) btn.disabled = true;
 
       try {
+        await ensureCsrfCookieForForm(form);
         await ensurePowForForm(form);
+        var csrfToken = getCsrfToken(form);
         var fd = new FormData(form);
         var resp = await fetch(form.action, {
           method: "POST",
           headers: {
             "X-Requested-With": "XMLHttpRequest",
             "Accept": "application/json",
-            "X-CSRFToken": getCsrfToken(form),
+            "X-CSRFToken": csrfToken,
           },
           body: fd,
           credentials: "same-origin",
