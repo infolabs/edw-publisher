@@ -16,7 +16,8 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.formats import date_format
-from django.utils.html import escape, format_html
+from django.utils.html import escape, format_html, format_html_join
+from django.utils.safestring import mark_safe
 from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_POST
 
@@ -620,7 +621,7 @@ class BasePersonAdmin(ModernEntityChildAdmin):
             parts.append(format_html('<a href="{}" target="_blank" rel="noopener">Публичная страница ({}) ↗</a>', live, live))
             if md:
                 parts.append(format_html('<a href="{}" target="_blank" rel="noopener">Markdown ({}) ↗</a>', md, md))
-        return format_html(" &nbsp;·&nbsp; ".join(str(p) for p in parts))
+        return format_html_join(mark_safe(" &nbsp;·&nbsp; "), "{}", ((p,) for p in parts))
 
     def get_readonly_fields(self, request, obj=None):
         ro = list(super().get_readonly_fields(request, obj))
