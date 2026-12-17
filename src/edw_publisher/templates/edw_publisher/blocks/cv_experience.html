@@ -1,0 +1,37 @@
+{% load publisher_tags %}
+<section class="cv-block cv-block--experience">
+  <h2 class="cv-block__title">{{ data.title|default:"Опыт и ключевые роли в проектах" }}</h2>
+  <div class="cv-timeline">
+    {% for it in data.items %}
+      {% with proj=entities|entity_of:it.project_entity_id %}
+      <article class="cv-timeline__item">
+        <div class="cv-timeline__marker" aria-hidden="true"></div>
+        <div class="cv-timeline__body">
+          <div class="cv-timeline__header">
+            <span class="cv-timeline__period">{{ it.period }}</span>
+            {% if it.organization %}<span class="cv-timeline__org">{{ it.organization }}</span>{% endif %}
+          </div>
+          <h3 class="cv-timeline__role">{{ it.role }}</h3>
+          {% if it.summary %}<p class="cv-timeline__summary">{{ it.summary }}</p>{% endif %}
+          {% if it.highlights %}
+          <ul class="cv-timeline__highlights">
+            {% for h in it.highlights %}<li>{{ h }}</li>{% endfor %}
+          </ul>
+          {% endif %}
+          {% if proj %}
+            <a class="cv-timeline__project-link" href="{{ proj.get_detail_url }}">
+              <span>{{ it.project_label|default:proj.entity_name }}</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          {% elif it.project_url %}
+            <a class="cv-timeline__project-link" href="{{ it.project_url }}">
+              <span>{{ it.project_label|default:"Подробнее о проекте" }}</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          {% endif %}
+        </div>
+      </article>
+      {% endwith %}
+    {% endfor %}
+  </div>
+</section>

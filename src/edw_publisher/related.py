@@ -229,3 +229,31 @@ def authors(pub):
         return []
     people = pub.get_forward_related_entities(REL_JOURNALIST)
     return [p for p in people if isinstance(p, Person) and not p.is_anonymous]
+
+
+def person_related_publications(person, *, blocks=(), limit: int = 12):
+    """Return live publications/cases linked to ``person`` via EDW relations or CV blocks."""
+    Pub = publication_model()
+    rel_ids: set[int] = set()
+    try:
+        from edw.models.related import EntityRelationModel
+
+        rel_ids.update(
+            EntityRelationModel.objects.filter(from_entity_id=person.pk).values_list("to_entity_id", flat=True)
+        )
+        rel_ids.update(
+            EntityRelationModel.objects.filter(to_entity_id=person.pk).values_list("from_entity_id", flat=True)
+        )
+    except ImportError:  # pragma: no cover
+        pass
+
+    for b in blocks or ():
+        if b.block_type == "cv_experience":
+            for it in b.data.get("items", []):
+                if it.get("project_entity_id"):
+                    rel_ids.add(int(it["project_entity_id"]))
+
+    rel_ids.discard(person.pk)
+    if not rel_ids:
+        return []
+    return list(Pub.objects.published().filter(pk__in=rel_ids).order_by("-pinned", "-published_at")[:limit])

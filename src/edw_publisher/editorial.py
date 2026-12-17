@@ -59,20 +59,41 @@ def ensure_relation_terms() -> dict[str, int]:
     return ids
 
 
-def available_transitions(entity, user) -> list[dict]:
+def available_transitions(entity, user, *, via: str = "admin") -> list[dict]:
     out = []
+    mcp_allow = via == "mcp" and effective_mcp_publish_policy(user) == "allow_publish" and roles.has_role(user, roles.EDITOR)
     for t in entity.get_available_status_transitions():
         method = getattr(entity, t.name)
-        if has_transition_perm(method, user):
+        if has_transition_perm(method, user) or (mcp_allow and t.name in ("publish", "unpublish")):
             out.append({"name": t.name, "target": t.target, "label": (t.custom or {}).get("label", t.name),
                         "comment_required": t.name in COMMENT_REQUIRED})
     return out
 
 
-def effective_mcp_publish_policy() -> str:
+def effective_mcp_publish_policy(user=None) -> str:
+    # 1. Explicit env override for CI/tests if set
     env_val = (os.environ.get("EDW_MCP_PUBLISH_POLICY") or "").strip()
     if env_val in ("draft_only", "allow_publish"):
         return env_val
+
+    # 2. Per-agent override on Person card in Admin
+    if user is not None and getattr(user, "is_authenticated", False):
+        person = roles.get_person(user)
+        override = getattr(person, "mcp_publish_policy_override", "inherit") if person is not None else "inherit"
+        if override in ("draft_only", "allow_publish"):
+            return override
+
+    # 3. Portal-wide Admin setting in SitePortalSettings
+    try:
+        from .seo.site import site_settings
+
+        s = site_settings()
+        db_policy = getattr(s, "mcp_publish_policy", "") if s is not None else ""
+        if db_policy in ("draft_only", "allow_publish"):
+            return db_policy
+    except Exception:
+        pass
+
     return conf.get("MCP_PUBLISH_POLICY") or "draft_only"
 
 
@@ -107,10 +128,12 @@ def run_transition(entity, name: str, user, comment: str = "", via: str = "admin
         raise ValidationError(f"Неизвестный переход: {name}")
     if not can_proceed(method):
         raise ValidationError(f"Переход «{name}» недоступен из статуса «{entity.status}»")
-    if not has_transition_perm(method, user):
-        raise PermissionDenied(f"Недостаточно прав для перехода «{name}»")
-    if via == "mcp" and name == "publish" and effective_mcp_publish_policy() != "allow_publish":
+    policy = effective_mcp_publish_policy(user) if via == "mcp" else None
+    mcp_allow_publish = via == "mcp" and policy == "allow_publish" and roles.has_role(user, roles.EDITOR)
+    if via == "mcp" and name == "publish" and policy != "allow_publish":
         raise PermissionDenied("Политика MCP запрещает публикацию (draft_only)")
+    if not (has_transition_perm(method, user) or (mcp_allow_publish and name in ("publish", "unpublish"))):
+        raise PermissionDenied(f"Недостаточно прав для перехода «{name}»")
     if name in COMMENT_REQUIRED and not (comment or "").strip():
         raise ValidationError("Для этого перехода нужен комментарий")
 
@@ -174,8 +197,10 @@ def assign_author_on_create(entity, user):
         entity.set_forward_relations(REL_JOURNALIST, [person.pk])
 
 
-def can_edit(entity, user) -> bool:
-    """Published materials are editable by the editor-in-chief only (Alder rule)."""
+def can_edit(entity, user, *, via: str = "admin") -> bool:
+    """Published materials are editable by the editor-in-chief only (or MCP editor when allow_publish is active)."""
     if getattr(entity, "status", None) == PUBLISHED:
+        if via == "mcp" and effective_mcp_publish_policy(user) == "allow_publish" and roles.has_role(user, roles.EDITOR):
+            return True
         return roles.has_role(user, roles.EDITOR_IN_CHIEF)
     return roles.has_role(user, roles.JOURNALIST)

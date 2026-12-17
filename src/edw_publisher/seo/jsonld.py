@@ -49,16 +49,72 @@ def breadcrumbs(items: list[tuple[str, str]], request=None) -> dict | None:
     }
 
 
-def person(p, request=None) -> dict:
+def person(p, request=None, *, blocks=(), competencies=(), image_url: str = "") -> dict:
     url = absolute(p.get_detail_url(), request) if hasattr(p, "get_detail_url") else None
-    data = {"@type": "Person", "name": p.name}
+    data: dict = {"@type": "Person", "name": p.name}
     if url:
-        data["@id"] = url + "#person"
+        data["@id"] = url.rstrip("/") + "/#person" if not url.endswith("/") else url + "#person"
         data["url"] = url
     if getattr(p, "position", ""):
         data["jobTitle"] = p.position
+    desc = getattr(p, "geo_summary", "") or getattr(p, "headline", "") or getattr(p, "bio", "")
+    if desc:
+        data["description"] = desc[:400]
+    if image_url:
+        data["image"] = absolute(image_url, request)
+    elif getattr(p, "photo_id", None) and getattr(p, "photo", None):
+        try:
+            data["image"] = absolute(p.photo.url, request)
+        except Exception:
+            pass
+    if competencies:
+        data["knowsAbout"] = list(competencies)
     data["worksFor"] = {"@id": site_url(request) + "/#organization"}
+
+    creds = []
+    alumni = []
+    for b in blocks or ():
+        if b.block_type == "cv_credentials":
+            for it in b.data.get("items", []):
+                cred: dict = {
+                    "@type": "EducationalOccupationalCredential",
+                    "name": it["title"],
+                }
+                if it.get("number"):
+                    cred["identifier"] = it["number"]
+                if it.get("issuer"):
+                    cred["recognizedBy"] = {"@type": "Organization", "name": it["issuer"]}
+                if it.get("url"):
+                    cred["url"] = absolute(it["url"], request)
+                creds.append(cred)
+        elif b.block_type == "cv_education":
+            for it in b.data.get("items", []):
+                if it.get("kind", "education") == "education" and (it.get("organization") or it.get("title")):
+                    alumni.append({
+                        "@type": "EducationalOrganization",
+                        "name": it.get("organization") or it["title"],
+                    })
+    if creds:
+        data["hasCredential"] = creds
+    if alumni:
+        data["alumniOf"] = alumni
     return data
+
+
+def profile_page(p, url: str, *, blocks=(), competencies=(), image_url: str = "", request=None) -> list[dict]:
+    person_node = person(p, request=request, blocks=blocks, competencies=competencies, image_url=image_url)
+    page_node: dict = {
+        "@type": "ProfilePage",
+        "@id": f"{url}#profilepage",
+        "url": url,
+        "name": f"{p.name} — {getattr(p, 'position', '')}".strip(" —"),
+        "inLanguage": "ru-RU",
+        "isPartOf": {"@id": site_url(request) + "/#website"},
+        "mainEntity": {"@id": person_node["@id"]} if "@id" in person_node else person_node,
+    }
+    if getattr(p, "updated_at", None):
+        page_node["dateModified"] = _iso(p.updated_at)
+    return [page_node, person_node]
 
 
 def article(pub, url: str, *, article_type: str = "Article", authors=(), image_url: str = "", about=(),

@@ -32,8 +32,8 @@ from ..blocks.loader import blocks_text, load_blocks
 from ..cache import invalidate_entity
 from ..seo import geo, jsonld
 from ..seo.og import ensure_og_cover
-from ..seo.site import absolute
-from .public import _first_image_url, _term_names, preview_url
+from ..seo.site import absolute, site_settings
+from .public import _first_image_url, _person_competency_terms, _term_names, person_preview_url, preview_url
 
 
 def _model(key: str):
@@ -130,7 +130,8 @@ def _serialize_pub(pub, request: HttpRequest, include_blocks: bool = False) -> d
         "og_image_url": absolute(pub.og_image_path, request) if pub.og_image_path else None,
         "updated_at": pub.updated_at.isoformat() if pub.updated_at else None,
         "terms": list(pub.terms.values("id", "slug", "name", "path")),
-        "available_transitions": editorial.available_transitions(pub, request.user),
+        "available_transitions": editorial.available_transitions(pub, request.user, via="mcp"),
+        "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
     }
     if include_blocks:
         Block = _model("BLOCK_MODEL")
@@ -299,8 +300,8 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
         with transaction.atomic():
             if pk:
                 pub = get_object_or_404(Pub, pk=int(pk))
-                if not editorial.can_edit(pub, request.user):
-                    return _json_error("Редактирование опубликованных материалов доступно только главному редактору.",
+                if not editorial.can_edit(pub, request.user, via="mcp"):
+                    return _json_error("Редактирование опубликованных материалов запрещено текущей политикой MCP (draft_only).",
                                        status=403)
             else:
                 title = str(body.get("title") or "").strip()
@@ -376,6 +377,25 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
         ai_service.apply_analysis(pub, analysis)
         pub.refresh_from_db()
 
+    policy = editorial.effective_mcp_publish_policy(request.user)
+    publish_deferred = None
+    if body.get("publish"):
+        if policy == "allow_publish":
+            if pub.status != "published":
+                editorial.run_transition(
+                    pub, "publish", request.user,
+                    comment=str(body.get("comment") or "Опубликовано напрямую через MCP (allow_publish)"),
+                    via="mcp",
+                )
+                pub.refresh_from_db()
+        else:
+            publish_deferred = "draft_only"
+            if pub.status == "draft" and roles.has_role(request.user, roles.JOURNALIST):
+                editorial.run_transition(pub, "send_to_editing", request.user, via="mcp")
+                if roles.has_role(request.user, roles.EDITOR):
+                    editorial.run_transition(pub, "send_to_approval", request.user, via="mcp")
+                pub.refresh_from_db()
+
     ensure_og_cover(pub)
     invalidate_entity(pub)
     from ..crosspost.outbox import schedule_outbound_sync
@@ -383,6 +403,8 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
     schedule_outbound_sync(pub)
     return _json_ok({
         "created": created,
+        "mcp_publish_policy": policy,
+        "publish_deferred_by_policy": publish_deferred,
         "publication": _serialize_pub(pub, request, include_blocks=True),
         "analysis": analysis,
     }, status=201 if created else 200)
@@ -660,29 +682,36 @@ def render_preview(request: HttpRequest, pk: int) -> JsonResponse:
 def geo_audit(request: HttpRequest) -> JsonResponse:
     Pub = _model("PUBLICATION_MODEL")
     Page = _model("PAGE_MODEL")
+    Person = _model("PERSON_MODEL")
     pub_id = request.GET.get("publication_id")
     page_id = request.GET.get("page_id")
+    person_id = request.GET.get("person_id")
 
     targets: list[tuple[str, Any]] = []
     if pub_id:
         targets.append(("publication", get_object_or_404(Pub, pk=int(pub_id))))
     elif page_id:
         targets.append(("page", get_object_or_404(Page, pk=int(page_id))))
+    elif person_id and Person is not None:
+        targets.append(("person", get_object_or_404(Person, pk=int(person_id))))
     else:
-        for p in Page.objects.filter(active=True, is_published=True).order_by("path")[:5]:
+        for p in Page.objects.filter(active=True, is_published=True).order_by("path")[:4]:
             targets.append(("page", p))
-        for p in Pub.objects.published().order_by("-published_at", "-id")[:5]:
+        if Person is not None:
+            for per in Person.objects.filter(active=True, is_published=True, is_anonymous=False, is_service_agent=False).exclude(slug="")[:4]:
+                targets.append(("person", per))
+        for p in Pub.objects.published().order_by("-published_at", "-id")[:4]:
             targets.append(("publication", p))
 
     bmap = load_blocks([obj.pk for _, obj in targets], live_only=False)
     items = []
     for kind, obj in targets:
         blocks = bmap.get(obj.pk, [])
-        url = absolute(obj.get_detail_url() if kind == "publication" else obj.path, request)
+        url = absolute(obj.get_detail_url() if kind in ("publication", "person") else obj.path, request)
         issues: list[str] = []
         score = 100
-        if not (obj.meta_description or getattr(obj, "lead", "")):
-            issues.append("Отсутствует meta_description / лид.")
+        if not (obj.meta_description or getattr(obj, "lead", "") or getattr(obj, "headline", "") or getattr(obj, "bio", "")):
+            issues.append("Отсутствует meta_description / лид / биография.")
             score -= 20
         if not obj.geo_summary:
             issues.append("Не заполнена GEO-капсула («Кратко» — geo_summary).")
@@ -700,6 +729,12 @@ def geo_audit(request: HttpRequest) -> JsonResponse:
                 jsonld.article(obj, url, authors=authors, image_url=_first_image_url(blocks),
                                about=_term_names(obj), request=request),
                 jsonld.faq_page(blocks), jsonld.videos(blocks), request=request,
+            )
+        elif kind == "person":
+            comp_names = [t.name for t in _person_competency_terms(obj)]
+            graph_doc = jsonld.graph(
+                jsonld.profile_page(obj, url, blocks=blocks, competencies=comp_names, request=request),
+                jsonld.faq_page(blocks), request=request,
             )
         else:
             graph_doc = jsonld.graph(
@@ -747,9 +782,235 @@ def telemetry(request: HttpRequest) -> JsonResponse:
     rollups_count = Rollup.objects.count() if Rollup else 0
     return _json_ok({
         "rollups_in_db": rollups_count,
-        "mcp_publish_policy": editorial.effective_mcp_publish_policy(),
+        "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
         "shadow_ai": ai_dataset.shadow_summary(),
         **live_snapshot(),
+    })
+
+
+def _serialize_person(person, request: HttpRequest, include_blocks: bool = False) -> dict[str, Any]:
+    photo_url = ""
+    if getattr(person, "photo_id", None) and getattr(person, "photo", None):
+        try:
+            photo_url = absolute(person.photo.url, request)
+        except Exception:
+            photo_url = ""
+    md_rel = person.get_markdown_url()
+    data: dict[str, Any] = {
+        "id": person.pk,
+        "name": person.name,
+        "slug": person.slug,
+        "section_path": person.effective_section_path,
+        "position": person.position,
+        "headline": person.headline,
+        "experience_years": person.experience_years,
+        "bio": person.bio,
+        "geo_summary": person.geo_summary,
+        "key_facts": person.key_facts,
+        "photo_id": person.photo_id,
+        "photo_url": photo_url,
+        "is_published": person.is_published,
+        "is_live": person.has_public_cv(),
+        "active": person.active,
+        "sort_order": person.sort_order,
+        "layout_key": person.layout_key,
+        "url": absolute(person.get_detail_url(), request),
+        "markdown_url": absolute(md_rel, request) if md_rel else "",
+        "preview_url": absolute(person_preview_url(person), request),
+        "terms": list(person.terms.values("id", "slug", "name", "path")),
+        "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
+    }
+    if include_blocks:
+        Block = _model("BLOCK_MODEL")
+        data["blocks"] = [
+            {
+                "id": b.pk,
+                "position": b.position,
+                "block_type": b.block_type,
+                "data": b.data,
+                "skip_routing": b.skip_routing,
+            }
+            for b in Block.objects.filter(entity_id=person.pk).order_by("position", "id")
+        ]
+    return data
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def list_persons(request: HttpRequest) -> JsonResponse:
+    Person = _model("PERSON_MODEL")
+    if Person is None:
+        return _json_error("PERSON_MODEL не настроен.", status=400)
+    qs = Person.objects.filter(is_service_agent=False, is_anonymous=False).order_by("sort_order", "name", "id")
+    if (request.GET.get("include_service") or "").lower() in ("1", "true", "yes"):
+        qs = Person.objects.all().order_by("sort_order", "name", "id")
+    term_slug = (request.GET.get("term") or "").strip()
+    if term_slug:
+        qs = qs.filter(terms__slug=term_slug).distinct()
+    published_filter = (request.GET.get("is_published") or "").strip().lower()
+    if published_filter in ("1", "true", "yes"):
+        qs = qs.filter(is_published=True)
+    elif published_filter in ("0", "false", "no"):
+        qs = qs.filter(is_published=False)
+    search = (request.GET.get("search") or "").strip()
+    if search:
+        qs = qs.filter(
+            Q(name__icontains=search) | Q(position__icontains=search)
+            | Q(headline__icontains=search) | Q(bio__icontains=search)
+        )
+    items = [_serialize_person(p, request, include_blocks=False) for p in qs[:200]]
+    return _json_ok({"count": len(items), "results": items})
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def get_person(request: HttpRequest) -> JsonResponse:
+    Person = _model("PERSON_MODEL")
+    if Person is None:
+        return _json_error("PERSON_MODEL не настроен.", status=400)
+    raw_id = (request.GET.get("person_id") or request.GET.get("id") or "").strip()
+    raw_slug = (request.GET.get("slug") or "").strip()
+    if raw_id and raw_id.isdigit():
+        person = get_object_or_404(Person, pk=int(raw_id))
+    elif raw_slug:
+        person = get_object_or_404(Person, slug=raw_slug)
+    else:
+        return _json_error("Укажите 'person_id' или 'slug' персоны.", status=400)
+    return _json_ok({"person": _serialize_person(person, request, include_blocks=True)})
+
+
+@editorial_api(roles.EDITOR)
+@require_POST
+def upsert_person(request: HttpRequest) -> JsonResponse:
+    Person = _model("PERSON_MODEL")
+    if Person is None:
+        return _json_error("PERSON_MODEL не настроен.", status=400)
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    pk = body.get("id") or body.get("person_id")
+    slug_arg = (body.get("slug") or "").strip()
+    policy = editorial.effective_mcp_publish_policy(request.user)
+    can_direct_publish = (policy == "allow_publish") or roles.has_role(request.user, roles.EDITOR_IN_CHIEF)
+    created = False
+    publish_deferred = None
+
+    try:
+        with transaction.atomic():
+            person = None
+            if pk:
+                person = get_object_or_404(Person, pk=int(pk))
+            elif slug_arg:
+                person = Person.objects.filter(slug=slug_arg).first()
+
+            if person is not None:
+                if person.is_published and not can_direct_publish:
+                    return _json_error(
+                        "Политика MCP draft_only запрещает прямое изменение опубликованного профиля CV.",
+                        status=403,
+                    )
+            else:
+                name = str(body.get("name") or "").strip()
+                if not name:
+                    return _json_error("Поле 'name' обязательно при создании персоны.")
+                person = Person(name=name)
+                created = True
+
+            for field in (
+                "name", "slug", "section_path", "position", "headline", "bio", "geo_summary",
+                "layout_key", "seo_title", "meta_description", "no_index", "active",
+            ):
+                if field in body:
+                    val = body[field]
+                    if field == "section_path" and val:
+                        val = "/" + str(val).strip("/") + "/"
+                    setattr(person, field, val)
+            if "experience_years" in body:
+                raw_exp = body["experience_years"]
+                person.experience_years = int(raw_exp) if raw_exp not in (None, "") else None
+            if "sort_order" in body and body["sort_order"] not in (None, ""):
+                person.sort_order = int(body["sort_order"])
+            if "key_facts" in body and isinstance(body["key_facts"], list):
+                person.key_facts = body["key_facts"]
+            if "photo_file_id" in body:
+                person.photo_id = int(body["photo_file_id"]) if body["photo_file_id"] else None
+
+            wants_publish = body.get("is_published") if "is_published" in body else body.get("publish")
+            if wants_publish is not None:
+                if bool(wants_publish):
+                    if can_direct_publish:
+                        person.is_published = True
+                    else:
+                        person.is_published = False
+                        publish_deferred = "draft_only"
+                else:
+                    person.is_published = False
+
+            if not person.slug:
+                person.ensure_unique_slug()
+
+            person.full_clean()
+            person.save()
+
+            if "blocks" in body and isinstance(body["blocks"], list):
+                _replace_blocks(person.pk, body["blocks"])
+            if "terms" in body and isinstance(body["terms"], list):
+                tids = _resolve_term_ids(body["terms"])
+                if body.get("replace_terms"):
+                    person.terms.set(tids)
+                elif tids:
+                    person.terms.add(*tids)
+
+            if "related_publication_ids" in body and isinstance(body["related_publication_ids"], list):
+                from edw.models.related import EntityRelationModel
+
+                rel_ids_map = editorial.ensure_relation_terms()
+                rel_tid = rel_ids_map.get(editorial.REL_JOURNALIST)
+                pub_ids = [int(x) for x in body["related_publication_ids"] if str(x).isdigit()]
+                if rel_tid and pub_ids:
+                    for pub_id in pub_ids:
+                        EntityRelationModel.objects.get_or_create(
+                            from_entity_id=pub_id,
+                            to_entity_id=person.pk,
+                            term_id=rel_tid,
+                        )
+
+            editorial.log_event(
+                person, request.user, "create" if created else "update",
+                "person", "published" if person.is_published else "draft",
+                comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
+                changed_fields={"slug": person.slug, "is_published": person.is_published},
+            )
+    except (ValidationError, ValueError) as exc:
+        return _json_error(str(exc), status=400)
+
+    invalidate_entity(person)
+    return _json_ok({
+        "created": created,
+        "mcp_publish_policy": policy,
+        "publish_deferred_by_policy": publish_deferred,
+        "person": _serialize_person(person, request, include_blocks=True),
+    }, status=201 if created else 200)
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def get_mcp_policy(request: HttpRequest) -> JsonResponse:
+    policy = editorial.effective_mcp_publish_policy(request.user)
+    person = roles.get_person(request.user)
+    override = getattr(person, "mcp_publish_policy_override", "inherit") if person is not None else "inherit"
+    s = site_settings()
+    source = (
+        "person_override"
+        if override in ("draft_only", "allow_publish")
+        else ("site_settings" if getattr(s, "mcp_publish_policy", "") in ("draft_only", "allow_publish") else "default")
+    )
+    return _json_ok({
+        "mcp_publish_policy": policy,
+        "can_publish_directly": policy == "allow_publish",
+        "source": source,
     })
 
 

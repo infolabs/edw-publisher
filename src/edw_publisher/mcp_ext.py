@@ -184,9 +184,14 @@ def register_extension(server, client) -> None:
         payload, raw = _post_json(client, "/api/publisher/mcp/publications/upsert/", args)
         pub = payload["publication"]
         verb = "Создана" if payload.get("created") else "Обновлена"
+        deferred_note = (
+            f"\n- Примечание политики (`draft_only`): прямая публикация отложена, материал переведён в `{pub['status']}`"
+            if payload.get("publish_deferred_by_policy")
+            else ""
+        )
         body = (
-            f"{verb} публикация `#{pub['id']}` — **{pub['title']}**\n"
-            f"- Статус: `{pub['status']}` · Шаблон: `{pub['effective_layout']}`\n"
+            f"{verb} публикация `#{pub['id']}` — **{pub['title']}** (`policy={payload.get('mcp_publish_policy')}`)\n"
+            f"- Статус: `{pub['status']}` · Шаблон: `{pub['effective_layout']}`{deferred_note}\n"
             f"- Подписанный предпросмотр: {pub['preview_url']}\n"
             f"- Боевой URL после публикации: {pub['url']}"
         )
@@ -195,7 +200,7 @@ def register_extension(server, client) -> None:
     server.register_tool(ToolSpec(
         name="publisher_upsert_publication",
         title="Создать или обновить публикацию",
-        description="Создаёт черновик или обновляет публикацию с типизированными блоками, GEO-капсулой, ключевыми фактами, терминами EDW и автоподбором шаблона.",
+        description="Создаёт черновик или обновляет публикацию с типизированными блоками, GEO-капсулой, ключевыми фактами, терминами EDW, автоподбором шаблона и опцией `publish` (с учётом настройки политики MCP в админке: `draft_only` или `allow_publish`).",
         input_schema={
             "type": "object",
             "properties": {
@@ -208,10 +213,12 @@ def register_extension(server, client) -> None:
                 "section_path": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "terms": {"type": "array", "items": {"type": "string"}},
+                "replace_terms": {"type": "boolean"},
                 "blocks": {"type": "array", "items": {"type": "object"}},
                 "pinned_layout": {"type": "string"},
                 "erid": {"type": "string"},
                 "auto_analyze": {"type": "boolean"},
+                "publish": {"type": "boolean"},
                 "comment": {"type": "string"},
             },
         },
@@ -386,7 +393,11 @@ def register_extension(server, client) -> None:
     def handle_geo_audit(args: dict[str, Any]) -> ToolResult:
         payload, raw = client.get_json(
             "/api/publisher/mcp/geo-audit/",
-            params={"publication_id": args.get("publication_id"), "page_id": args.get("page_id")},
+            params={
+                "publication_id": args.get("publication_id"),
+                "page_id": args.get("page_id"),
+                "person_id": args.get("person_id"),
+            },
         )
         lines = [f"SEO/GEO-аудит (`средний балл {payload['average_score']}/100`, проверено `{payload['checked_count']}`):"]
         for item in payload.get("items", []):
@@ -400,12 +411,13 @@ def register_extension(server, client) -> None:
     server.register_tool(ToolSpec(
         name="publisher_geo_audit",
         title="Аудит SEO / Schema.org JSON-LD / GEO-готовности",
-        description="Проверяет микроразметку Schema.org @graph, GEO-капсулу, ключевые факты, Markdown-зеркало и индексацию в /llms.txt.",
+        description="Проверяет микроразметку Schema.org @graph (Article / ProfilePage+Person / WebPage), GEO-капсулу, ключевые факты, Markdown-зеркало и индексацию в /llms.txt.",
         input_schema={
             "type": "object",
             "properties": {
                 "publication_id": {"type": "integer"},
                 "page_id": {"type": "integer"},
+                "person_id": {"type": "integer"},
             },
         },
         handler=handle_geo_audit,
@@ -493,4 +505,131 @@ def register_extension(server, client) -> None:
             },
         },
         handler=handle_crosspost_sync,
+    ))
+
+    def handle_list_persons(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json(
+            "/api/publisher/mcp/persons/",
+            params={
+                "term": args.get("term"),
+                "is_published": args.get("is_published"),
+                "search": args.get("search"),
+            },
+        )
+        rows = payload.get("results") or []
+        lines = [f"Персоналии / команда ({len(rows)}):"]
+        for r in rows:
+            status_lbl = "LIVE" if r.get("is_live") else ("черновик" if not r.get("is_published") else "скрыт")
+            lines.append(
+                f"- `#{r['id']}` (`{r.get('slug') or '—'}`) [{status_lbl}] **{r['name']}** — "
+                f"{r.get('position') or '—'} → {r.get('url')}"
+            )
+        return _wrap("\n".join(lines), payload, raw, rest_calls=max(2, len(rows)))
+
+    server.register_tool(ToolSpec(
+        name="publisher_list_persons",
+        title="Список персоналий и участников команды (EDW Person)",
+        description="Возвращает персоналии (`Person`) с фильтрацией по термину EDW (например `team` или компетенции), статусу публикации CV и поисковой строке.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "term": {"type": "string"},
+                "is_published": {"type": "boolean"},
+                "search": {"type": "string"},
+            },
+        },
+        handler=handle_list_persons,
+    ))
+
+    def handle_get_person(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json(
+            "/api/publisher/mcp/persons/detail/",
+            params={"person_id": args.get("person_id"), "slug": args.get("slug")},
+        )
+        p = payload["person"]
+        lines = [
+            f"# Персона #{p['id']} — {p['name']} (`{p.get('slug')}`)",
+            f"- Должность: {p.get('position') or '—'} · Стаж: {p.get('experience_years') or '—'} лет · Опубликовано: `{p['is_published']}`",
+            f"- URL CV: {p['url']} · Предпросмотр: {p['preview_url']}",
+            f"- Термины EDW ({len(p['terms'])}): " + ", ".join(f"`{t['slug']}`" for t in p["terms"]),
+            f"- Блоки CV ({len(p.get('blocks', []))}): " + ", ".join(b["block_type"] for b in p.get("blocks", [])),
+        ]
+        return _wrap("\n".join(lines), payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_get_person",
+        title="Карточка персоны и её CV-блоки",
+        description="Возвращает полную карточку персоны (`Person`) по `person_id` или `slug` вместе с терминами EDW, CV-блоками и ссылкой предпросмотра.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "person_id": {"type": "integer"},
+                "slug": {"type": "string"},
+            },
+        },
+        handler=handle_get_person,
+    ))
+
+    def handle_upsert_person(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/persons/upsert/", args)
+        p = payload["person"]
+        verb = "Создана" if payload.get("created") else "Обновлена"
+        deferred_note = (
+            "\n- Примечание политики (`draft_only`): прямая публикация отложена, профиль сохранён как черновик"
+            if payload.get("publish_deferred_by_policy")
+            else ""
+        )
+        body = (
+            f"{verb} персона `#{p['id']}` — **{p['name']}** (`slug={p['slug']}`, `is_published={p['is_published']}`, `policy={payload.get('mcp_publish_policy')}`){deferred_note}\n"
+            f"- Подписанный предпросмотр CV: {p['preview_url']}\n"
+            f"- Боевой URL CV: {p['url']}"
+        )
+        return _wrap(body, payload, raw, rest_calls=5)
+
+    server.register_tool(ToolSpec(
+        name="publisher_upsert_person",
+        title="Создать или обновить персону и её страницу CV",
+        description="Создаёт или обновляет карточку персоны (`Person`), её термины EDW (например `team` и компетенции), блоки CV (`cv_experience`, `cv_credentials`, `cv_education`, `metrics_kpi`, `rich_text`, `file_attachments`) и флаг `publish` / `is_published` с учётом настроенной в админке политики MCP (`draft_only` или `allow_publish`).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "person_id": {"type": "integer"},
+                "name": {"type": "string"},
+                "slug": {"type": "string"},
+                "section_path": {"type": "string"},
+                "position": {"type": "string"},
+                "headline": {"type": "string"},
+                "experience_years": {"type": "integer"},
+                "bio": {"type": "string"},
+                "geo_summary": {"type": "string"},
+                "key_facts": {"type": "array", "items": {"type": "string"}},
+                "photo_file_id": {"type": "integer"},
+                "sort_order": {"type": "integer"},
+                "layout_key": {"type": "string"},
+                "terms": {"type": "array", "items": {"type": "string"}},
+                "replace_terms": {"type": "boolean"},
+                "related_publication_ids": {"type": "array", "items": {"type": "integer"}},
+                "blocks": {"type": "array", "items": {"type": "object"}},
+                "is_published": {"type": "boolean"},
+                "publish": {"type": "boolean"},
+                "comment": {"type": "string"},
+            },
+        },
+        handler=handle_upsert_person,
+    ))
+
+    def handle_mcp_policy(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json("/api/publisher/mcp/policy/")
+        body = (
+            f"Текущая политика публикации MCP: `{payload['mcp_publish_policy']}` "
+            f"(`can_publish_directly={payload['can_publish_directly']}`, источник `{payload['source']}`)."
+        )
+        return _wrap(body, payload, raw, rest_calls=1)
+
+    server.register_tool(ToolSpec(
+        name="publisher_get_mcp_policy",
+        title="Проверить текущую политику публикации MCP",
+        description="Возвращает действующую политику публикации MCP (`draft_only` или `allow_publish`), настроенную администратором в админке сайта.",
+        input_schema={"type": "object", "properties": {}},
+        handler=handle_mcp_policy,
     ))

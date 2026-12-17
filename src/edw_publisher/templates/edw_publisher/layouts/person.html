@@ -1,0 +1,24 @@
+{% load publisher_tags %}<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ meta_title }}</title>
+  {% if meta_description %}<meta name="description" content="{{ meta_description }}">{% endif %}
+  <meta name="robots" content="{{ robots }}">
+  <link rel="canonical" href="{{ canonical_url }}">
+  {% if markdown_url %}<link rel="alternate" type="text/markdown" href="{{ markdown_url }}">{% endif %}
+  {% jsonld jsonld %}
+</head>
+<body>
+  <main class="cv-page">
+    <header class="cv-header">
+      <h1>{{ person.name }}</h1>
+      {% if person.position %}<p class="cv-position">{{ person.position }}</p>{% endif %}
+      {% if person.headline %}<p class="cv-headline">{{ person.headline }}</p>{% endif %}
+      {% if person.bio %}<p class="cv-bio">{{ person.bio }}</p>{% endif %}
+    </header>
+    {% render_blocks blocks %}
+  </main>
+</body>
+</html>

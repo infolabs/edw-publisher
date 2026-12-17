@@ -33,6 +33,13 @@ def entity_markdown(entity, blocks, url: str, *, authors=(), about=()) -> str:
         lines += [f"> **Реклама · erid: {erid_val}**", ""]
     if getattr(entity, "subtitle", ""):
         lines += [f"_{entity.subtitle}_", ""]
+    elif getattr(entity, "position", ""):
+        pos_line = f"**{entity.position}**"
+        if getattr(entity, "experience_years", None):
+            pos_line += f" · Стаж в отрасли: {entity.experience_years} лет"
+        lines += [pos_line, ""]
+        if getattr(entity, "headline", ""):
+            lines += [f"_{entity.headline}_", ""]
     summary = getattr(entity, "geo_summary", "")
     facts = getattr(entity, "key_facts", None) or []
     if summary or facts:
@@ -46,13 +53,15 @@ def entity_markdown(entity, blocks, url: str, *, authors=(), about=()) -> str:
         lines.append("")
     if getattr(entity, "lead", ""):
         lines += [entity.lead, ""]
+    if getattr(entity, "bio", "") and getattr(entity, "bio", "") != summary:
+        lines += ["## Профиль", "", entity.bio.strip(), ""]
     body = blocks_markdown(blocks)
     if body:
         lines += [body, ""]
     return "\n".join(lines).strip() + "\n"
 
 
-def llms_txt(pages, publications, request=None, full: bool = False, full_bodies=None) -> str:
+def llms_txt(pages, publications, request=None, full: bool = False, full_bodies=None, *, persons=()) -> str:
     s = site_settings()
     root = site_url(request)
     out = [f"# {site_name()}", ""]
@@ -63,6 +72,16 @@ def llms_txt(pages, publications, request=None, full: bool = False, full_bodies=
     for p in pages:
         desc = (p.meta_description or p.lead or "").strip().replace("\n", " ")
         out.append(f"- [{p.title}]({root}{p.path}index.md)" + (f": {desc[:200]}" if desc else ""))
+    if persons:
+        out += ["", "## Команда и ключевые эксперты (CV)", ""]
+        for per in persons:
+            md_rel = per.get_markdown_url() if hasattr(per, "get_markdown_url") else ""
+            if not md_rel:
+                continue
+            md_url = absolute(md_rel, request)
+            role_part = f"{per.position}. " if getattr(per, "position", "") else ""
+            desc = (role_part + (getattr(per, "geo_summary", "") or getattr(per, "bio", "") or "")).replace("\n", " ").strip()
+            out.append(f"- [{per.name}]({md_url})" + (f": {desc[:240]}" if desc else ""))
     out += ["", "## Публикации", ""]
     for pub in publications:
         desc = (pub.geo_summary or pub.meta_description or pub.get_short_subtitle(30) or "").replace("\n", " ")

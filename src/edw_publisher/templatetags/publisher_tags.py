@@ -198,18 +198,31 @@ def datamart(context, data_mart_id, limit=25, title="", template_name="data_mart
             except Exception:
                 pass
         items = list(qs[: int(limit)])
+    no_tree_classes = {"hide-sidebar", "no-sidebar", "no-tree", "no-rubricator"}
+    dm_classes = set(str(getattr(dm, "view_class", "") or "").split()) if dm is not None else set()
+    explicit_show_tree = True if show_tree is None else bool(show_tree)
+    hide_tree = (not explicit_show_tree) or (template_name == "data_mart_no_tree") or bool(dm_classes & no_tree_classes)
+    effective_template_name = (
+        "data_mart_no_tree"
+        if (hide_tree and (not template_name or template_name == "data_mart"))
+        else (template_name or "data_mart")
+    )
+
     entry_points = {}
     if dm is not None:
         entry_points[str(dm.pk)] = {
-            "name": title or dm.name, "url": "", "template_name": template_name or "data_mart",
+            "name": title or dm.name,
+            "url": "",
+            "template_name": effective_template_name,
+            "show_tree": not hide_tree,
             "request_params": [f"limit={int(limit)}"],
         }
     graph = jsonld_mod.item_list(items, request, name=title or (dm.name if dm else "")) if items else None
     return {
         "dm": dm, "items": items, "title": title or (dm.name if dm else ""),
-        "template_name": template_name or "data_mart",
+        "template_name": effective_template_name,
         "entry_points_json": json.dumps(entry_points, ensure_ascii=False),
-        "show_tree": show_tree and (template_name not in ("related", "ssr_list")),
+        "show_tree": (not hide_tree) and (effective_template_name not in ("related", "ssr_list")),
         "grid_class": grid_class,
         "itemlist_json": mark_safe(json.dumps({"@context": "https://schema.org", **graph}, ensure_ascii=False)
                                    .replace("</", "<\\/")) if graph else "",

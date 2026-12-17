@@ -30,6 +30,8 @@ from ..seo.site import absolute, site_name, site_settings
 from ..syndication import render_feed
 
 PUB_RE = re.compile(r"^(?P<section>/(?:[\w\-]+/)*)(?P<pk>\d+)\.(?P<ext>html|md)$")
+PERSON_MD_RE = re.compile(r"^(?P<section>/(?:[\w\-]+/)*)(?P<slug>[a-z0-9][a-z0-9\-]*)\.md$")
+PERSON_SLUG_RE = re.compile(r"^(?P<section>/(?:[\w\-]+/)*)(?P<slug>[a-z0-9][a-z0-9\-]*)/$")
 
 
 def _model(key):
@@ -233,6 +235,121 @@ def page_markdown(request, page):
     return geo.entity_markdown(page, blocks, absolute(page.path, request))
 
 
+# --- person / CV -----------------------------------------------------------------
+
+def _person_competency_terms(person, limit: int = 24) -> list:
+    return list(
+        person.terms.filter(active=True)
+        .exclude(path__startswith="entity/")
+        .exclude(path__startswith="person-group")
+        .exclude(path__startswith="content-shape")
+        .exclude(path__startswith="added-")
+        .order_by("path", "name")[:limit]
+    )
+
+
+def _lookup_person_by_slug(slug: str, *, allow_preview: bool = False):
+    person_model_name = conf.get("PERSON_MODEL")
+    if not person_model_name or not slug:
+        return None, False
+    Person = apps.get_model(person_model_name)
+    base_qs = Person.objects.filter(slug=slug, is_anonymous=False, is_service_agent=False)
+    live = base_qs.filter(active=True, is_published=True).first()
+    if live is not None:
+        return live, False
+    if allow_preview:
+        draft = base_qs.first()
+        if draft is not None:
+            return draft, True
+    return None, False
+
+
+def person_context(request, person, preview: bool = False) -> dict:
+    blocks = load_blocks([person.pk], live_only=not preview).get(person.pk, [])
+    url = absolute(person.get_detail_url(), request)
+    section = _page_for_path(person.effective_section_path)
+    crumbs = [(p.menu_title or p.title, p.path) for p in (section.breadcrumbs if section else [])]
+    crumbs.append((person.name, person.get_detail_url()))
+
+    comp_terms = _person_competency_terms(person)
+    comp_names = [t.name for t in comp_terms]
+    related_pubs = related.person_related_publications(person, blocks=blocks, limit=12)
+
+    photo_url = ""
+    if getattr(person, "photo_id", None) and getattr(person, "photo", None):
+        try:
+            photo_url = person.photo.url
+        except Exception:
+            photo_url = ""
+    effective_img = photo_url or _first_image_url(blocks)
+
+    graph = jsonld.graph(
+        jsonld.breadcrumbs(crumbs, request),
+        jsonld.profile_page(
+            person, url, blocks=blocks, competencies=comp_names, image_url=effective_img, request=request
+        ),
+        jsonld.faq_page(blocks),
+        request=request,
+    )
+    meta_desc = (
+        person.meta_description
+        or person.geo_summary
+        or person.headline
+        or person.get_short_subtitle(30)
+    )
+    title_suffix = f" — {person.position}" if person.position else ""
+    return {
+        **base_context(request),
+        "object": person,
+        "person": person,
+        "blocks": blocks,
+        "competency_terms": comp_terms,
+        "competencies": comp_names,
+        "related_publications": related_pubs,
+        "section": section,
+        "breadcrumbs": crumbs,
+        "canonical_url": url,
+        "markdown_url": absolute(person.get_markdown_url(), request) if person.get_markdown_url() else "",
+        "og_image": absolute(effective_img, request) if effective_img else "",
+        "photo_url": photo_url,
+        "jsonld": graph,
+        "preview": preview,
+        "meta_title": person.seo_title or f"{person.name}{title_suffix} — CV · {site_name()}",
+        "meta_description": meta_desc,
+        "robots": "noindex, follow" if (person.no_index or preview) else "index, follow",
+    }
+
+
+def render_person(request, person, preview: bool = False, *, template_override=None, layout_key_override=None):
+    ctx = person_context(request, person, preview=preview)
+    layout_key = layout_key_override if layout_key_override is not None else person.effective_layout
+    template = template_override or _layout_template("person", layout_key)
+    resp = HttpResponse(template.render(ctx, request))
+    patch_vary_headers(resp, ["Accept", "Cookie"] if preview else ["Accept"])
+    if preview:
+        resp["X-Robots-Tag"] = "noindex, nofollow"
+        resp["Cache-Control"] = "private, no-store"
+    return resp
+
+
+def person_markdown(request, person, *, preview: bool = False) -> str:
+    blocks = load_blocks([person.pk], live_only=not preview).get(person.pk, [])
+    comp_names = [t.name for t in _person_competency_terms(person)]
+    md = geo.entity_markdown(
+        person,
+        blocks,
+        absolute(person.get_detail_url(), request),
+        about=comp_names,
+    )
+    rel_pubs = related.person_related_publications(person, blocks=blocks, limit=12)
+    if rel_pubs:
+        extra = ["", "## Связанные проекты и публикации", ""]
+        for pub in rel_pubs:
+            extra.append(f"- [{pub.title}]({absolute(pub.get_detail_url(), request)})")
+        md = md.rstrip() + "\n" + "\n".join(extra) + "\n"
+    return md
+
+
 # --- router ----------------------------------------------------------------------
 
 def router(request, path=""):
@@ -294,6 +411,19 @@ def router(request, path=""):
         return _markdown_response(page_markdown(request, page), private_preview=is_preview)
 
     if not path.endswith("/"):
+        pm_md = PERSON_MD_RE.match(path)
+        if pm_md and pm_md["slug"] != "index":
+            person_obj, is_preview = _lookup_person_by_slug(pm_md["slug"], allow_preview=_can_staff_preview(request))
+            if person_obj is not None:
+                canonical_md = person_obj.get_markdown_url()
+                if not is_preview and canonical_md and path != canonical_md:
+                    return HttpResponsePermanentRedirect(canonical_md)
+                request._edwpub_route = "preview:md" if is_preview else "person:md"
+                return _markdown_response(
+                    person_markdown(request, person_obj, preview=is_preview),
+                    private_preview=is_preview,
+                )
+
         from django.urls import Resolver404, resolve
 
         try:
@@ -306,6 +436,11 @@ def router(request, path=""):
             pass
         if Page.objects.filter(path=path + "/", active=True, is_published=True).exists():
             return HttpResponsePermanentRedirect(path + "/")
+        pm_slash = PERSON_SLUG_RE.match(path + "/")
+        if pm_slash:
+            person_obj, _ = _lookup_person_by_slug(pm_slash["slug"], allow_preview=_can_staff_preview(request))
+            if person_obj is not None:
+                return HttpResponsePermanentRedirect(person_obj.get_detail_url())
     page = Page.objects.filter(path=path, active=True, is_published=True).first()
     if page is not None:
         if _wants_markdown(request):
@@ -313,6 +448,22 @@ def router(request, path=""):
             return _markdown_response(page_markdown(request, page))
         request._edwpub_route = "page"
         return render_page(request, page)
+
+    pm = PERSON_SLUG_RE.match(path)
+    if pm:
+        person_obj, is_preview = _lookup_person_by_slug(pm["slug"], allow_preview=_can_staff_preview(request))
+        if person_obj is not None:
+            canonical_url = person_obj.get_detail_url()
+            if not is_preview and path != canonical_url:
+                return HttpResponsePermanentRedirect(canonical_url)
+            if _wants_markdown(request):
+                request._edwpub_route = "preview:md" if is_preview else "person:md"
+                return _markdown_response(
+                    person_markdown(request, person_obj, preview=is_preview),
+                    private_preview=is_preview,
+                )
+            request._edwpub_route = "preview" if is_preview else "person"
+            return render_person(request, person_obj, preview=is_preview)
 
     # Legacy redirects (old Alder URLs that changed, only for live/published objects).
     pub_legacy = Pub.objects.published().filter(legacy_url=path).first()
@@ -327,7 +478,7 @@ def router(request, path=""):
 # --- preview ---------------------------------------------------------------------
 
 def preview_token(pub) -> str:
-    return signing.dumps({"pk": pub.pk}, salt=conf.get("PREVIEW_SALT"))
+    return signing.dumps({"pk": pub.pk, "kind": "publication"}, salt=conf.get("PREVIEW_SALT"))
 
 
 def preview_url(pub) -> str:
@@ -338,11 +489,31 @@ def preview_markdown_url(pub) -> str:
     return f"/preview/{preview_token(pub)}.md"
 
 
+def person_preview_token(person) -> str:
+    return signing.dumps({"pk": person.pk, "kind": "person"}, salt=conf.get("PREVIEW_SALT"))
+
+
+def person_preview_url(person) -> str:
+    return f"/preview/{person_preview_token(person)}/"
+
+
+def person_preview_markdown_url(person) -> str:
+    return f"/preview/{person_preview_token(person)}.md"
+
+
 def preview(request, token, as_markdown: bool = False):
     try:
         data = signing.loads(token, salt=conf.get("PREVIEW_SALT"), max_age=conf.get("PREVIEW_MAX_AGE"))
     except signing.BadSignature:
         raise Http404 from None
+    kind = data.get("kind", "publication")
+    if kind == "person":
+        person_obj = get_object_or_404(_model("PERSON_MODEL"), pk=data["pk"])
+        if as_markdown or request.GET.get("format") == "md" or _wants_markdown(request):
+            request._edwpub_route = "preview:md"
+            return _markdown_response(person_markdown(request, person_obj, preview=True), private_preview=True)
+        request._edwpub_route = "preview"
+        return render_person(request, person_obj, preview=True)
     pub = get_object_or_404(_model("PUBLICATION_MODEL"), pk=data["pk"])
     if as_markdown or request.GET.get("format") == "md" or _wants_markdown(request):
         request._edwpub_route = "preview:md"
@@ -364,15 +535,35 @@ def llms(request, full=False):
     if body is None:
         Page = _model("PAGE_MODEL")
         Pub = _model("PUBLICATION_MODEL")
+        person_model_name = conf.get("PERSON_MODEL")
+        Person = apps.get_model(person_model_name) if person_model_name else None
         pages = list(Page.objects.filter(active=True, is_published=True, no_index=False).order_by("path"))
         pubs = list(Pub.objects.published().filter(no_index=False).order_by("-published_at")[:500])
+        persons = (
+            list(
+                Person.objects.filter(
+                    active=True, is_published=True, no_index=False, is_anonymous=False, is_service_agent=False
+                )
+                .exclude(slug="")
+                .order_by("sort_order", "name")
+            )
+            if Person is not None
+            else []
+        )
         bodies = None
         if full:
-            bmap = load_blocks([p.pk for p in pubs] + [p.pk for p in pages])
+            bmap = load_blocks([p.pk for p in pubs] + [p.pk for p in pages] + [p.pk for p in persons])
             bodies = [geo.entity_markdown(p, bmap.get(p.pk, []), absolute(p.path, request)) for p in pages]
+            bodies += [
+                geo.entity_markdown(
+                    p, bmap.get(p.pk, []), absolute(p.get_detail_url(), request),
+                    about=[t.name for t in _person_competency_terms(p)],
+                )
+                for p in persons
+            ]
             bodies += [geo.entity_markdown(p, bmap.get(p.pk, []), absolute(p.get_detail_url(), request))
                        for p in pubs]
-        body = geo.llms_txt(pages, pubs, request, full=full, full_bodies=bodies)
+        body = geo.llms_txt(pages, pubs, request, full=full, full_bodies=bodies, persons=persons)
         cache.set(key, body, 900)
     request._edwpub_route = "llms"
     return HttpResponse(body, content_type="text/plain; charset=utf-8")
@@ -387,6 +578,30 @@ class PagesSitemap(Sitemap):
 
     def location(self, obj):
         return obj.path
+
+    def lastmod(self, obj):
+        return obj.updated_at
+
+
+class PersonsSitemap(Sitemap):
+    changefreq = "monthly"
+    priority = 0.6
+
+    def items(self):
+        person_model_name = conf.get("PERSON_MODEL")
+        if not person_model_name:
+            return []
+        Person = apps.get_model(person_model_name)
+        return (
+            Person.objects.filter(
+                active=True, is_published=True, no_index=False, is_anonymous=False, is_service_agent=False
+            )
+            .exclude(slug="")
+            .order_by("sort_order", "name")
+        )
+
+    def location(self, obj):
+        return obj.get_detail_url()
 
     def lastmod(self, obj):
         return obj.updated_at
@@ -412,7 +627,7 @@ class LatestPublicationsSitemap(PublicationsSitemap):
         return super().items()[:100]
 
 
-SITEMAPS = {"pages": PagesSitemap, "last-publications": LatestPublicationsSitemap,
+SITEMAPS = {"pages": PagesSitemap, "persons": PersonsSitemap, "last-publications": LatestPublicationsSitemap,
             "publications": PublicationsSitemap}
 
 

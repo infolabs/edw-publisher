@@ -202,6 +202,36 @@ def _int_list(max_items: int = 50):
     return check
 
 
+def _str_list(max_items: int = 30, max_len: int = 500):
+    def check(v, path):
+        v = v or []
+        if not isinstance(v, list):
+            raise ValueError(f"{path}: ожидается список строк")
+        out: list[str] = []
+        for i, x in enumerate(v[:max_items]):
+            if x in (None, ""):
+                continue
+            if not isinstance(x, str):
+                raise ValueError(f"{path}[{i}]: ожидается строка")
+            if len(x) > max_len:
+                raise ValueError(f"{path}[{i}]: длиннее {max_len} символов")
+            out.append(x.strip())
+        return out
+    return check
+
+
+def _bool(default: bool = True):
+    def check(v, path):
+        if v is None:
+            return default
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            return v.strip().lower() not in ("0", "false", "no", "")
+        return bool(v)
+    return check
+
+
 def _validate_obj(schema: dict, value: Any, path: str = "data") -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{path}: ожидается объект")
@@ -336,7 +366,8 @@ register(BlockType(
     "datamart_embed", "Витрина данных", {
         "data_mart_id": _int(required=True), "title": _str(255), "limit": _int(minimum=1),
         "view": _choice(("tile", "list"), "tile"), "ordering": _str(64),
-        "template_name": _choice(("data_mart", "related", "ssr_list"), "data_mart"),
+        "template_name": _choice(("data_mart", "data_mart_no_tree", "related", "ssr_list"), "data_mart"),
+        "show_tree": _bool(True),
         "grid_class": _str(120),
     },
     shape_terms=("has-datamart",),
@@ -381,4 +412,97 @@ register(BlockType(
 ))
 register(BlockType(
     "form_embed", "Форма (Дизайнер форм)", {"form_slug": _str(80, required=True), "title": _str(255)},
+))
+
+_CV_EXP_ITEM = {
+    "period": _str(120, required=True),
+    "role": _str(255, required=True),
+    "organization": _str(255),
+    "summary": _str(3000),
+    "highlights": _str_list(15, max_len=500),
+    "project_entity_id": _int(),
+    "project_url": _str(500),
+    "project_label": _str(255),
+}
+_CV_CRED_ITEM = {
+    "kind": _choice(("software_registry", "rospatent_evm", "patent", "certificate", "award"), "rospatent_evm"),
+    "title": _str(400, required=True),
+    "number": _str(120),
+    "issuer": _str(255),
+    "year": _str(32),
+    "role": _str(160),
+    "url": _str(500),
+    "file_id": _int(),
+}
+_CV_EDU_ITEM = {
+    "kind": _choice(("education", "publication", "course"), "education"),
+    "title": _str(400, required=True),
+    "organization": _str(255),
+    "year": _str(40),
+    "details": _str(1500),
+    "url": _str(500),
+}
+
+register(BlockType(
+    "cv_experience",
+    "CV: Опыт и ключевые роли в проектах",
+    {"title": _str(255), "items": _list(_CV_EXP_ITEM, max_items=30, required=True)},
+    to_text=lambda d: "\n".join(
+        f"{it['period']} — {it['role']} ({it.get('organization') or ''}): {it.get('summary') or ''} "
+        + "; ".join(it.get("highlights") or [])
+        for it in d["items"]
+    ).strip(),
+    to_markdown=lambda d: (
+        (f"## {d['title']}\n\n" if d.get("title") else "## Опыт и роли в проектах\n\n")
+        + "\n\n".join(
+            f"### {it['role']}"
+            + (f" — {it['organization']}" if it.get("organization") else "")
+            + f" ({it['period']})\n"
+            + (f"{it['summary']}\n" if it.get("summary") else "")
+            + "\n".join(f"- {h}" for h in (it.get("highlights") or []))
+            for it in d["items"]
+        )
+    ).strip(),
+    entity_ids=lambda d: [it["project_entity_id"] for it in d["items"] if it.get("project_entity_id")],
+))
+
+register(BlockType(
+    "cv_credentials",
+    "CV: Патенты, свидетельства Реестра ПО и сертификаты",
+    {"title": _str(255), "items": _list(_CV_CRED_ITEM, max_items=40, required=True)},
+    to_text=lambda d: "\n".join(
+        f"{it['title']} ({it.get('number') or ''}, {it.get('issuer') or ''}, {it.get('year') or ''})"
+        for it in d["items"]
+    ).strip(),
+    to_markdown=lambda d: (
+        (f"## {d['title']}\n\n" if d.get("title") else "## Патенты, свидетельства ЭВМ / Реестра ПО и сертификаты\n\n")
+        + "\n".join(
+            f"- **{it['title']}**"
+            + (f" — {it['number']}" if it.get("number") else "")
+            + (f" ({it['issuer']}" + (f", {it['year']}" if it.get("year") else "") + ")" if it.get("issuer") else (f" ({it['year']})" if it.get("year") else ""))
+            + (f" · *{it['role']}*" if it.get("role") else "")
+            for it in d["items"]
+        )
+    ).strip(),
+    media_ids=lambda d: [it["file_id"] for it in d["items"] if it.get("file_id")],
+))
+
+register(BlockType(
+    "cv_education",
+    "CV: Образование и научные публикации",
+    {"title": _str(255), "items": _list(_CV_EDU_ITEM, max_items=30, required=True)},
+    to_text=lambda d: "\n".join(
+        f"{it['title']} — {it.get('organization') or ''} ({it.get('year') or ''}) {it.get('details') or ''}"
+        for it in d["items"]
+    ).strip(),
+    to_markdown=lambda d: (
+        (f"## {d['title']}\n\n" if d.get("title") else "## Образование и научные публикации\n\n")
+        + "\n".join(
+            f"- **{it['title']}**"
+            + (f" — {it['organization']}" if it.get("organization") else "")
+            + (f" ({it['year']})" if it.get("year") else "")
+            + (f": {it['details']}" if it.get("details") else "")
+            for it in d["items"]
+        )
+    ).strip(),
 ))

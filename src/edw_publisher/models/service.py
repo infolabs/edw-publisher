@@ -39,10 +39,33 @@ class BaseSitePortalSettings(models.Model):
 
     llms_intro = models.TextField("Вступление /llms.txt", blank=True)
 
+    MCP_POLICY_CHOICES = (
+        ("draft_only", "Только черновик / на утверждение (draft_only)"),
+        ("allow_publish", "Разрешить прямую публикацию через MCP (allow_publish)"),
+    )
+    mcp_publish_policy = models.CharField(
+        "Политика публикации через MCP",
+        max_length=20,
+        choices=MCP_POLICY_CHOICES,
+        default="draft_only",
+        help_text=(
+            "Настраиваемое разрешение для MCP-сервиса: «draft_only» — агент создаёт черновики / "
+            "отправляет на утверждение с предпросмотром; «allow_publish» — агент может сразу публиковать."
+        ),
+    )
+
     class Meta:
         abstract = True
         verbose_name = "Настройки сайта"
         verbose_name_plural = "Настройки сайта"
+
+    def save(self, *args, **kwargs):
+        res = super().save(*args, **kwargs)
+        from django.core.cache import cache
+        from ..seo.site import SETTINGS_CACHE_KEY
+
+        cache.delete(SETTINGS_CACHE_KEY)
+        return res
 
     def __str__(self):
         return self.site_name or "Настройки сайта"

@@ -573,31 +573,74 @@ class BasePageAdmin(ModernEntityChildAdmin):
 
 class BasePersonAdmin(ModernEntityChildAdmin):
     show_in_index = True
-    list_display = ("id", "name", "role", "position", "user", "is_anonymous", "is_service_agent", "active")
+    list_display = (
+        "id", "name", "slug", "position", "experience_years", "is_published", "sort_order",
+        "role", "is_service_agent", "active",
+    )
     list_display_links = ("id", "name")
-    list_filter = (EntityTermsTreeFilter, "role", "is_anonymous", "is_service_agent", EntityActiveListFilter, EntityRelationListFilter)
-    search_fields = ("=id", "name", "position", "bio")
-    readonly_fields = ("created_at", "updated_at")
+    list_editable = ("sort_order", "is_published")
+    list_filter = (
+        EntityTermsTreeFilter, "is_published", "role", "is_anonymous",
+        "is_service_agent", EntityActiveListFilter, EntityRelationListFilter,
+    )
+    search_fields = ("=id", "name", "slug", "position", "headline", "bio", "geo_summary")
+    readonly_fields = ("person_urls_preview", "created_at", "updated_at")
     fieldsets = (
-        ("Персона редакции / спикер", {
+        ("Персона и профиль CV", {
             "fields": (
-                "name", "user", "role", "position", "photo", "bio",
-                "is_anonymous", "is_service_agent", "active", "working_terms",
-                "created_at", "updated_at",
+                "name", "slug", "section_path", "is_published", "sort_order", "layout_key",
+                "position", "headline", "experience_years", "photo", "bio",
+                "person_urls_preview", "active", "working_terms",
             ),
         }),
+        ("GEO-капсула и SEO профиля CV", {
+            "fields": ("geo_summary", "key_facts", "seo_title", "meta_description", "no_index"),
+            "classes": ("collapse",),
+        }),
+        ("Учётная запись, редакционная роль и политика MCP", {
+            "fields": (
+                "user", "role", "is_anonymous", "is_service_agent", "mcp_publish_policy_override",
+                "created_at", "updated_at",
+            ),
+            "classes": ("collapse",),
+        }),
     )
+
+    @admin.display(description="Ссылки CV и предпросмотра")
+    def person_urls_preview(self, obj):
+        if not obj or not obj.pk:
+            return "Будут доступны после сохранения"
+        from .views.public import person_preview_url
+
+        prev = person_preview_url(obj)
+        live = obj.get_detail_url()
+        md = obj.get_markdown_url()
+        parts = [format_html('<a href="{}" target="_blank" rel="noopener">Предпросмотр CV ↗</a>', prev)]
+        if obj.has_public_cv():
+            parts.append(format_html('<a href="{}" target="_blank" rel="noopener">Публичная страница ({}) ↗</a>', live, live))
+            if md:
+                parts.append(format_html('<a href="{}" target="_blank" rel="noopener">Markdown ({}) ↗</a>', md, md))
+        return format_html(" &nbsp;·&nbsp; ".join(str(p) for p in parts))
 
     def get_readonly_fields(self, request, obj=None):
         ro = list(super().get_readonly_fields(request, obj))
         if not roles.has_role(request.user, roles.EDITOR_IN_CHIEF):
-            for field in ("user", "role", "is_service_agent"):
+            for field in ("user", "role", "is_service_agent", "mcp_publish_policy_override"):
                 if field not in ro:
                     ro.append(field)
         return tuple(ro)
 
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        pub_cache.invalidate_entity(obj)
+
     def get_inlines(self, request, obj=None):
-        return edw_entity_inlines()
+        inlines = []
+        block_name = conf.get("BLOCK_MODEL")
+        if block_name:
+            inlines.append(make_block_inline(apps.get_model(block_name)))
+        inlines.extend(edw_entity_inlines())
+        return inlines
 
 
 class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
@@ -1072,12 +1115,36 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
 
 
 class BaseSiteSettingsAdmin(admin.ModelAdmin):
-    list_display = ("id", "site_name", "site_url", "allow_search_bots", "allow_training_bots")
+    list_display = ("id", "site_name", "site_url", "mcp_publish_policy", "allow_search_bots", "allow_training_bots")
+    list_editable = ("mcp_publish_policy",)
+    fieldsets = (
+        ("Основные параметры сайта", {
+            "fields": ("site_name", "site_url", "canonical_hosts", "organization_json"),
+        }),
+        ("Политика ИИ и MCP-агентов", {
+            "fields": ("mcp_publish_policy", "llms_intro", "allow_search_bots", "allow_training_bots", "robots_extra"),
+            "description": (
+                "Управление правами MCP-сервиса: «draft_only» — агент создаёт черновики и отдаёт "
+                "подписанную ссылку предпросмотра; «allow_publish» — агент может сразу публиковать статьи и карточки CV."
+            ),
+        }),
+        ("Счётчики, аналитика и верификация доменов", {
+            "fields": (
+                "yandex_metrika_id", "yandex_metrika_webvisor", "top_mail_ru_id", "ga4_id", "gtm_id",
+                "liveinternet", "rambler_top100_id", "mediascope_id",
+                "yandex_verification", "google_verification", "zen_verification",
+                "cookie_banner_enabled", "cookie_banner_text", "extra_head_html",
+            ),
+            "classes": ("collapse",),
+        }),
+    )
 
     def get_readonly_fields(self, request, obj=None):
         ro = list(super().get_readonly_fields(request, obj))
         if not request.user.is_superuser:
             ro.append("extra_head_html")
+            if not roles.has_role(request.user, roles.EDITOR_IN_CHIEF):
+                ro.append("mcp_publish_policy")
         return ro
 
 

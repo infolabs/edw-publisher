@@ -1,0 +1,20 @@
+<section class="cv-block cv-block--education">
+  <h2 class="cv-block__title">{{ data.title|default:"Образование и научные публикации" }}</h2>
+  <ul class="cv-edu-list">
+    {% for it in data.items %}
+    <li class="cv-edu-item cv-edu-item--{{ it.kind }}">
+      <div class="cv-edu-item__top">
+        <span class="cv-edu-item__kind">
+          {% if it.kind == 'publication' %}Публикация{% elif it.kind == 'course' %}Повышение квалификации{% else %}Образование{% endif %}
+        </span>
+        {% if it.year %}<span class="cv-edu-item__year">{{ it.year }}</span>{% endif %}
+      </div>
+      <h3 class="cv-edu-item__title">
+        {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">{{ it.title }}</a>{% else %}{{ it.title }}{% endif %}
+      </h3>
+      {% if it.organization %}<div class="cv-edu-item__org">{{ it.organization }}</div>{% endif %}
+      {% if it.details %}<p class="cv-edu-item__details">{{ it.details }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
