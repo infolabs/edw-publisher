@@ -25,6 +25,23 @@ def slugify_person_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", low).strip("-")[:110]
 
 
+def format_years_ru(years: int | None) -> str:
+    if not years:
+        return ""
+    n = abs(int(years))
+    mod100 = n % 100
+    mod10 = n % 10
+    if 11 <= mod100 <= 19:
+        word = "лет"
+    elif mod10 == 1:
+        word = "год"
+    elif 2 <= mod10 <= 4:
+        word = "года"
+    else:
+        word = "лет"
+    return f"{int(years)} {word}"
+
+
 MCP_OVERRIDE_CHOICES = (
     ("inherit", "Наследовать из настроек сайта"),
     ("draft_only", "Только черновик / на утверждение (draft_only)"),
@@ -94,6 +111,10 @@ class PersonMixin(models.Model):
         if len(parts) == 1:
             return parts[0][:2].upper()
         return (parts[0][0] + parts[1][0]).upper()
+
+    @property
+    def experience_years_display(self) -> str:
+        return format_years_ru(self.experience_years)
 
     @property
     def effective_section_path(self) -> str:
@@ -176,13 +197,26 @@ class PersonMixin(models.Model):
 
         url_fn = getattr(self, "get_detail_url", None)
         short_bio = Truncator(self.geo_summary or self.bio or "").chars(210, truncate="\u2026")
+        competencies: list[str] = []
+        if self.pk and hasattr(self, "terms"):
+            try:
+                competencies = [
+                    t.name
+                    for t in self.terms.all()
+                    if getattr(t, "active", True) and str(getattr(t, "path", "")).startswith("person-competency/")
+                ]
+            except Exception:
+                competencies = []
+        exp_disp = self.experience_years_display
         return {
             "url": url_fn() if callable(url_fn) else None,
             "position": self.position,
             "headline": self.headline,
             "experience_years": self.experience_years,
+            "experience_years_display": exp_disp,
             "short_bio": short_bio,
             "short_subtitle": self.position or self.headline,
+            "competencies": competencies,
             "initials": self.initials,
             "role": self.role,
         }
