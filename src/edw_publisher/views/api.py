@@ -118,6 +118,10 @@ def _serialize_pub(pub, request: HttpRequest, include_blocks: bool = False) -> d
         "effective_layout": pub.effective_layout or conf.get("DEFAULT_LAYOUT"),
         "layout_key": pub.layout_key,
         "pinned_layout": pub.pinned_layout,
+        "seo_title": pub.seo_title,
+        "meta_description": pub.meta_description,
+        "no_index": pub.no_index,
+        "pinned": pub.pinned,
         "tags": list(pub.tags or []),
         "geo_summary": pub.geo_summary,
         "key_facts": pub.key_facts,
@@ -422,13 +426,19 @@ def _serialize_page(page, request: HttpRequest, include_blocks: bool = False) ->
         "markdown_url": absolute(f"{page.path}index.md", request),
         "position": page.position,
         "in_navigation": page.in_navigation,
+        "in_sitemaps": page.in_sitemaps,
         "is_published": page.is_published,
+        "no_index": page.no_index,
         "active": page.active,
         "lead": page.lead,
         "geo_summary": page.geo_summary,
         "key_facts": page.key_facts,
+        "seo_title": page.seo_title,
+        "meta_description": page.meta_description,
+        "meta_keywords": page.meta_keywords,
         "layout_key": page.layout_key,
         "terms": list(page.terms.values("id", "slug", "name", "path")),
+        "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
     }
     if include_blocks:
         Block = _model("BLOCK_MODEL")
@@ -484,7 +494,10 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
     Page = _model("PAGE_MODEL")
     pk = body.get("id") or body.get("page_id")
     path = body.get("path")
+    policy = editorial.effective_mcp_publish_policy(request.user)
+    can_direct_publish = (policy == "allow_publish") or roles.has_role(request.user, roles.EDITOR_IN_CHIEF)
     created = False
+    publish_deferred = None
     try:
         with transaction.atomic():
             if pk:
@@ -493,18 +506,38 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
                 norm_path = "/" if path == "/" else "/" + str(path).strip("/") + "/"
                 page = Page.objects.filter(path=norm_path).first()
                 if page is None:
-                    page = Page(path=norm_path, slug=norm_path.strip("/").split("/")[-1] if norm_path != "/" else "")
+                    page = Page(
+                        path=norm_path,
+                        slug=norm_path.strip("/").split("/")[-1] if norm_path != "/" else "",
+                        is_published=False,
+                    )
                     created = True
             else:
                 return _json_error("Укажите 'id' или 'path' страницы.")
 
+            if not created and page.is_published and not can_direct_publish:
+                return _json_error(
+                    "Политика MCP draft_only запрещает прямое изменение опубликованной страницы.",
+                    status=403,
+                )
+
             for field in (
                 "title", "menu_title", "lead", "geo_summary", "slug", "layout_key",
-                "in_navigation", "in_sitemaps", "is_published", "position",
+                "in_navigation", "in_sitemaps", "position",
                 "seo_title", "meta_description", "meta_keywords", "no_index",
             ):
                 if field in body:
                     setattr(page, field, body[field])
+            if "is_published" in body or "publish" in body:
+                wants_pub = body.get("is_published") if "is_published" in body else body.get("publish")
+                if bool(wants_pub):
+                    if can_direct_publish:
+                        page.is_published = True
+                    else:
+                        page.is_published = False
+                        publish_deferred = "draft_only"
+                else:
+                    page.is_published = False
             if "parent_id" in body:
                 page.parent_id = body["parent_id"]
             if "key_facts" in body and isinstance(body["key_facts"], list):
@@ -515,13 +548,15 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
                 _replace_blocks(page.pk, body["blocks"])
             if "terms" in body and isinstance(body["terms"], list):
                 tids = _resolve_term_ids(body["terms"])
-                if tids:
+                if body.get("replace_terms"):
+                    page.terms.set(tids)
+                elif tids:
                     page.terms.add(*tids)
             editorial.log_event(
                 page, request.user, "create" if created else "update",
-                "page", "page",
+                "page", "published" if page.is_published else "draft",
                 comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
-                changed_fields={"path": page.path, "blocks_updated": "blocks" in body},
+                changed_fields={"path": page.path, "is_published": page.is_published, "blocks_updated": "blocks" in body},
             )
     except (ValidationError, ValueError) as exc:
         return _json_error(str(exc), status=400)
@@ -529,6 +564,8 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
     invalidate_entity(page)
     return _json_ok({
         "created": created,
+        "mcp_publish_policy": policy,
+        "publish_deferred_by_policy": publish_deferred,
         "page": _serialize_page(page, request, include_blocks=True),
     }, status=201 if created else 200)
 
@@ -627,8 +664,12 @@ def transition_publication(request: HttpRequest, pk: int) -> JsonResponse:
         pub.save(update_fields=schedule_updates)
 
     if transition_name in ("archive", "unarchive"):
-        if not roles.has_role(request.user, roles.EDITOR_IN_CHIEF):
-            return _json_error("Архивация доступна только главному редактору.", status=403)
+        mcp_allow = (
+            editorial.effective_mcp_publish_policy(request.user) == "allow_publish"
+            and roles.has_role(request.user, roles.EDITOR)
+        )
+        if not (roles.has_role(request.user, roles.EDITOR_IN_CHIEF) or mcp_allow):
+            return _json_error("Архивация доступна только главному редактору или при политике allow_publish.", status=403)
         pub.archived_at = timezone.now() if transition_name == "archive" else None
         pub.save(update_fields=["archived_at"])
         editorial.log_event(
@@ -814,6 +855,9 @@ def _serialize_person(person, request: HttpRequest, include_blocks: bool = False
         "active": person.active,
         "sort_order": person.sort_order,
         "layout_key": person.layout_key,
+        "seo_title": person.seo_title,
+        "meta_description": person.meta_description,
+        "no_index": person.no_index,
         "url": absolute(person.get_detail_url(), request),
         "markdown_url": absolute(md_rel, request) if md_rel else "",
         "preview_url": absolute(person_preview_url(person), request),

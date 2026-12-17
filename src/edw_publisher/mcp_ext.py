@@ -216,6 +216,12 @@ def register_extension(server, client) -> None:
                 "replace_terms": {"type": "boolean"},
                 "blocks": {"type": "array", "items": {"type": "object"}},
                 "pinned_layout": {"type": "string"},
+                "seo_title": {"type": "string"},
+                "meta_description": {"type": "string"},
+                "no_index": {"type": "boolean"},
+                "pinned": {"type": "boolean"},
+                "publish_at": {"type": "string"},
+                "unpublish_at": {"type": "string"},
                 "erid": {"type": "string"},
                 "auto_analyze": {"type": "boolean"},
                 "publish": {"type": "boolean"},
@@ -281,25 +287,45 @@ def register_extension(server, client) -> None:
     def handle_upsert_page(args: dict[str, Any]) -> ToolResult:
         payload, raw = _post_json(client, "/api/publisher/mcp/pages/upsert/", args)
         page = payload["page"]
-        body = f"Страница `#{page['id']}` **{page['title']}** (`{page['path']}`, `published={page['is_published']}`)"
+        deferred_note = (
+            " · публикация отложена политикой draft_only"
+            if payload.get("publish_deferred_by_policy")
+            else ""
+        )
+        body = (
+            f"Страница `#{page['id']}` **{page['title']}** "
+            f"(`{page['path']}`, `published={page['is_published']}`, `policy={payload.get('mcp_publish_policy')}`{deferred_note})"
+        )
         return _wrap(body, payload, raw, rest_calls=4)
 
     server.register_tool(ToolSpec(
         name="publisher_upsert_page",
         title="Создать или обновить страницу раздела",
-        description="Создаёт или обновляет раздел дерева страниц (`Page`) и его контент-блоки (требуется роль editor).",
+        description="Создаёт или обновляет раздел дерева страниц (`Page`), его SEO/GEO-поля, термины EDW и контент-блоки (требуется роль editor; изменение опубликованных страниц учитывает политику MCP `draft_only` / `allow_publish`).",
         input_schema={
             "type": "object",
             "properties": {
                 "page_id": {"type": "integer"},
                 "path": {"type": "string"},
+                "parent_id": {"type": "integer"},
+                "slug": {"type": "string"},
                 "title": {"type": "string"},
                 "menu_title": {"type": "string"},
                 "lead": {"type": "string"},
                 "geo_summary": {"type": "string"},
+                "key_facts": {"type": "array", "items": {"type": "string"}},
+                "seo_title": {"type": "string"},
+                "meta_description": {"type": "string"},
+                "meta_keywords": {"type": "string"},
                 "layout_key": {"type": "string"},
+                "position": {"type": "integer"},
                 "is_published": {"type": "boolean"},
+                "publish": {"type": "boolean"},
                 "in_navigation": {"type": "boolean"},
+                "in_sitemaps": {"type": "boolean"},
+                "no_index": {"type": "boolean"},
+                "terms": {"type": "array", "items": {"type": "string"}},
+                "replace_terms": {"type": "boolean"},
                 "blocks": {"type": "array", "items": {"type": "object"}},
                 "comment": {"type": "string"},
             },
@@ -606,6 +632,10 @@ def register_extension(server, client) -> None:
                 "photo_file_id": {"type": "integer"},
                 "sort_order": {"type": "integer"},
                 "layout_key": {"type": "string"},
+                "seo_title": {"type": "string"},
+                "meta_description": {"type": "string"},
+                "no_index": {"type": "boolean"},
+                "active": {"type": "boolean"},
                 "terms": {"type": "array", "items": {"type": "string"}},
                 "replace_terms": {"type": "boolean"},
                 "related_publication_ids": {"type": "array", "items": {"type": "integer"}},
