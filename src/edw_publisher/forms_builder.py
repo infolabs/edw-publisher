@@ -315,26 +315,30 @@ def deliver_submission(form_def, cleaned: dict[str, Any], labels: dict[str, str]
     if form_def.send_email:
         recipients = form_def.recipient_list()
         if recipients:
-            lines = [f"Форма: {form_def.title} ({form_def.slug})"]
-            if page_url:
-                lines.append(f"Страница: {page_url}")
-            lines.append("")
-            for k, v in cleaned.items():
-                lbl = labels.get(k) or k
-                disp = "Да" if v is True else ("Нет" if v is False else str(v))
-                lines.append(f"{lbl}: {disp}")
-            subject = (form_def.mail_subject or f"Заявка с сайта: {form_def.title}").strip()
-            try:
-                send_mail(
-                    subject,
-                    "\n".join(lines),
-                    getattr(settings, "DEFAULT_FROM_EMAIL", None),
-                    recipients,
-                    fail_silently=False,
-                )
-                delivered_email = True
-            except Exception as exc:
-                errors.append(f"email: {exc}")
+            backend = str(getattr(settings, "EMAIL_BACKEND", "") or "")
+            if backend.endswith((".console.EmailBackend", ".dummy.EmailBackend")):
+                errors.append("email: SMTP-сервер не настроен (заявка сохранена в журнале)")
+            else:
+                lines = [f"Форма: {form_def.title} ({form_def.slug})"]
+                if page_url:
+                    lines.append(f"Страница: {page_url}")
+                lines.append("")
+                for k, v in cleaned.items():
+                    lbl = labels.get(k) or k
+                    disp = "Да" if v is True else ("Нет" if v is False else str(v))
+                    lines.append(f"{lbl}: {disp}")
+                subject = (form_def.mail_subject or f"Заявка с сайта: {form_def.title}").strip()
+                try:
+                    send_mail(
+                        subject,
+                        "\n".join(lines),
+                        getattr(settings, "DEFAULT_FROM_EMAIL", None),
+                        recipients,
+                        fail_silently=False,
+                    )
+                    delivered_email = True
+                except Exception as exc:
+                    errors.append(f"email: {exc}")
 
     if form_def.webhook_url:
         try:

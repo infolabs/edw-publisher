@@ -1302,7 +1302,7 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
         "data", "field_labels", "spam_score", "spam_reasons",
         "sender_hash", "delivered_email", "delivered_webhook", "delivery_error",
     )
-    actions = ("export_selected_csv", "mark_processed", "mark_as_spam", "restore_from_spam")
+    actions = ("resend_delivery", "export_selected_csv", "mark_processed", "mark_as_spam", "restore_from_spam")
 
     @admin.display(description="Статус")
     def status_badge_col(self, obj):
@@ -1402,6 +1402,38 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
     def export_filtered_csv_view(self, request):
         cl = self.get_changelist_instance(request)
         return self._render_csv_response(cl.get_queryset(request))
+
+    @admin.action(description="Повторно отправить выбранные заявки (E-mail / Webhook)")
+    def resend_delivery(self, request, queryset):
+        from .forms_builder import deliver_submission
+
+        sent_cnt = 0
+        err_cnt = 0
+        last_err = ""
+        for sub in queryset.select_related("form_definition"):
+            if not sub.form_definition_id or sub.status == "spam":
+                continue
+            ok_mail, ok_hook, err = deliver_submission(
+                sub.form_definition,
+                sub.data or {},
+                sub.field_labels or {},
+                sub.page_url or "",
+            )
+            sub.delivered_email = sub.delivered_email or ok_mail
+            sub.delivered_webhook = sub.delivered_webhook or ok_hook
+            sub.delivery_error = err
+            if (ok_mail or ok_hook) and sub.status == "new":
+                sub.status = "delivered"
+            sub.save(update_fields=["delivered_email", "delivered_webhook", "delivery_error", "status"])
+            if ok_mail or ok_hook:
+                sent_cnt += 1
+            elif err:
+                err_cnt += 1
+                last_err = err
+        if sent_cnt:
+            self.message_user(request, f"Успешно отправлено заявок: {sent_cnt}.", level=messages.SUCCESS)
+        if err_cnt:
+            self.message_user(request, f"Не доставлено ({err_cnt}): {last_err}", level=messages.WARNING)
 
     @admin.action(description="Экспортировать выбранные записи в CSV")
     def export_selected_csv(self, request, queryset):
