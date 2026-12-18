@@ -163,9 +163,31 @@ class StubBackend(DecisionBackend):
 
     key = "stub"
 
-    @staticmethod
-    def _words(text: str) -> set[str]:
-        return {w[:6] for w in re.findall(r"[a-zа-яё0-9]{4,}", text.lower())}
+    _GENERIC_STOP_STEMS = frozenset({
+        "област",
+        "респуб",
+        "район",
+        "районн",
+        "округ",
+        "город",
+        "городс",
+        "систем",
+        "портал",
+        "проект",
+        "работа",
+        "докуме",
+        "информ",
+        "платфо",
+        "регион",
+    })
+
+    @classmethod
+    def _words(cls, text: str) -> set[str]:
+        return {
+            w[:6]
+            for w in re.findall(r"[a-zа-яё0-9]{4,}", text.lower())
+            if w[:6] not in cls._GENERIC_STOP_STEMS
+        }
 
     def decide(self, state, questions):
         text = state if isinstance(state, str) else str(state)
@@ -174,16 +196,35 @@ class StubBackend(DecisionBackend):
         with Timer() as t:
             for key, q in questions.items():
                 if q.type == "choice":
-                    scores = {opt: len(words & self._words(f"{opt} {desc or ''}")) + 0.01
-                              for opt, desc in (q.criteria or {}).items()}
-                    total = sum(scores.values()) or 1.0
-                    probs = {k: v / total for k, v in scores.items()}
-                    best = max(probs, key=probs.get) if probs else None
-                    answers[key] = Answer(type="choice", choice=best, confidence=probs.get(best, 0) if best else 0,
-                                          probabilities=probs)
+                    raw_hits = {
+                        opt: len(words & self._words(f"{opt} {desc or ''}"))
+                        for opt, desc in (q.criteria or {}).items()
+                    }
+                    if not raw_hits or max(raw_hits.values()) == 0:
+                        n_opts = max(1, len(raw_hits))
+                        uniform = {opt: 1.0 / n_opts for opt in raw_hits}
+                        answers[key] = Answer(
+                            type="choice",
+                            choice=None,
+                            confidence=0.0,
+                            probabilities=uniform,
+                        )
+                    else:
+                        scores = {opt: h + 0.05 for opt, h in raw_hits.items()}
+                        total = sum(scores.values()) or 1.0
+                        probs = {k: v / total for k, v in scores.items()}
+                        best = max(probs, key=probs.get)
+                        # Cap single-option stub confidence unless >=2 stems matched
+                        conf_val = min(probs[best], 0.45 if raw_hits[best] < 2 and len(raw_hits) == 1 else probs[best])
+                        answers[key] = Answer(
+                            type="choice",
+                            choice=best,
+                            confidence=conf_val,
+                            probabilities=probs,
+                        )
                 elif q.type == "noul":
                     hit = len(words & self._words(q.instructions))
-                    answers[key] = Answer(type="noul", noul=min(0.9, 0.2 + 0.2 * hit))
+                    answers[key] = Answer(type="noul", noul=min(0.9, 0.2 + 0.25 * hit))
                 else:
                     levels = len(q.criteria or []) or 2
                     answers[key] = Answer(type="score", score=(levels - 1) / 2, confidence=0.3)
