@@ -1240,14 +1240,14 @@ def _compute_site_health(request: HttpRequest | None = None) -> dict[str, Any]:
                 exists_ok = False
             if not exists_ok:
                 media_issues.append({"kind": "missing_person_photo", "person_id": per.pk, "slug": per.slug, "file_id": ph.pk})
-    for heavy in FilerFile.objects.filter(file_size__gt=1500 * 1024).order_by("-file_size")[:15]:
+    for heavy in FilerFile.objects.filter(_file_size__gt=1500 * 1024).order_by("-_file_size")[:15]:
         fname = (heavy.original_filename or heavy.name or "").lower()
         if fname.endswith((".png", ".jpg", ".jpeg", ".bmp", ".webp")):
             media_issues.append({
                 "kind": "oversized_image",
                 "file_id": heavy.pk,
                 "filename": heavy.original_filename or heavy.name,
-                "size_kb": (heavy.file_size or 0) // 1024,
+                "size_kb": (heavy.size or 0) // 1024,
             })
 
     # Zero-PII Form delivery health

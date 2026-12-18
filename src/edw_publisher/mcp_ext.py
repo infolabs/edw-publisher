@@ -188,9 +188,32 @@ def capture_visual_snapshots(
 
     images: list[dict[str, str]] = []
     snapshots: list[dict[str, Any]] = []
+    prev_tmpdir = os.environ.get("TMPDIR")
     try:
+        custom_tmp = os.environ.get("EDW_VISUAL_TMPDIR") or (
+            str(Path(os.environ["DSH_WORKSPACE"]) / ".cache" / "chrome-tmp")
+            if os.environ.get("DSH_WORKSPACE")
+            else ""
+        )
+        if custom_tmp:
+            Path(custom_tmp).mkdir(parents=True, exist_ok=True)
+            os.environ["TMPDIR"] = custom_tmp
+
+        launch_kwargs: dict[str, Any] = {
+            "headless": True,
+            "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        }
+        for candidate_bin in (
+            os.environ.get("EDW_CHROME_EXECUTABLE_PATH", ""),
+            os.environ.get("DSH_CHROME_BIN", ""),
+            str(Path.home() / ".local" / "opt" / "chrome-headless-shell" / "chrome-headless-shell"),
+        ):
+            if candidate_bin and os.access(candidate_bin, os.X_OK):
+                launch_kwargs["executable_path"] = candidate_bin
+                break
+
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
+            browser = pw.chromium.launch(**launch_kwargs)
             try:
                 for vp_name in requested:
                     spec = vp_specs[vp_name]
@@ -250,6 +273,11 @@ def capture_visual_snapshots(
             "images": [],
             "snapshots": [],
         }
+    finally:
+        if prev_tmpdir is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = prev_tmpdir
 
     return {
         "available": True,
