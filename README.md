@@ -164,12 +164,23 @@ edw-publisher-ai-worker --interval 2.0
 
 ## Roadmap
 
-1. **Local System-One Semantic Form Triage & Anti-Spam (`forms_builder` Stage C)**:
+1. **AI-Native Conversational Page Studio (leaping past manual drag-and-drop admin page builders)**:
+   - **Stage 1 — Granular Block Surgery, Shadow Revisions (`ContentRevision`), Design-System Catalog & Preflight Linter**:
+     - atomic single-block MCP tools (`publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block`) avoiding full-page payload re-transmission;
+     - `ContentRevision` snapshot history supporting **Shadow Drafts** (`staged`) on already-live `Page` / `Person` / `Publication` entities under `draft_only`, signed `/preview/<rev_token>/` preview links, 1-click Admin approval, and instant rollback (`publisher_list_revisions`, `publisher_rollback_revision`);
+     - self-describing design-system catalog (`publisher_get_design_system`, MCP resource `publisher://design-system/catalog`) plus responsive composite section blocks (`feature_cards`, `comparison_table`, `step_timeline`, `doc_links`) replacing raw HTML inside `rich_text`;
+     - deterministic preflight QA (`publisher_preflight_check`: verifies image/thumbnail existence & byte budgets, internal links, non-empty `DataMart` embeds, mobile CSS hygiene, heading hierarchy, and `100/100` GEO Readiness);
+     - webmaster operational tools: `django-filer` media library search (`publisher_search_media`) and Zero-PII form management & stats (`publisher_manage_form`).
+   - **Stage 2 — Interactive MCP Apps Visual Studio (`SEP-1865`) & Multimodal Viewport QA**:
+     - side-pane interactive studio `ui://edw-publisher/studio.html` (`text/html;profile=mcp-app`) with live Desktop (`1440px`) / Mobile (`430px`) / Markdown (`.md`) preview switching, drag-to-reorder block cards, and 1-click approval;
+     - multimodal viewport screenshots (`publisher_visual_snapshot` → WebP `ImageContent`) and smart portrait `focal_point` cropping so headless agents visually inspect layout before human review;
+     - MPTT navigation management (`publisher_manage_navigation`) and portal-wide `publisher_site_health_audit`.
+2. **Local System-One Semantic Form Triage & Anti-Spam (`forms_builder` Stage C)**:
    - Optional local ONNX / System-One text classifier (`spam / ham / toxicity / department topic`) for free-text public intake forms (*"Submit a news tip"*, municipal reception desks) with zero external cloud PII transfer.
    - Active-learning loop: one-click editor actions in the Form Submissions journal (*"Mark as spam"* / *"Not spam"*) export contrastive positive/hard-negative training pairs for local student fine-tuning.
-2. **Extended Personal Data Retention & Consent Governance**:
+3. **Extended Personal Data Retention & Consent Governance**:
    - Versioned consent registries, scheduled per-form submission retention TTLs (`N` days), and fine-grained per-form RBAC in Django Admin.
-3. **Reusable Temporal Range Facet Widget**:
+4. **Reusable Temporal Range Facet Widget**:
    - Packaging the interactive timeline / date-interval selector proven in clinical MDM dashboards as a plug-and-play `edw-publisher` / `django-edw` facet widget for news archives and event catalogs.
 
 ---

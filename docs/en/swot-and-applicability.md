@@ -67,7 +67,16 @@ Open-source publishing and CMS platforms cluster into five distinct architectura
 
 1. **Admin-Centric Block Editing vs Visual Drag-and-Drop Canvas**:
    - *Reality*: Editors assemble content via structured Django Admin inlines and typed JSON block forms rather than a Notion-style visual canvas (`Ghost Koenig` / `Wagtail StreamField`) or real-time multiplayer CRDT editor.
-   - *Mitigation*: Strict JSON block schemas prevent layout breakage across desktop/mobile/Markdown views, `LayoutTemplate` offers live sandboxed preview, and MCP agent workflows automate complex multi-block page assembly.
+   - *Mitigation (**"AI-Native Conversational Page Studio"** instead of cloning heavy JS page builders inside Django Admin)*:
+     - **Stage 1 (Granular Block Surgery, Shadow Revisions & Deterministic Preflight Linter)**:
+       1. *Atomic block operations* (`publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block`) — surgical single-block updates saving ~90% output tokens with zero risk of clobbering adjacent DataMarts.
+       2. *Content revisions & shadow drafts for live pages* (`ContentRevision`, `publisher_list_revisions`, `publisher_rollback_revision`) — under `draft_only`, AI agents safely stage edits to already-live `Page` / `Person` / `Publication` entities with a signed `/preview/<rev_token>/` approval link and 1-click rollback.
+       3. *Self-describing design-system catalog & composite section blocks* (`publisher_get_design_system`, MCP resource `publisher://design-system/catalog`, typed `feature_cards`, `comparison_table`, `step_timeline`, `doc_links` blocks) — replacing fragile raw Bootstrap HTML inside `rich_text` with responsive theme-native sections.
+       4. *Deterministic preflight QA* (`publisher_preflight_check`) — server-side verification of rendered HTML, media/thumbnail existence and byte budgets, internal link targets, embedded `DataMart` item counts, mobile style hygiene, heading hierarchy, and `100/100` GEO Readiness before publishing.
+       5. *Webmaster operational autonomy* (`publisher_search_media` over `django-filer` and `publisher_manage_form` with Zero-PII submission counters).
+     - **Stage 2 (Interactive MCP Apps Visual Studio `SEP-1865` & Multimodal Viewport QA)**:
+       1. *Side-pane interactive studio* `ui://edw-publisher/studio.html` (`text/html;profile=mcp-app`) offering live Desktop (`1440px`) / Mobile (`430px`) / Markdown (`.md`) preview switching, drag-to-reorder block cards, and 1-click revision approval right inside MCP-App clients.
+       2. *Multimodal viewport snapshots* (`publisher_visual_snapshot` returning Desktop & Mobile WebP `ImageContent`) plus smart portrait `focal_point` cropping so headless agent sessions visually inspect layout and face framing before human review.
 2. **Deliberate Coupling to `django-edw` and PostgreSQL**:
    - *Reality*: Relies on PostgreSQL 15/16 (`JSONField`, indexes, `NOT EXISTS` De Morgan anti-joins) and materialized `django-edw` models (`Entity`, `Term`, `DataMart`). It cannot be used as a lightweight SQLite/MySQL blog app.
    - *Mitigation*: Clear architectural positioning—use `edw-publisher` when `django-edw` + PostgreSQL is the primary operational data core.
