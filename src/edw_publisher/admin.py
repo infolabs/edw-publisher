@@ -1450,3 +1450,116 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
     @admin.action(description="Не спам (вернуть в «Новые»)")
     def restore_from_spam(self, request, queryset):
         queryset.update(status="new")
+
+
+class BaseContentRevisionAdmin(admin.ModelAdmin):
+    """Admin journal for ``ContentRevision`` snapshots, Shadow Drafts (``staged``), and 1-click rollback."""
+
+    list_display = (
+        "id",
+        "entity_id",
+        "entity_kind",
+        "revision_number",
+        "state_badge",
+        "operation",
+        "via",
+        "actor_name",
+        "diff_brief",
+        "preview_links",
+        "created_at",
+        "applied_at",
+    )
+    list_filter = ("state", "entity_kind", "via", "operation")
+    search_fields = ("=id", "=entity_id", "comment", "actor_name", "operation")
+    readonly_fields = (
+        "entity",
+        "entity_kind",
+        "revision_number",
+        "state",
+        "via",
+        "actor",
+        "actor_name",
+        "operation",
+        "preview_links",
+        "diff_summary",
+        "snapshot",
+        "created_at",
+        "applied_at",
+    )
+    actions = ("apply_selected_revisions", "reject_staged_revisions")
+
+    def has_add_permission(self, request):
+        return False
+
+    @admin.display(description="Состояние")
+    def state_badge(self, obj):
+        colors = {
+            "applied": ("#ecfdf5", "#047857"),
+            "staged": ("#fffbeb", "#b45309"),
+            "superseded": ("#f1f5f9", "#64748b"),
+            "rejected": ("#fef2f2", "#b91c1c"),
+        }
+        bg, fg = colors.get(obj.state, ("#f1f5f9", "#334155"))
+        return format_html(
+            '<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:{};color:{};">{}</span>',
+            bg,
+            fg,
+            obj.get_state_display(),
+        )
+
+    @admin.display(description="Изменения")
+    def diff_brief(self, obj):
+        d = obj.diff_summary or {}
+        if d.get("initial"):
+            return f"Исходный ({d.get('blocks_count', d.get('new_blocks_count', 0))} бл.)"
+        flds = d.get("changed_fields") or []
+        pos = d.get("changed_block_positions") or []
+        parts = []
+        if flds:
+            parts.append("поля: " + ", ".join(flds[:3]) + ("…" if len(flds) > 3 else ""))
+        if pos or d.get("old_blocks_count") != d.get("new_blocks_count"):
+            parts.append(f"блоки: {d.get('old_blocks_count', 0)}→{d.get('new_blocks_count', 0)} (поз. {pos[:4]})")
+        if d.get("terms_changed"):
+            parts.append("термины")
+        return " · ".join(parts) if parts else "Без изменений"
+
+    @admin.display(description="Предпросмотр ревизии")
+    def preview_links(self, obj):
+        from . import revisions
+
+        url = revisions.revision_preview_url(obj)
+        md_url = revisions.revision_preview_markdown_url(obj)
+        return format_html(
+            '<a href="{}" target="_blank" rel="noopener">HTML ↗</a> &nbsp;·&nbsp; '
+            '<a href="{}" target="_blank" rel="noopener">.md ↗</a>',
+            url,
+            md_url,
+        )
+
+    @admin.action(description="Применить выбранную ревизию на сайт (утвердить черновик / откатить)")
+    def apply_selected_revisions(self, request, queryset):
+        from . import revisions
+
+        if not (request.user.is_superuser or roles.has_role(request.user, roles.EDITOR_IN_CHIEF)):
+            self.message_user(request, "Утверждение и откат ревизий доступны только главному редактору.", level=messages.ERROR)
+            return
+        applied_cnt = 0
+        for rev in queryset.select_related("entity").order_by("created_at", "id"):
+            op = "apply_staged" if rev.state == "staged" else "rollback"
+            revisions.apply_snapshot_to_entity(
+                rev.entity,
+                rev.snapshot,
+                user=request.user,
+                via="admin",
+                operation=op,
+                comment=f"Применено в админке из ревизии #{rev.revision_number} (id={rev.pk})",
+                source_revision=rev if rev.state == "staged" else None,
+            )
+            applied_cnt += 1
+        if applied_cnt:
+            self.message_user(request, f"Применено ревизий на сайт: {applied_cnt}.", level=messages.SUCCESS)
+
+    @admin.action(description="Отклонить выбранные теневые ревизии (staged → rejected)")
+    def reject_staged_revisions(self, request, queryset):
+        updated = queryset.filter(state="staged").update(state="rejected")
+        self.message_user(request, f"Отклонено теневых ревизий: {updated}.", level=messages.INFO)

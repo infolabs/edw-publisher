@@ -5,7 +5,7 @@
 from django.urls import path, re_path
 
 from .crosspost import webhooks as crosspost_webhooks
-from .views import ai, api, forms as forms_views, polls, public
+from .views import ai, api, forms as forms_views, polls, public, studio
 
 app_name = "edw_publisher"
 
@@ -54,5 +54,17 @@ urlpatterns = [
     path("api/publisher/mcp/telemetry/", api.telemetry, name="mcp-telemetry"),
     path("api/publisher/mcp/training-dataset/", api.training_dataset, name="mcp-training-dataset"),
     path("api/publisher/mcp/crosspost/sync/", api.crosspost_sync, name="mcp-crosspost-sync"),
+    # Stage 1 AI-Native Page Studio endpoints (block surgery, revisions, design-system, preflight, media & forms).
+    path("api/publisher/mcp/blocks/patch/", studio.block_patch, name="mcp-block-patch"),
+    path("api/publisher/mcp/blocks/insert/", studio.block_insert, name="mcp-block-insert"),
+    path("api/publisher/mcp/blocks/move/", studio.block_move, name="mcp-block-move"),
+    path("api/publisher/mcp/blocks/delete/", studio.block_delete, name="mcp-block-delete"),
+    path("api/publisher/mcp/revisions/", studio.list_revisions, name="mcp-revisions"),
+    path("api/publisher/mcp/revisions/<int:rev_id>/rollback/", studio.rollback_revision, name="mcp-revision-rollback"),
+    path("api/publisher/mcp/design-system/", studio.design_system_catalog, name="mcp-design-system"),
+    path("api/publisher/mcp/preflight/", studio.preflight_check, name="mcp-preflight"),
+    path("api/publisher/mcp/media/search/", studio.search_media, name="mcp-media-search"),
+    path("api/publisher/mcp/forms/", studio.list_forms, name="mcp-forms"),
+    path("api/publisher/mcp/forms/upsert/", studio.upsert_form, name="mcp-form-upsert"),
     re_path(r"^(?P<path>.*)$", public.router, name="router"),
 ]

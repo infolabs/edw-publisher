@@ -1,0 +1,26 @@
+<section class="blk blk-step-timeline py-3" aria-label="{{ data.title|default:'Этапы' }}">
+  <div class="container">
+    <div class="mk-card">
+      {% if data.title %}
+        <h2 class="h5 mb-2">{{ data.title }}</h2>
+      {% endif %}
+      {% if data.subtitle %}
+        <p class="text-muted mb-3">{{ data.subtitle }}</p>
+      {% endif %}
+      <div class="d-flex flex-column gap-3">
+        {% for it in data.items %}
+          <div class="d-flex align-items-start gap-3 pb-3{% if not forloop.last %} border-bottom{% endif %}">
+            <span class="mk-badge flex-shrink-0">{{ it.step|default:forloop.counter }}</span>
+            <div class="flex-grow-1">
+              <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                <h3 class="h6 mb-0">{{ it.title }}</h3>
+                {% if it.badge %}<span class="mk-cv-tag">{{ it.badge }}</span>{% endif %}
+              </div>
+              <p class="mb-0">{{ it.text }}</p>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>

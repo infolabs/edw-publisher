@@ -1,0 +1,38 @@
+{% load publisher_tags %}
+<section class="blk blk-doc-links py-3" aria-label="{{ data.title|default:'Материалы и ссылки' }}">
+  <div class="container">
+    <div class="mk-card">
+      {% if data.title %}
+        <h2 class="h5 mb-2">{{ data.title }}</h2>
+      {% endif %}
+      {% if data.text %}
+        <p class="text-muted mb-3">{{ data.text }}</p>
+      {% endif %}
+      <div class="d-flex flex-column gap-2">
+        {% for it in data.items %}
+          {% with f=files|file_of:it.file_id %}
+          {% if f %}
+            <a class="mk-doc-link" href="{{ f.url }}" target="_blank" rel="noopener">
+              <i class="fa {{ it.icon|default:'fa-file-pdf-o' }}" aria-hidden="true"></i>
+              <span>{{ it.title }}</span>
+              {% if it.badge %}<span class="mk-badge ms-auto">{{ it.badge }}</span>{% endif %}
+            </a>
+          {% elif it.url %}
+            <a class="mk-doc-link" href="{{ it.url }}"{% if 'http' in it.url %} target="_blank" rel="noopener noreferrer"{% endif %}>
+              <i class="fa {{ it.icon|default:'fa-external-link' }}" aria-hidden="true"></i>
+              <span>{{ it.title }}</span>
+              {% if it.badge %}<span class="mk-badge ms-auto">{{ it.badge }}</span>{% endif %}
+            </a>
+          {% else %}
+            <div class="mk-doc-link">
+              <i class="fa {{ it.icon|default:'fa-file-text-o' }}" aria-hidden="true"></i>
+              <span>{{ it.title }}</span>
+              {% if it.badge %}<span class="mk-badge ms-auto">{{ it.badge }}</span>{% endif %}
+            </div>
+          {% endif %}
+          {% endwith %}
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>

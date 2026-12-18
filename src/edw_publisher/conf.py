@@ -30,6 +30,7 @@ DEFAULTS: dict[str, Any] = {
     "FORM_DEFINITION_MODEL": None,
     "FORM_FIELD_MODEL": None,
     "FORM_SUBMISSION_MODEL": None,
+    "REVISION_MODEL": None,
     # Public site.
     "SITE_NAME": "",
     "SITE_URL": "",
@@ -133,6 +134,14 @@ DEFAULTS: dict[str, Any] = {
         "reject_threshold": 90,
         "smartcaptcha_client_key": "",
         "smartcaptcha_server_key": "",
+    },
+    # Self-describing host theme & design-system tokens exposed to MCP agents.
+    "DESIGN_SYSTEM": {
+        "theme_name": "default",
+        "tokens": {},
+        "allowed_css_classes": [],
+        "icon_library": "",
+        "notes": "",
     },
 }
 

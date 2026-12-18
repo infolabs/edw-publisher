@@ -152,6 +152,7 @@ def _str(max_len: int = 10000, required: bool = False):
         if len(v) > max_len:
             raise ValueError(f"{path}: длиннее {max_len} символов")
         return v
+    check._meta = {"type": "string", "max_length": max_len, "required": required}
     return check
 
 
@@ -168,6 +169,7 @@ def _int(required: bool = False, minimum: int | None = None):
         if minimum is not None and iv < minimum:
             raise ValueError(f"{path}: не меньше {minimum}")
         return iv
+    check._meta = {"type": "integer", "required": required, **({"minimum": minimum} if minimum is not None else {})}
     return check
 
 
@@ -177,6 +179,7 @@ def _choice(options: tuple[str, ...], default: str):
         if v not in options:
             raise ValueError(f"{path}: одно из {', '.join(options)}")
         return v
+    check._meta = {"type": "string", "enum": list(options), "default": default}
     return check
 
 
@@ -190,6 +193,7 @@ def _list(item_schema: dict, max_items: int = 200, required: bool = False):
         if len(v) > max_items:
             raise ValueError(f"{path}: не более {max_items} элементов")
         return [_validate_obj(item_schema, it, f"{path}[{i}]") for i, it in enumerate(v)]
+    check._meta = {"type": "array", "max_items": max_items, "required": required, "item_schema": item_schema}
     return check
 
 
@@ -199,6 +203,7 @@ def _int_list(max_items: int = 50):
         if not isinstance(v, list):
             raise ValueError(f"{path}: ожидается список")
         return [int(x) for x in v][:max_items]
+    check._meta = {"type": "array", "items": {"type": "integer"}, "max_items": max_items}
     return check
 
 
@@ -217,6 +222,7 @@ def _str_list(max_items: int = 30, max_len: int = 500):
                 raise ValueError(f"{path}[{i}]: длиннее {max_len} символов")
             out.append(x.strip())
         return out
+    check._meta = {"type": "array", "items": {"type": "string", "max_length": max_len}, "max_items": max_items}
     return check
 
 
@@ -229,7 +235,19 @@ def _bool(default: bool = True):
         if isinstance(v, str):
             return v.strip().lower() not in ("0", "false", "no", "")
         return bool(v)
+    check._meta = {"type": "boolean", "default": default}
     return check
+
+
+def _describe_schema_dict(schema: dict) -> dict[str, Any]:
+    fields_out: dict[str, Any] = {}
+    for key, fn in schema.items():
+        raw_meta = dict(getattr(fn, "_meta", {"type": "any"}))
+        if "item_schema" in raw_meta:
+            sub = raw_meta.pop("item_schema")
+            raw_meta["items"] = {"type": "object", "fields": _describe_schema_dict(sub)}
+        fields_out[key] = raw_meta
+    return fields_out
 
 
 def _validate_obj(schema: dict, value: Any, path: str = "data") -> dict:
@@ -291,6 +309,19 @@ def validate(key: str, data: Any) -> dict:
     if bt.post_validate:
         clean = bt.post_validate(clean)
     return clean
+
+
+def describe_block_type(bt: BlockType) -> dict[str, Any]:
+    fields_desc = _describe_schema_dict(bt.schema)
+    required_fields = [k for k, m in fields_desc.items() if m.get("required")]
+    return {
+        "block_type": bt.key,
+        "label": bt.label,
+        "template": bt.template,
+        "shape_terms": list(bt.shape_terms),
+        "required_fields": required_fields,
+        "fields": fields_desc,
+    }
 
 
 # --- built-in types --------------------------------------------------------------
@@ -505,4 +536,159 @@ register(BlockType(
             for it in d["items"]
         )
     ).strip(),
+))
+
+# --- composite design-system section blocks (Stage 1 AI-Native Page Studio) ------
+
+_FEATURE_CARD_ITEM = {
+    "badge": _str(120),
+    "icon": _str(60),
+    "title": _str(255, required=True),
+    "text": _str(3000, required=True),
+    "tags": _str_list(10, max_len=80),
+    "url": _str(500),
+    "link_label": _str(120),
+}
+_TABLE_ROW_ITEM = {
+    "cells": _str_list(12, max_len=1000),
+    "highlight": _bool(False),
+}
+_TIMELINE_STEP_ITEM = {
+    "step": _str(40),
+    "badge": _str(120),
+    "title": _str(255, required=True),
+    "text": _str(3000, required=True),
+}
+_DOC_LINK_ITEM = {
+    "title": _str(255, required=True),
+    "url": _str(500),
+    "file_id": _int(),
+    "icon": _str(60),
+    "badge": _str(120),
+}
+
+
+def _comparison_table_post(d: dict) -> dict:
+    headers = d.get("headers") or []
+    if not headers:
+        raise ValueError("data.headers: укажите хотя бы один столбец таблицы")
+    col_cnt = len(headers)
+    for idx, row in enumerate(d.get("rows") or []):
+        cells = row.get("cells") or []
+        if not cells:
+            raise ValueError(f"data.rows[{idx}].cells: строка таблицы не может быть пустой")
+        if len(cells) < col_cnt:
+            row["cells"] = cells + [""] * (col_cnt - len(cells))
+        elif len(cells) > col_cnt:
+            row["cells"] = cells[:col_cnt]
+    return d
+
+
+def _comparison_table_md(d: dict) -> str:
+    headers = [h.replace("|", "\\|") for h in (d.get("headers") or [])]
+    lines: list[str] = []
+    if d.get("title"):
+        lines += [f"## {d['title']}", ""]
+    if headers:
+        lines.append("| " + " | ".join(headers) + " |")
+        lines.append("| " + " | ".join("---" for _ in headers) + " |")
+        for row in d.get("rows") or []:
+            cells = [str(c).replace("|", "\\|").replace("\n", " ") for c in (row.get("cells") or [])]
+            lines.append("| " + " | ".join(cells) + " |")
+    if d.get("caption"):
+        lines += ["", f"*{d['caption']}*"]
+    return "\n".join(lines).strip()
+
+
+register(BlockType(
+    "feature_cards",
+    "Секция: Сетка карточек преимуществ",
+    {
+        "title": _str(255),
+        "subtitle": _str(1000),
+        "columns": _choice(("2", "3", "4"), "3"),
+        "items": _list(_FEATURE_CARD_ITEM, max_items=24, required=True),
+    },
+    to_text=lambda d: "\n".join(
+        f"{it['title']}: {it['text']}" for it in d["items"]
+    ).strip(),
+    to_markdown=lambda d: (
+        (f"## {d['title']}\n\n" if d.get("title") else "")
+        + (f"{d['subtitle']}\n\n" if d.get("subtitle") else "")
+        + "\n\n".join(
+            f"### {it['title']}"
+            + (f" ({it['badge']})" if it.get("badge") else "")
+            + f"\n{it['text']}"
+            + (f"\n- Теги: {', '.join(it['tags'])}" if it.get("tags") else "")
+            + (f"\n- [{it.get('link_label') or 'Подробнее'}]({it['url']})" if it.get("url") else "")
+            for it in d["items"]
+        )
+    ).strip(),
+    shape_terms=("has-feature-cards",),
+))
+
+register(BlockType(
+    "comparison_table",
+    "Секция: Сравнительная таблица",
+    {
+        "title": _str(255),
+        "caption": _str(500),
+        "headers": _str_list(12, max_len=160),
+        "rows": _list(_TABLE_ROW_ITEM, max_items=60, required=True),
+    },
+    to_text=lambda d: (
+        (f"{d.get('title') or ''}\n" if d.get("title") else "")
+        + " | ".join(d.get("headers") or []) + "\n"
+        + "\n".join(" | ".join(r.get("cells") or []) for r in (d.get("rows") or []))
+    ).strip(),
+    to_markdown=_comparison_table_md,
+    shape_terms=("has-comparison-table",),
+    post_validate=_comparison_table_post,
+))
+
+register(BlockType(
+    "step_timeline",
+    "Секция: Этапы и процесс",
+    {
+        "title": _str(255),
+        "subtitle": _str(1000),
+        "items": _list(_TIMELINE_STEP_ITEM, max_items=24, required=True),
+    },
+    to_text=lambda d: "\n".join(
+        f"{it.get('step') or idx + 1}. {it['title']}: {it['text']}"
+        for idx, it in enumerate(d["items"])
+    ).strip(),
+    to_markdown=lambda d: (
+        (f"## {d['title']}\n\n" if d.get("title") else "")
+        + (f"{d['subtitle']}\n\n" if d.get("subtitle") else "")
+        + "\n".join(
+            f"{idx + 1}. **{it['title']}**"
+            + (f" [{it['badge']}]" if it.get("badge") else "")
+            + f" — {it['text']}"
+            for idx, it in enumerate(d["items"])
+        )
+    ).strip(),
+    shape_terms=("has-timeline",),
+))
+
+register(BlockType(
+    "doc_links",
+    "Секция: Документы, репозитории и ссылки",
+    {
+        "title": _str(255),
+        "text": _str(1000),
+        "items": _list(_DOC_LINK_ITEM, max_items=24, required=True),
+    },
+    to_text=lambda d: "\n".join(it["title"] for it in d["items"]).strip(),
+    to_markdown=lambda d: (
+        (f"## {d['title']}\n\n" if d.get("title") else "")
+        + (f"{d['text']}\n\n" if d.get("text") else "")
+        + "\n".join(
+            (f"- [{it['title']}]({it['url']})" if it.get("url") else f"- {it['title']}")
+            + (f" ({it['badge']})" if it.get("badge") else "")
+            for it in d["items"]
+        )
+    ).strip(),
+    media_ids=lambda d: [it["file_id"] for it in d["items"] if it.get("file_id")],
+    shape_terms=("has-doc-links",),
 ))

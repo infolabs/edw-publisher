@@ -1,0 +1,32 @@
+<section class="blk blk-comparison-table py-3" aria-label="{{ data.title|default:'Сравнительная таблица' }}">
+  <div class="container">
+    <div class="mk-card">
+      {% if data.title %}
+        <h2 class="h5 mb-3">{{ data.title }}</h2>
+      {% endif %}
+      <div class="table-responsive">
+        <table class="table align-middle mb-0">
+          <thead>
+            <tr>
+              {% for h in data.headers %}
+                <th scope="col">{{ h }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in data.rows %}
+              <tr{% if row.highlight %} class="table-active fw-semibold"{% endif %}>
+                {% for cell in row.cells %}
+                  <td>{{ cell }}</td>
+                {% endfor %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if data.caption %}
+        <p class="text-muted small mt-2 mb-0">{{ data.caption }}</p>
+      {% endif %}
+    </div>
+  </div>
+</section>

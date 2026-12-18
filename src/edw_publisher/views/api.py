@@ -25,7 +25,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from .. import conf, editorial, related, roles
+from .. import conf, editorial, related, revisions, roles
 from ..ai import compiler, dataset as ai_dataset, resolver, service as ai_service, structural
 from ..blocks import registry as block_registry
 from ..blocks.loader import blocks_text, load_blocks
@@ -33,7 +33,7 @@ from ..cache import invalidate_entity
 from ..seo import geo, jsonld
 from ..seo.og import ensure_og_cover, person_avatar_url
 from ..seo.site import absolute, site_settings
-from .public import _first_image_url, _person_competency_terms, _term_names, person_preview_url, preview_url
+from .public import _first_image_url, _person_competency_terms, _term_names, page_preview_url, person_preview_url, preview_url
 
 
 def _model(key: str):
@@ -300,19 +300,60 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
     Pub = _model("PUBLICATION_MODEL")
     pk = body.get("id") or body.get("publication_id")
     created = False
+    applied_rev = None
     try:
         with transaction.atomic():
             if pk:
                 pub = get_object_or_404(Pub, pk=int(pk))
                 if not editorial.can_edit(pub, request.user, via="mcp"):
-                    return _json_error("Редактирование опубликованных материалов запрещено текущей политикой MCP (draft_only).",
-                                       status=403)
+                    if body.get("stage_revision") and revisions.revision_model() is not None:
+                        snap = revisions.working_snapshot_for_staging(pub)
+                        for f in (
+                            "title", "subtitle", "lead", "geo_summary", "section_path",
+                            "pinned_layout", "seo_title", "meta_description", "erid", "no_index", "pinned",
+                        ):
+                            if f in body:
+                                val = body[f]
+                                if f == "section_path" and val:
+                                    val = "/" + str(val).strip("/") + "/"
+                                    if val == "//":
+                                        val = "/"
+                                snap["fields"][f] = val
+                        if "tags" in body and isinstance(body["tags"], list):
+                            snap["fields"]["tags"] = [str(t).strip() for t in body["tags"] if str(t).strip()]
+                        if "key_facts" in body and isinstance(body["key_facts"], list):
+                            snap["fields"]["key_facts"] = body["key_facts"]
+                        if "blocks" in body and isinstance(body["blocks"], list):
+                            snap["blocks"] = body["blocks"]
+                        if "terms" in body and isinstance(body["terms"], list):
+                            tids = _resolve_term_ids(body["terms"])
+                            snap["term_ids"] = tids if body.get("replace_terms") else sorted(set(snap["term_ids"]) | set(tids))
+                        srev = revisions.stage_revision(
+                            pub, snap, user=request.user, via="mcp", operation="upsert",
+                            comment=str(body.get("comment") or "Теневая ревизия публикации (draft_only)"),
+                        )
+                        return _json_ok({
+                            "created": False,
+                            "staged": True,
+                            "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
+                            "publish_deferred_by_policy": "draft_only",
+                            "revision": revisions.serialize_revision(srev, request),
+                            "publication": _serialize_pub(pub, request, include_blocks=False),
+                        }, status=202)
+                    return _json_error(
+                        "Редактирование опубликованных материалов запрещено текущей политикой MCP (draft_only). "
+                        "Передайте stage_revision=true для создания теневой ревизии с предпросмотром.",
+                        status=403,
+                    )
+                revisions.ensure_baseline_revision(pub, user=request.user)
+                prev_snap = revisions.capture_snapshot(pub)
             else:
                 title = str(body.get("title") or "").strip()
                 if not title:
                     return _json_error("Поле 'title' обязательно при создании публикации.")
                 pub = Pub(title=title, origin_source=str(body.get("origin_source") or "mcp"))
                 created = True
+                prev_snap = None
 
             editable = (
                 "title", "subtitle", "lead", "geo_summary", "section_path",
@@ -370,6 +411,11 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
                 comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
                 changed_fields=changed,
             )
+            applied_rev = revisions.record_applied_revision(
+                pub, user=request.user, via=str(body.get("via") or "mcp"),
+                operation="create" if created else "upsert",
+                comment=str(body.get("comment") or ""), prev_snapshot=prev_snap, supersede_staged=True,
+            )
     except ValidationError as exc:
         return _json_error(f"Ошибка валидации: {exc}", status=400)
     except ValueError as exc:
@@ -407,6 +453,8 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
     schedule_outbound_sync(pub)
     return _json_ok({
         "created": created,
+        "staged": False,
+        "revision_id": applied_rev.pk if applied_rev is not None else None,
         "mcp_publish_policy": policy,
         "publish_deferred_by_policy": publish_deferred,
         "publication": _serialize_pub(pub, request, include_blocks=True),
@@ -423,6 +471,7 @@ def _serialize_page(page, request: HttpRequest, include_blocks: bool = False) ->
         "parent_id": page.parent_id,
         "path": page.path,
         "url": absolute(page.path, request),
+        "preview_url": absolute(page_preview_url(page), request),
         "markdown_url": absolute(f"{page.path}index.md", request),
         "position": page.position,
         "in_navigation": page.in_navigation,
@@ -516,10 +565,46 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
                 return _json_error("Укажите 'id' или 'path' страницы.")
 
             if not created and page.is_published and not can_direct_publish:
+                if body.get("stage_revision") and revisions.revision_model() is not None:
+                    snap = revisions.working_snapshot_for_staging(page)
+                    for field in (
+                        "title", "menu_title", "lead", "geo_summary", "slug", "layout_key",
+                        "in_navigation", "in_sitemaps", "position",
+                        "seo_title", "meta_description", "meta_keywords", "no_index",
+                    ):
+                        if field in body:
+                            snap["fields"][field] = body[field]
+                    if "parent_id" in body:
+                        snap["fields"]["parent_id"] = body["parent_id"]
+                    if "key_facts" in body and isinstance(body["key_facts"], list):
+                        snap["fields"]["key_facts"] = body["key_facts"]
+                    if "blocks" in body and isinstance(body["blocks"], list):
+                        snap["blocks"] = body["blocks"]
+                    if "terms" in body and isinstance(body["terms"], list):
+                        tids = _resolve_term_ids(body["terms"])
+                        snap["term_ids"] = tids if body.get("replace_terms") else sorted(set(snap["term_ids"]) | set(tids))
+                    srev = revisions.stage_revision(
+                        page, snap, user=request.user, via="mcp", operation="upsert",
+                        comment=str(body.get("comment") or "Теневая ревизия страницы (draft_only)"),
+                    )
+                    return _json_ok({
+                        "created": False,
+                        "staged": True,
+                        "mcp_publish_policy": policy,
+                        "publish_deferred_by_policy": "draft_only",
+                        "revision": revisions.serialize_revision(srev, request),
+                        "page": _serialize_page(page, request, include_blocks=False),
+                    }, status=202)
                 return _json_error(
-                    "Политика MCP draft_only запрещает прямое изменение опубликованной страницы.",
+                    "Политика MCP draft_only запрещает прямое изменение опубликованной страницы. "
+                    "Передайте stage_revision=true для создания теневой ревизии с предпросмотром.",
                     status=403,
                 )
+
+            prev_page_snap = None
+            if not created:
+                revisions.ensure_baseline_revision(page, user=request.user)
+                prev_page_snap = revisions.capture_snapshot(page)
 
             for field in (
                 "title", "menu_title", "lead", "geo_summary", "slug", "layout_key",
@@ -558,12 +643,19 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
                 comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
                 changed_fields={"path": page.path, "is_published": page.is_published, "blocks_updated": "blocks" in body},
             )
+            page_rev = revisions.record_applied_revision(
+                page, user=request.user, via=str(body.get("via") or "mcp"),
+                operation="create" if created else "upsert",
+                comment=str(body.get("comment") or ""), prev_snapshot=prev_page_snap, supersede_staged=True,
+            )
     except (ValidationError, ValueError) as exc:
         return _json_error(str(exc), status=400)
 
     invalidate_entity(page)
     return _json_ok({
         "created": created,
+        "staged": False,
+        "revision_id": page_rev.pk if page_rev is not None else None,
         "mcp_publish_policy": policy,
         "publish_deferred_by_policy": publish_deferred,
         "page": _serialize_page(page, request, include_blocks=True),
@@ -985,16 +1077,57 @@ def upsert_person(request: HttpRequest) -> JsonResponse:
 
             if person is not None:
                 if person.is_published and not can_direct_publish:
+                    if body.get("stage_revision") and revisions.revision_model() is not None:
+                        snap = revisions.working_snapshot_for_staging(person)
+                        for field in (
+                            "name", "slug", "section_path", "position", "headline", "bio", "geo_summary",
+                            "layout_key", "seo_title", "meta_description", "no_index", "active",
+                        ):
+                            if field in body:
+                                val = body[field]
+                                if field == "section_path" and val:
+                                    val = "/" + str(val).strip("/") + "/"
+                                snap["fields"][field] = val
+                        if "experience_years" in body:
+                            raw_exp = body["experience_years"]
+                            snap["fields"]["experience_years"] = int(raw_exp) if raw_exp not in (None, "") else None
+                        if "sort_order" in body and body["sort_order"] not in (None, ""):
+                            snap["fields"]["sort_order"] = int(body["sort_order"])
+                        if "key_facts" in body and isinstance(body["key_facts"], list):
+                            snap["fields"]["key_facts"] = body["key_facts"]
+                        if "photo_file_id" in body:
+                            snap["fields"]["photo_id"] = int(body["photo_file_id"]) if body["photo_file_id"] else None
+                        if "blocks" in body and isinstance(body["blocks"], list):
+                            snap["blocks"] = body["blocks"]
+                        if "terms" in body and isinstance(body["terms"], list):
+                            tids = _resolve_term_ids(body["terms"])
+                            snap["term_ids"] = tids if body.get("replace_terms") else sorted(set(snap["term_ids"]) | set(tids))
+                        srev = revisions.stage_revision(
+                            person, snap, user=request.user, via="mcp", operation="upsert",
+                            comment=str(body.get("comment") or "Теневая ревизия профиля CV (draft_only)"),
+                        )
+                        return _json_ok({
+                            "created": False,
+                            "staged": True,
+                            "mcp_publish_policy": policy,
+                            "publish_deferred_by_policy": "draft_only",
+                            "revision": revisions.serialize_revision(srev, request),
+                            "person": _serialize_person(person, request, include_blocks=False),
+                        }, status=202)
                     return _json_error(
-                        "Политика MCP draft_only запрещает прямое изменение опубликованного профиля CV.",
+                        "Политика MCP draft_only запрещает прямое изменение опубликованного профиля CV. "
+                        "Передайте stage_revision=true для создания теневой ревизии с предпросмотром.",
                         status=403,
                     )
+                revisions.ensure_baseline_revision(person, user=request.user)
+                prev_person_snap = revisions.capture_snapshot(person)
             else:
                 name = str(body.get("name") or "").strip()
                 if not name:
                     return _json_error("Поле 'name' обязательно при создании персоны.")
                 person = Person(name=name)
                 created = True
+                prev_person_snap = None
 
             for field in (
                 "name", "slug", "section_path", "position", "headline", "bio", "geo_summary",
@@ -1061,12 +1194,19 @@ def upsert_person(request: HttpRequest) -> JsonResponse:
                 comment=str(body.get("comment") or ""), via=str(body.get("via") or "mcp"),
                 changed_fields={"slug": person.slug, "is_published": person.is_published},
             )
+            person_rev = revisions.record_applied_revision(
+                person, user=request.user, via=str(body.get("via") or "mcp"),
+                operation="create" if created else "upsert",
+                comment=str(body.get("comment") or ""), prev_snapshot=prev_person_snap, supersede_staged=True,
+            )
     except (ValidationError, ValueError) as exc:
         return _json_error(str(exc), status=400)
 
     invalidate_entity(person)
     return _json_ok({
         "created": created,
+        "staged": False,
+        "revision_id": person_rev.pk if person_rev is not None else None,
         "mcp_publish_policy": policy,
         "publish_deferred_by_policy": publish_deferred,
         "person": _serialize_person(person, request, include_blocks=True),

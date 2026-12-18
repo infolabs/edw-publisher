@@ -121,8 +121,8 @@ def base_context(request) -> dict:
 
 # --- publication -----------------------------------------------------------------
 
-def publication_context(request, pub, preview: bool = False) -> dict:
-    blocks = load_blocks([pub.pk], live_only=not preview).get(pub.pk, [])
+def publication_context(request, pub, preview: bool = False, *, blocks_override=None) -> dict:
+    blocks = blocks_override if blocks_override is not None else load_blocks([pub.pk], live_only=not preview).get(pub.pk, [])
     url = absolute(pub.get_detail_url(), request)
     authors = related.authors(pub)
     section = _page_for_path(pub.section_path) if pub.section_path else None
@@ -171,8 +171,8 @@ def publication_context(request, pub, preview: bool = False) -> dict:
     }
 
 
-def render_publication(request, pub, preview=False, *, template_override=None, layout_key_override=None):
-    ctx = publication_context(request, pub, preview=preview)
+def render_publication(request, pub, preview=False, *, template_override=None, layout_key_override=None, blocks_override=None):
+    ctx = publication_context(request, pub, preview=preview, blocks_override=blocks_override)
     layout_key = layout_key_override if layout_key_override is not None else pub.effective_layout
     template = template_override or _layout_template("publication", layout_key)
     resp = HttpResponse(template.render(ctx, request))
@@ -183,16 +183,16 @@ def render_publication(request, pub, preview=False, *, template_override=None, l
     return resp
 
 
-def publication_markdown(request, pub, *, preview: bool = False):
-    blocks = load_blocks([pub.pk], live_only=not preview).get(pub.pk, [])
+def publication_markdown(request, pub, *, preview: bool = False, blocks_override=None):
+    blocks = blocks_override if blocks_override is not None else load_blocks([pub.pk], live_only=not preview).get(pub.pk, [])
     return geo.entity_markdown(pub, blocks, absolute(pub.get_detail_url(), request),
                                authors=related.authors(pub), about=_term_names(pub))
 
 
 # --- page ------------------------------------------------------------------------
 
-def page_context(request, page) -> dict:
-    blocks = load_blocks([page.pk]).get(page.pk, [])
+def page_context(request, page, *, blocks_override=None) -> dict:
+    blocks = blocks_override if blocks_override is not None else load_blocks([page.pk]).get(page.pk, [])
     page_has_h1 = any("<h1" in str(b.data.get("html", "")).lower() for b in blocks)
     url = absolute(page.path, request)
     crumbs = [(p.menu_title or p.title, p.path) for p in page.breadcrumbs]
@@ -215,8 +215,8 @@ def page_context(request, page) -> dict:
     }
 
 
-def render_page(request, page, preview=False, *, template_override=None, layout_key_override=None):
-    ctx = page_context(request, page)
+def render_page(request, page, preview=False, *, template_override=None, layout_key_override=None, blocks_override=None):
+    ctx = page_context(request, page, blocks_override=blocks_override)
     ctx["preview"] = preview
     layout_key = (
         layout_key_override
@@ -225,14 +225,15 @@ def render_page(request, page, preview=False, *, template_override=None, layout_
     )
     template = template_override or _layout_template("page", layout_key)
     resp = HttpResponse(template.render(ctx, request))
-    patch_vary_headers(resp, ["Accept"])
+    patch_vary_headers(resp, ["Accept", "Cookie"] if preview else ["Accept"])
     if preview:
         resp["X-Robots-Tag"] = "noindex, nofollow"
+        resp["Cache-Control"] = "private, no-store"
     return resp
 
 
-def page_markdown(request, page):
-    blocks = load_blocks([page.pk]).get(page.pk, [])
+def page_markdown(request, page, *, blocks_override=None):
+    blocks = blocks_override if blocks_override is not None else load_blocks([page.pk]).get(page.pk, [])
     return geo.entity_markdown(page, blocks, absolute(page.path, request))
 
 
@@ -265,8 +266,8 @@ def _lookup_person_by_slug(slug: str, *, allow_preview: bool = False):
     return None, False
 
 
-def person_context(request, person, preview: bool = False) -> dict:
-    blocks = load_blocks([person.pk], live_only=not preview).get(person.pk, [])
+def person_context(request, person, preview: bool = False, *, blocks_override=None) -> dict:
+    blocks = blocks_override if blocks_override is not None else load_blocks([person.pk], live_only=not preview).get(person.pk, [])
     url = absolute(person.get_detail_url(), request)
     section = _page_for_path(person.effective_section_path)
     crumbs = [(p.menu_title or p.title, p.path) for p in (section.breadcrumbs if section else [])]
@@ -324,8 +325,8 @@ def person_context(request, person, preview: bool = False) -> dict:
     }
 
 
-def render_person(request, person, preview: bool = False, *, template_override=None, layout_key_override=None):
-    ctx = person_context(request, person, preview=preview)
+def render_person(request, person, preview: bool = False, *, template_override=None, layout_key_override=None, blocks_override=None):
+    ctx = person_context(request, person, preview=preview, blocks_override=blocks_override)
     layout_key = layout_key_override if layout_key_override is not None else person.effective_layout
     template = template_override or _layout_template("person", layout_key)
     resp = HttpResponse(template.render(ctx, request))
@@ -336,8 +337,8 @@ def render_person(request, person, preview: bool = False, *, template_override=N
     return resp
 
 
-def person_markdown(request, person, *, preview: bool = False) -> str:
-    blocks = load_blocks([person.pk], live_only=not preview).get(person.pk, [])
+def person_markdown(request, person, *, preview: bool = False, blocks_override=None) -> str:
+    blocks = blocks_override if blocks_override is not None else load_blocks([person.pk], live_only=not preview).get(person.pk, [])
     comp_names = [t.name for t in _person_competency_terms(person)]
     md = geo.entity_markdown(
         person,
@@ -505,21 +506,69 @@ def person_preview_markdown_url(person) -> str:
     return f"/preview/{person_preview_token(person)}.md"
 
 
+def page_preview_token(page) -> str:
+    return signing.dumps({"pk": page.pk, "kind": "page"}, salt=conf.get("PREVIEW_SALT"))
+
+
+def page_preview_url(page) -> str:
+    return f"/preview/{page_preview_token(page)}/"
+
+
+def page_preview_markdown_url(page) -> str:
+    return f"/preview/{page_preview_token(page)}.md"
+
+
 def preview(request, token, as_markdown: bool = False):
     try:
         data = signing.loads(token, salt=conf.get("PREVIEW_SALT"), max_age=conf.get("PREVIEW_MAX_AGE"))
     except signing.BadSignature:
         raise Http404 from None
+
+    want_md = bool(as_markdown or request.GET.get("format") == "md" or _wants_markdown(request))
+    rev_id = data.get("rev_id")
+    if rev_id:
+        from .. import revisions
+
+        Rev = revisions.revision_model()
+        if Rev is None:
+            raise Http404
+        rev = get_object_or_404(Rev, pk=int(rev_id))
+        rkind, virtual_obj, vblocks = revisions.build_virtual_preview(rev)
+        if rkind == "page":
+            if want_md:
+                request._edwpub_route = "preview:md"
+                return _markdown_response(page_markdown(request, virtual_obj, blocks_override=vblocks), private_preview=True)
+            request._edwpub_route = "preview"
+            return render_page(request, virtual_obj, preview=True, blocks_override=vblocks)
+        if rkind == "person":
+            if want_md:
+                request._edwpub_route = "preview:md"
+                return _markdown_response(person_markdown(request, virtual_obj, preview=True, blocks_override=vblocks), private_preview=True)
+            request._edwpub_route = "preview"
+            return render_person(request, virtual_obj, preview=True, blocks_override=vblocks)
+        if want_md:
+            request._edwpub_route = "preview:md"
+            return _markdown_response(publication_markdown(request, virtual_obj, preview=True, blocks_override=vblocks), private_preview=True)
+        request._edwpub_route = "preview"
+        return render_publication(request, virtual_obj, preview=True, blocks_override=vblocks)
+
     kind = data.get("kind", "publication")
+    if kind == "page":
+        page_obj = get_object_or_404(_model("PAGE_MODEL"), pk=data["pk"])
+        if want_md:
+            request._edwpub_route = "preview:md"
+            return _markdown_response(page_markdown(request, page_obj), private_preview=True)
+        request._edwpub_route = "preview"
+        return render_page(request, page_obj, preview=True)
     if kind == "person":
         person_obj = get_object_or_404(_model("PERSON_MODEL"), pk=data["pk"])
-        if as_markdown or request.GET.get("format") == "md" or _wants_markdown(request):
+        if want_md:
             request._edwpub_route = "preview:md"
             return _markdown_response(person_markdown(request, person_obj, preview=True), private_preview=True)
         request._edwpub_route = "preview"
         return render_person(request, person_obj, preview=True)
     pub = get_object_or_404(_model("PUBLICATION_MODEL"), pk=data["pk"])
-    if as_markdown or request.GET.get("format") == "md" or _wants_markdown(request):
+    if want_md:
         request._edwpub_route = "preview:md"
         return _markdown_response(publication_markdown(request, pub, preview=True), private_preview=True)
     request._edwpub_route = "preview"

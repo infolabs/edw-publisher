@@ -456,3 +456,60 @@ class BaseFormSubmission(models.Model):
         labels = self.field_labels or {}
         payload = self.data or {}
         return [(str(labels.get(k) or k), v) for k, v in payload.items()]
+
+
+class BaseContentRevision(models.Model, metaclass=deferred.ForeignKeyBuilder):
+    """Versioned entity + blocks snapshot supporting Shadow Drafts (``staged``) and 1-click rollback."""
+
+    STATE_APPLIED = "applied"
+    STATE_STAGED = "staged"
+    STATE_SUPERSEDED = "superseded"
+    STATE_REJECTED = "rejected"
+
+    STATE_CHOICES = (
+        (STATE_APPLIED, "Применена"),
+        (STATE_STAGED, "Теневой черновик (ожидает утверждения)"),
+        (STATE_SUPERSEDED, "Заменена более новой"),
+        (STATE_REJECTED, "Отклонена"),
+    )
+
+    entity = deferred.ForeignKey(
+        "BaseEntity",
+        on_delete=models.CASCADE,
+        related_name="content_revisions",
+        verbose_name="Объект",
+    )
+    entity_kind = models.CharField("Тип объекта", max_length=24, default="page", db_index=True)
+    revision_number = models.PositiveIntegerField("Номер ревизии", default=1)
+    state = models.CharField(
+        "Состояние",
+        max_length=16,
+        choices=STATE_CHOICES,
+        default=STATE_APPLIED,
+        db_index=True,
+    )
+    via = models.CharField("Канал", max_length=16, default="mcp")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Инициатор",
+    )
+    actor_name = models.CharField("Имя инициатора", max_length=150, blank=True)
+    operation = models.CharField("Операция", max_length=40, default="upsert")
+    comment = models.CharField("Комментарий", max_length=500, blank=True)
+    snapshot = models.JSONField("Снимок полей и блоков", default=dict)
+    diff_summary = models.JSONField("Сводка изменений", default=dict, blank=True)
+    created_at = models.DateTimeField("Дата создания", auto_now_add=True, db_index=True)
+    applied_at = models.DateTimeField("Дата применения", null=True, blank=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("-revision_number", "-id")
+        verbose_name = "Ревизия контента"
+        verbose_name_plural = "Ревизии контента"
+
+    def __str__(self):
+        return f"Rev #{self.revision_number} [{self.state}] ({self.entity_kind} #{self.entity_id})"

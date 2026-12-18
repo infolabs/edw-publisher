@@ -34,6 +34,7 @@ from edw_publisher.models import (
     BaseAIDecisionTrace,
     BaseAIJob,
     BaseContentBlock,
+    BaseContentRevision,
     BaseEditorialEvent,
     BaseExternalPublicationSync,
     BaseFormDefinition,
@@ -137,6 +138,11 @@ class FormField(BaseFormField):
 class FormSubmission(BaseFormSubmission):
     class Meta(BaseFormSubmission.Meta):
         abstract = False
+
+
+class ContentRevision(BaseContentRevision):
+    class Meta(BaseContentRevision.Meta):
+        abstract = False
 ```
 
 Register the corresponding Admin classes from `edw_publisher.admin` (`BasePageAdmin`, `BasePublicationAdmin`, `BasePersonAdmin`, `BaseLayoutTemplateAdmin`, `BaseSiteSettingsAdmin`, `BaseFormDefinitionAdmin`, `BaseFormSubmissionAdmin`, etc.).
@@ -181,6 +187,7 @@ EDW_PUBLISHER = {
     "FORM_DEFINITION_MODEL": "portal.FormDefinition",
     "FORM_FIELD_MODEL": "portal.FormField",
     "FORM_SUBMISSION_MODEL": "portal.FormSubmission",
+    "REVISION_MODEL": "portal.ContentRevision",
     "SITE_NAME": "Example Portal",
     "SITE_URL": "https://portal.example.org",
     "LANGUAGE": "ru",

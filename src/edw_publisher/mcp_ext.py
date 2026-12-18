@@ -1,8 +1,10 @@
 """``edw_mcp`` domain extension: ``EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext``.
 
-Registers 18 editorial, System-One AI pre-tagging, contrastive dataset export,
-GEO audit, MCP publish-policy, and telemetry tools on top of ``edw_mcp.McpServer``
-using ``EdwClient``.
+Registers 28 editorial, Stage 1 AI-Native Page Studio (granular block surgery,
+content revisions & Shadow Drafts, self-describing design-system catalog,
+deterministic preflight QA, Filer media search, Zero-PII Form Designer CRUD),
+System-One AI pre-tagging, contrastive dataset export, GEO audit, MCP
+publish-policy, and telemetry tools on top of ``edw_mcp.McpServer``.
 """
 from __future__ import annotations
 
@@ -12,9 +14,18 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 try:
-    from edw_mcp.protocol import ToolResult, ToolSpec, clamp_model_text
+    from edw_mcp.protocol import ResourceSpec, ToolResult, ToolSpec, clamp_model_text
     from edw_mcp.telemetry import compute_graft_telemetry, format_telemetry_footer
 except ImportError:  # pragma: no cover — fallback when loaded outside edw-mcp host venv
+    @dataclass
+    class ResourceSpec:  # type: ignore[no-redef]
+        uri: str
+        name: str
+        description: str
+        mime_type: str
+        reader: Callable[[], str]
+        meta: dict[str, Any] | None = None
+
     @dataclass
     class ToolResult:  # type: ignore[no-redef]
         text: str
@@ -182,8 +193,19 @@ def register_extension(server, client) -> None:
     ))
 
     def handle_upsert_pub(args: dict[str, Any]) -> ToolResult:
-        payload, raw = _post_json(client, "/api/publisher/mcp/publications/upsert/", args)
+        req_args = {"stage_revision": True, **args}
+        payload, raw = _post_json(client, "/api/publisher/mcp/publications/upsert/", req_args)
         pub = payload["publication"]
+        if payload.get("staged") and payload.get("revision"):
+            rev = payload["revision"]
+            body = (
+                f"Сохранена теневая ревизия `#{rev['id']}` (Rev `#{rev['revision_number']}`, `staged`) "
+                f"для живой публикации `#{pub['id']}` — **{pub['title']}** (`policy=draft_only`)\n"
+                f"- Подписанный предпросмотр ревизии (HTML): {rev['preview_url']}\n"
+                f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}\n"
+                f"- Изменения: `{rev.get('diff_summary')}`"
+            )
+            return _wrap(body, payload, raw, rest_calls=6)
         verb = "Создана" if payload.get("created") else "Обновлена"
         deferred_note = (
             f"\n- Примечание политики (`draft_only`): прямая публикация отложена, материал переведён в `{pub['status']}`"
@@ -226,6 +248,7 @@ def register_extension(server, client) -> None:
                 "erid": {"type": "string"},
                 "auto_analyze": {"type": "boolean"},
                 "publish": {"type": "boolean"},
+                "stage_revision": {"type": "boolean"},
                 "comment": {"type": "string"},
             },
         },
@@ -286,8 +309,19 @@ def register_extension(server, client) -> None:
     ))
 
     def handle_upsert_page(args: dict[str, Any]) -> ToolResult:
-        payload, raw = _post_json(client, "/api/publisher/mcp/pages/upsert/", args)
+        req_args = {"stage_revision": True, **args}
+        payload, raw = _post_json(client, "/api/publisher/mcp/pages/upsert/", req_args)
         page = payload["page"]
+        if payload.get("staged") and payload.get("revision"):
+            rev = payload["revision"]
+            body = (
+                f"Сохранена теневая ревизия `#{rev['id']}` (Rev `#{rev['revision_number']}`, `staged`) "
+                f"для опубликованной страницы `#{page['id']}` **{page['title']}** (`{page['path']}`, `policy=draft_only`)\n"
+                f"- Подписанный предпросмотр ревизии (HTML): {rev['preview_url']}\n"
+                f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}\n"
+                f"- Изменения: `{rev.get('diff_summary')}`"
+            )
+            return _wrap(body, payload, raw, rest_calls=4)
         deferred_note = (
             " · публикация отложена политикой draft_only"
             if payload.get("publish_deferred_by_policy")
@@ -295,7 +329,8 @@ def register_extension(server, client) -> None:
         )
         body = (
             f"Страница `#{page['id']}` **{page['title']}** "
-            f"(`{page['path']}`, `published={page['is_published']}`, `policy={payload.get('mcp_publish_policy')}`{deferred_note})"
+            f"(`{page['path']}`, `published={page['is_published']}`, `policy={payload.get('mcp_publish_policy')}`{deferred_note})\n"
+            f"- Предпросмотр: {page.get('preview_url', page['url'])}"
         )
         return _wrap(body, payload, raw, rest_calls=4)
 
@@ -328,6 +363,7 @@ def register_extension(server, client) -> None:
                 "terms": {"type": "array", "items": {"type": "string"}},
                 "replace_terms": {"type": "boolean"},
                 "blocks": {"type": "array", "items": {"type": "object"}},
+                "stage_revision": {"type": "boolean"},
                 "comment": {"type": "string"},
             },
         },
@@ -598,8 +634,19 @@ def register_extension(server, client) -> None:
     ))
 
     def handle_upsert_person(args: dict[str, Any]) -> ToolResult:
-        payload, raw = _post_json(client, "/api/publisher/mcp/persons/upsert/", args)
+        req_args = {"stage_revision": True, **args}
+        payload, raw = _post_json(client, "/api/publisher/mcp/persons/upsert/", req_args)
         p = payload["person"]
+        if payload.get("staged") and payload.get("revision"):
+            rev = payload["revision"]
+            body = (
+                f"Сохранена теневая ревизия `#{rev['id']}` (Rev `#{rev['revision_number']}`, `staged`) "
+                f"для профиля `#{p['id']}` — **{p['name']}** (`slug={p['slug']}`, `policy=draft_only`)\n"
+                f"- Подписанный предпросмотр ревизии CV: {rev['preview_url']}\n"
+                f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}\n"
+                f"- Изменения: `{rev.get('diff_summary')}`"
+            )
+            return _wrap(body, payload, raw, rest_calls=5)
         verb = "Создана" if payload.get("created") else "Обновлена"
         deferred_note = (
             "\n- Примечание политики (`draft_only`): прямая публикация отложена, профиль сохранён как черновик"
@@ -643,6 +690,7 @@ def register_extension(server, client) -> None:
                 "blocks": {"type": "array", "items": {"type": "object"}},
                 "is_published": {"type": "boolean"},
                 "publish": {"type": "boolean"},
+                "stage_revision": {"type": "boolean"},
                 "comment": {"type": "string"},
             },
         },
@@ -663,4 +711,420 @@ def register_extension(server, client) -> None:
         description="Возвращает действующую политику публикации MCP (`draft_only` или `allow_publish`), настроенную администратором в админке сайта.",
         input_schema={"type": "object", "properties": {}},
         handler=handle_mcp_policy,
+    ))
+
+    # --- Stage 1 AI-Native Page Studio Tools (Block Surgery, Revisions, Design-System, Preflight, Media & Forms) ---
+
+    _TARGET_PROPS: dict[str, Any] = {
+        "entity_id": {"type": "integer", "description": "ID полиморфной сущности (Page, Publication или Person)."},
+        "page_id": {"type": "integer", "description": "ID страницы Page."},
+        "path": {"type": "string", "description": "Путь страницы Page (например '/sozdaem/smi/')."},
+        "publication_id": {"type": "integer", "description": "ID публикации Publication."},
+        "person_id": {"type": "integer", "description": "ID персоны Person."},
+        "slug": {"type": "string", "description": "Слаг персоны Person (например 'ai')."},
+        "stage_revision": {"type": "boolean", "description": "При draft_only на живом объекте сохранить теневую ревизию (по умолчанию true)."},
+        "comment": {"type": "string", "description": "Комментарий для журнала ревизий."},
+    }
+
+    def _format_block_op_result(payload: dict[str, Any]) -> str:
+        op = payload.get("operation", "block_op")
+        ek = payload.get("entity_kind", "entity")
+        eid = payload.get("entity_id")
+        detail = payload.get("operation_detail") or {}
+        if payload.get("staged") and payload.get("revision"):
+            rev = payload["revision"]
+            return (
+                f"Выполнена операция `{op}` в **теневой ревизии `#{rev['id']}`** (Rev `#{rev['revision_number']}`, `staged`) "
+                f"для `{ek} #{eid}` (`policy=draft_only`)\n"
+                f"- Детали: `{detail}`\n"
+                f"- Подписанный предпросмотр ревизии (HTML): {rev['preview_url']}\n"
+                f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}"
+            )
+        return (
+            f"Выполнена операция `{op}` на `{ek} #{eid}` "
+            f"(`revision_id={payload.get('revision_id')}`, `policy={payload.get('mcp_publish_policy')}`): `{detail}`"
+        )
+
+    def handle_patch_block(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/blocks/patch/", args)
+        return _wrap(_format_block_op_result(payload), payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_patch_block",
+        title="Точечно обновить один контент-блок",
+        description=(
+            "Точечно обновляет один контент-блок (`block_id` или `position`) страницы, публикации или профиля CV "
+            "без пересылки остальных блоков: поддерживает слияние ключей `data_patch` и замену подстрок `replace_text` "
+            "(`[{'target': '...', 'replacement': '...'}]`). При `draft_only` на живом объекте создаёт теневую ревизию с `/preview/`."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                **_TARGET_PROPS,
+                "block_id": {"type": "integer"},
+                "position": {"type": "integer"},
+                "block_type": {"type": "string"},
+                "data_patch": {"type": "object"},
+                "replace_text": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["target", "replacement"],
+                        "properties": {
+                            "field": {"type": "string"},
+                            "target": {"type": "string"},
+                            "replacement": {"type": "string"},
+                        },
+                    },
+                },
+                "skip_routing": {"type": "boolean"},
+            },
+        },
+        handler=handle_patch_block,
+    ))
+
+    def handle_insert_block(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/blocks/insert/", args)
+        return _wrap(_format_block_op_result(payload), payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_insert_block",
+        title="Вставить новый контент-блок на позицию",
+        description="Валидирует и вставляет один типизированный контент-блок (`block_type`, `data`) на позицию `position` (или в конец) с сохранением ревизии.",
+        input_schema={
+            "type": "object",
+            "required": ["block_type", "data"],
+            "properties": {
+                **_TARGET_PROPS,
+                "position": {"type": "integer"},
+                "block_type": {"type": "string"},
+                "data": {"type": "object"},
+                "skip_routing": {"type": "boolean"},
+            },
+        },
+        handler=handle_insert_block,
+    ))
+
+    def handle_move_block(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/blocks/move/", args)
+        return _wrap(_format_block_op_result(payload), payload, raw, rest_calls=3)
+
+    server.register_tool(ToolSpec(
+        name="publisher_move_block",
+        title="Переместить контент-блок на другую позицию",
+        description="Меняет порядок одного блока (`block_id` или `from_position` → `to_position`) без повторной передачи данных блоков.",
+        input_schema={
+            "type": "object",
+            "required": ["to_position"],
+            "properties": {
+                **_TARGET_PROPS,
+                "block_id": {"type": "integer"},
+                "from_position": {"type": "integer"},
+                "to_position": {"type": "integer"},
+            },
+        },
+        handler=handle_move_block,
+    ))
+
+    def handle_delete_block(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/blocks/delete/", args)
+        return _wrap(_format_block_op_result(payload), payload, raw, rest_calls=3)
+
+    server.register_tool(ToolSpec(
+        name="publisher_delete_block",
+        title="Удалить один контент-блок",
+        description="Удаляет один блок по `block_id` или `position` и перенумеровывает оставшиеся блоки (с сохранением снимка ревизии для отката).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                **_TARGET_PROPS,
+                "block_id": {"type": "integer"},
+                "position": {"type": "integer"},
+            },
+        },
+        handler=handle_delete_block,
+    ))
+
+    def handle_list_revisions(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json(
+            "/api/publisher/mcp/revisions/",
+            params={
+                "entity_id": args.get("entity_id"),
+                "page_id": args.get("page_id"),
+                "path": args.get("path"),
+                "publication_id": args.get("publication_id"),
+                "person_id": args.get("person_id"),
+                "slug": args.get("slug"),
+                "state": args.get("state"),
+                "limit": args.get("limit", 20),
+            },
+        )
+        rows = payload.get("results") or []
+        lines = [f"Ревизии контента ({len(rows)}):"]
+        for r in rows:
+            lines.append(
+                f"- `rev_id={r['id']}` (Rev `#{r['revision_number']}` · `{r['state']}` · `{r['entity_kind']} #{r['entity_id']}`) "
+                f"op=`{r['operation']}` by `{r['actor_name']}` · блоки=`{r['blocks_count']}` · предпросмотр: {r['preview_url']}"
+            )
+        return _wrap("\n".join(lines), payload, raw, rest_calls=max(2, len(rows)))
+
+    server.register_tool(ToolSpec(
+        name="publisher_list_revisions",
+        title="История ревизий и теневых черновиков объекта",
+        description="Возвращает историю ревизий (`applied`, `staged`, `superseded`, `rejected`), сводку отличий `diff_summary` и ссылки `/preview/` для страницы, публикации или персоны.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "integer"},
+                "page_id": {"type": "integer"},
+                "path": {"type": "string"},
+                "publication_id": {"type": "integer"},
+                "person_id": {"type": "integer"},
+                "slug": {"type": "string"},
+                "state": {"type": "string", "enum": ["applied", "staged", "superseded", "rejected"]},
+                "limit": {"type": "integer"},
+            },
+        },
+        handler=handle_list_revisions,
+    ))
+
+    def handle_rollback_revision(args: dict[str, Any]) -> ToolResult:
+        rev_id = int(args["revision_id"])
+        payload, raw = _post_json(
+            client,
+            f"/api/publisher/mcp/revisions/{rev_id}/rollback/",
+            {
+                "comment": args.get("comment", ""),
+                "stage_revision": args.get("stage_revision", True),
+            },
+        )
+        rev = payload.get("revision") or {}
+        if payload.get("staged"):
+            body = (
+                f"Откат к ревизии `#{rev_id}` сохранён как теневая ревизия `#{rev.get('id')}` (`policy=draft_only`)\n"
+                f"- Предпросмотр на утверждение: {rev.get('preview_url')}"
+            )
+        else:
+            body = (
+                f"Ревизия `#{rev_id}` применена на сайт (`applied=True`, новая ревизия `#{rev.get('id')}`, "
+                f"`policy={payload.get('mcp_publish_policy')}`)."
+            )
+        return _wrap(body, payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_rollback_revision",
+        title="Откатить объект к выбранной ревизии или утвердить staged-ревизию",
+        description="Восстанавливает состояние полей, терминов и блоков из указанной ревизии `revision_id` (или применяет теневую `staged`-ревизию при `allow_publish`).",
+        input_schema={
+            "type": "object",
+            "required": ["revision_id"],
+            "properties": {
+                "revision_id": {"type": "integer"},
+                "stage_revision": {"type": "boolean"},
+                "comment": {"type": "string"},
+            },
+        },
+        handler=handle_rollback_revision,
+    ))
+
+    def handle_design_system(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json("/api/publisher/mcp/design-system/")
+        bts = payload.get("block_types") or []
+        theme = payload.get("theme") or {}
+        lines = [
+            f"# Каталог дизайн-системы и блоков ({len(bts)} типов блоков · тема `{theme.get('theme_name') or 'default'}`)",
+        ]
+        for b in bts:
+            req = ", ".join(b.get("required_fields") or []) or "—"
+            all_f = ", ".join((b.get("fields") or {}).keys())
+            lines.append(f"- `{b['block_type']}` ({b['label']}): поля `[{all_f}]`, обязательные `[{req}]`")
+        if payload.get("authoring_guidelines"):
+            lines.append("\n## Правила сборки страниц:")
+            for g in payload["authoring_guidelines"]:
+                lines.append(f"- {g}")
+        return _wrap("\n".join(lines), payload, raw, rest_calls=3)
+
+    server.register_tool(ToolSpec(
+        name="publisher_get_design_system",
+        title="Каталог типов блоков, JSON-схем и токенов дизайн-системы",
+        description="Возвращает все зарегистрированные типы контент-блоков (включая секционные блоки `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`), их точные JSON-схемы, эталонные примеры и CSS-токены темы сайта.",
+        input_schema={"type": "object", "properties": {}},
+        handler=handle_design_system,
+    ))
+
+    if hasattr(server, "register_resource"):
+        def _read_design_system_resource() -> str:
+            payload, _ = client.get_json("/api/publisher/mcp/design-system/")
+            return json.dumps(payload, ensure_ascii=False, indent=2)
+
+        server.register_resource(ResourceSpec(
+            uri="publisher://design-system/catalog",
+            name="Каталог дизайн-системы и JSON-схем блоков edw-publisher",
+            description="Актуальные JSON-схемы всех типов ContentBlock, эталонные примеры секций и CSS-токены темы портала.",
+            mime_type="application/json",
+            reader=_read_design_system_resource,
+        ))
+
+    def handle_preflight(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/preflight/", args)
+        status_lbl = "PASSED ✓" if payload.get("passed") else "FAILED ✗"
+        m = payload.get("metrics") or {}
+        lines = [
+            f"Preflight-аудит `{payload.get('entity_kind')} #{payload.get('entity_id')}`"
+            + (f" (`revision_id={payload['revision_id']}`)" if payload.get("revision_id") else "")
+            + f": **{status_lbl}** (`preflight={payload.get('preflight_score')}/100`, `GEO={payload.get('geo_score')}/100`)",
+            f"- Блоков: `{m.get('blocks_count', 0)}` · Картинок проверено: `{m.get('images_checked', 0)}` "
+            f"· Внутренних ссылок: `{m.get('internal_links_checked', 0)}` · Витрин: `{m.get('datamarts_checked', 0)}` "
+            f"· JSON-LD: `{m.get('jsonld_types', [])}`",
+        ]
+        for err in payload.get("errors") or []:
+            lines.append(f"- [ERROR] {err}")
+        for warn in payload.get("warnings") or []:
+            lines.append(f"- [WARN] {warn}")
+        return _wrap("\n".join(lines), payload, raw, rest_calls=8)
+
+    server.register_tool(ToolSpec(
+        name="publisher_preflight_check",
+        title="Детерминированный предпусковой контроль вёрстки, медиа, ссылок и GEO",
+        description=(
+            "Рендерит страницу, публикацию, профиль CV или теневую ревизию (`revision_id`) на сервере и проверяет: "
+            "существование и вес (< 250 КБ) изображений на диске, целостность внутренних ссылок и модальных форм `data-open-form`, "
+            "непустоту встроенных витрин `DataMart`, отсутствие широких фиксированных inline-стилей (мобильный адаптив), "
+            "иерархию `<h1>` и валидность `Schema.org` / `GEO`."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "revision_id": {"type": "integer"},
+                "entity_id": {"type": "integer"},
+                "page_id": {"type": "integer"},
+                "path": {"type": "string"},
+                "publication_id": {"type": "integer"},
+                "person_id": {"type": "integer"},
+                "slug": {"type": "string"},
+            },
+        },
+        handler=handle_preflight,
+    ))
+
+    def handle_search_media(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json(
+            "/api/publisher/mcp/media/search/",
+            params={
+                "query": args.get("query"),
+                "folder": args.get("folder"),
+                "kind": args.get("kind", "all"),
+                "limit": args.get("limit", 25),
+            },
+        )
+        rows = payload.get("results") or []
+        lines = [f"Файлы медиатеки Filer ({len(rows)}):"]
+        for r in rows:
+            dims = f" · {r['width']}×{r['height']}" if r.get("width") and r.get("height") else ""
+            lines.append(
+                f"- `file_id={r['file_id']}` [{r['kind']}{dims} · `{(r.get('size') or 0) // 1024} КБ`] "
+                f"**{r['name']}** (папка `{r.get('folder') or '—'}`) → {r.get('url')}"
+            )
+        return _wrap("\n".join(lines), payload, raw, rest_calls=max(2, len(rows)))
+
+    server.register_tool(ToolSpec(
+        name="publisher_search_media",
+        title="Поиск изображений и документов в медиатеке Filer",
+        description="Ищет существующие изображения, логотипы, портреты и PDF-документы в `django-filer` по названию, папке и типу (`image` / `file` / `all`), возвращая `file_id`, размеры в пикселях/КБ и URL.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "folder": {"type": "string"},
+                "kind": {"type": "string", "enum": ["all", "image", "file"]},
+                "limit": {"type": "integer"},
+            },
+        },
+        handler=handle_search_media,
+    ))
+
+    def handle_manage_form(args: dict[str, Any]) -> ToolResult:
+        action = str(args.get("action") or ("upsert" if args.get("fields") or args.get("title") else "list")).lower()
+        if action in ("list", "get"):
+            payload, raw = client.get_json(
+                "/api/publisher/mcp/forms/",
+                params={"slug": args.get("slug")},
+            )
+            if "form" in payload:
+                f = payload["form"]
+                st = f["submission_stats_zero_pii"]
+                body = (
+                    f"# Форма `{f['slug']}` — {f['title']} (`active={f['is_active']}`, `PoW={f['require_pow']}`)\n"
+                    f"- Поля ({len(f['fields'])}): " + ", ".join(f"`{x['name']}` ({x['field_type']})" for x in f["fields"]) + "\n"
+                    f"- Сводка заявок (Zero-PII): всего=`{st['total']}`, доставлено=`{st['delivered']}`, "
+                    f"новые=`{st['new']}`, спам-карантин=`{st['spam_quarantined']}`, ошибки доставки=`{st['delivery_errors']}`"
+                )
+            else:
+                rows = payload.get("results") or []
+                lines = [f"Формы конструктора ({len(rows)}):"]
+                for f in rows:
+                    st = f["submission_stats_zero_pii"]
+                    lines.append(
+                        f"- `{f['slug']}` — **{f['title']}** (`active={f['is_active']}`, полей=`{len(f['fields'])}`, "
+                        f"заявок=`{st['total']}`, спам=`{st['spam_quarantined']}`)"
+                    )
+                body = "\n".join(lines)
+            return _wrap(body, payload, raw, rest_calls=3)
+
+        payload, raw = _post_json(client, "/api/publisher/mcp/forms/upsert/", args)
+        f = payload["form"]
+        verb = "Создана" if payload.get("created") else "Обновлена"
+        deferred = " (активация отложена политикой draft_only)" if payload.get("publish_deferred_by_policy") else ""
+        body = (
+            f"{verb} форма `{f['slug']}` — **{f['title']}** "
+            f"(`is_active={f['is_active']}`, полей=`{len(f['fields'])}`){deferred}."
+        )
+        return _wrap(body, payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_manage_form",
+        title="Управление конструктором форм и Zero-PII статистикой заявок",
+        description=(
+            "Список и инспекция форм обратной связи со сводной Zero-PII статистикой заявок и спам-карантина (`action='list'|'get'`, без доступа к ПДн заявок), "
+            "а также создание/обновление структуры полей формы (`action='upsert'`, с защитой WebCrypto SHA-256 Micro-PoW и учётом `mcp_publish_policy`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "get", "upsert"]},
+                "slug": {"type": "string"},
+                "title": {"type": "string"},
+                "description": {"type": "string"},
+                "submit_label": {"type": "string"},
+                "success_message": {"type": "string"},
+                "is_active": {"type": "boolean"},
+                "log_submissions": {"type": "boolean"},
+                "send_email": {"type": "boolean"},
+                "mail_to": {"type": "string"},
+                "mail_subject": {"type": "string"},
+                "webhook_url": {"type": "string"},
+                "purge_after_delivery": {"type": "boolean"},
+                "require_consent": {"type": "boolean"},
+                "consent_label": {"type": "string"},
+                "require_pow": {"type": "boolean"},
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["name", "label"],
+                        "properties": {
+                            "position": {"type": "integer"},
+                            "name": {"type": "string"},
+                            "label": {"type": "string"},
+                            "field_type": {"type": "string"},
+                            "required": {"type": "boolean"},
+                            "placeholder": {"type": "string"},
+                            "help_text": {"type": "string"},
+                            "choices_text": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+        handler=handle_manage_form,
     ))

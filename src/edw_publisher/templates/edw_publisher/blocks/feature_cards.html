@@ -1,0 +1,42 @@
+<section class="blk blk-feature-cards py-3" aria-label="{{ data.title|default:'Преимущества' }}">
+  <div class="container">
+    {% if data.title %}
+      <h2 class="h4 mb-2">{{ data.title }}</h2>
+    {% endif %}
+    {% if data.subtitle %}
+      <p class="text-muted mb-4">{{ data.subtitle }}</p>
+    {% endif %}
+    <div class="row g-4">
+      {% for it in data.items %}
+        <div class="{% if data.columns == '2' %}col-md-6{% elif data.columns == '4' %}col-md-6 col-xl-3{% else %}col-md-6 col-lg-4{% endif %}">
+          <article class="mk-card mk-card--accent-top h-100 d-flex flex-column justify-content-between">
+            <div>
+              {% if it.badge or it.icon %}
+              <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+                {% if it.badge %}<span class="mk-badge">{{ it.badge }}</span>{% else %}<span></span>{% endif %}
+                {% if it.icon %}<i class="fa {{ it.icon }}" aria-hidden="true"></i>{% endif %}
+              </div>
+              {% endif %}
+              <h3 class="h5 mb-2">{{ it.title }}</h3>
+              <p class="mb-3">{{ it.text }}</p>
+            </div>
+            <div>
+              {% if it.tags %}
+              <div class="d-flex flex-wrap gap-1 mb-2">
+                {% for tg in it.tags %}
+                  <span class="mk-cv-tag">{{ tg }}</span>
+                {% endfor %}
+              </div>
+              {% endif %}
+              {% if it.url %}
+                <a class="mk-doc-link w-100" href="{{ it.url }}"{% if 'http' in it.url %} target="_blank" rel="noopener noreferrer"{% endif %}>
+                  <span>{{ it.link_label|default:"Подробнее" }} →</span>
+                </a>
+              {% endif %}
+            </div>
+          </article>
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>

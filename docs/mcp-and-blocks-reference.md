@@ -1,4 +1,4 @@
-# `edw-publisher` Reference: 19 `ContentBlock` Schemas & 18 `publisher_*` MCP Tools
+# `edw-publisher` Reference: 23 `ContentBlock` Schemas & 28 `publisher_*` MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 
@@ -31,6 +31,10 @@ Before rendering, `edw_publisher.blocks.loader` batch-resolves all referenced `d
 | 17 | `cv_experience` | CV timeline of roles & linked portfolio projects | `{"title": str, "items"*: [{"period"*: str, "role"*: str, "organization": str, "summary": str, "highlights": [str], "project_entity_id": int, "project_url": str, "project_label": str}]}` | Structured `##` / `###` CV experience Markdown |
 | 18 | `cv_credentials` | Software registry entries, patents & certificates | `{"title": str, "items"*: [{"kind": "software_registry"\|"rospatent_evm"\|"patent"\|"certificate"\|"award", "title"*: str, "number": str, "issuer": str, "year": str, "role": str, "url": str, "file_id": int}]}` | Structured credential bullets + `Person` `@graph` |
 | 19 | `cv_education` | Academic degrees, courses & scientific papers | `{"title": str, "items"*: [{"kind": "education"\|"publication"\|"course", "title"*: str, "organization": str, "year": str, "details": str, "url": str}]}` | Structured education & bibliography Markdown |
+| 20 | `feature_cards` | Responsive 2/3/4-column feature card grid | `{"title": str, "subtitle": str, "columns": "2"\|"3"\|"4", "items"*: [{"badge": str, "icon": str, "title"*: str, "text"*: str, "tags": [str], "url": str, "link_label": str}]}` | Structured `###` cards + `has-feature-cards` |
+| 21 | `comparison_table` | Responsive comparison / specification matrix | `{"title": str, "caption": str, "headers": [str], "rows"*: [{"cells": [str], "highlight": bool}]}` | GFM Markdown pipe table + `has-comparison-table` |
+| 22 | `step_timeline` | Process steps / implementation roadmap | `{"title": str, "subtitle": str, "items"*: [{"step": str, "badge": str, "title"*: str, "text"*: str}]}` | Numbered Markdown timeline + `has-timeline` |
+| 23 | `doc_links` | Document, repository & certificate link card | `{"title": str, "text": str, "items"*: [{"title"*: str, "url": str, "file_id": int, "icon": str, "badge": str}]}` | Batch-resolved Filer/external links + `has-doc-links` |
 
 Custom project block types can be added at startup via `edw_publisher.blocks.registry.register(BlockType(...))`.
 
@@ -38,7 +42,7 @@ Custom project block types can be added at startup via `edw_publisher.blocks.reg
 
 ## 2. Governed MCP Tools (`EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`)
 
-When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **18 domain tools** alongside the **11 core `edw_*` tools** (`29` tools total). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
+When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **28 domain tools** (plus the `publisher://design-system/catalog` MCP resource) alongside the **11 core `edw_*` tools** (`39` tools total). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
 
 | # | MCP Tool Name | Category | Governance & Behavior |
 |---|---|---|---|
@@ -60,3 +64,13 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **18 domain tools*
 | 16 | `publisher_telemetry_report` | Operations | Aggregates `TelemetryRollup` traffic split (`humans`, `search_bots`, `ai_bots`, slow requests, top paths) over a requested window. |
 | 17 | `publisher_export_training_dataset` | AI Distillation | Exports teacher-student `AIDecisionTrace` and editorial correction pairs in JSONL-ready format for local System-One model fine-tuning. |
 | 18 | `publisher_crosspost_sync` | Social Outbox | Inspects or triggers `ExternalPublicationSync` outbox delivery (`VK` / `MAX`), supporting `dry_run=True` verification. |
+| 19 | `publisher_patch_block` | Page Studio (Stage 1) | Surgically updates a single block (`block_id` or `position`) via `data_patch` or `replace_text` (`~90%` token savings); creates a Shadow Revision (`staged`) with `/preview/<rev_token>/` under `draft_only`. |
+| 20 | `publisher_insert_block` | Page Studio (Stage 1) | Validates and inserts a single typed `ContentBlock` at `position` (or appends) with automatic revision snapshotting. |
+| 21 | `publisher_move_block` | Page Studio (Stage 1) | Moves an existing block to `to_position` without re-transmitting block payloads. |
+| 22 | `publisher_delete_block` | Page Studio (Stage 1) | Removes a single block by `block_id` or `position` and re-indexes remaining positions (with rollback snapshot). |
+| 23 | `publisher_list_revisions` | Revisions & Staging | Lists `ContentRevision` history (`applied`, `staged`, `superseded`, `rejected`), `diff_summary`, and signed `/preview/<rev_token>/` URLs. |
+| 24 | `publisher_rollback_revision` | Revisions & Staging | Restores an entity to any historical `revision_id` (or approves/applies a `staged` Shadow Draft under `allow_publish`). |
+| 25 | `publisher_get_design_system` | Design System | Introspects all 23 registered `BlockType` JSON schemas, composite section examples, and host theme CSS tokens (also exposed as MCP resource `publisher://design-system/catalog`). |
+| 26 | `publisher_preflight_check` | Preflight QA | Server-side deterministic render audit on live entities, drafts, or `revision_id`: checks disk images & `< 250 KB` budgets, internal links, `data-open-form` targets, `DataMart` counts, mobile fixed-width styles, `<h1>`, and `0..100` GEO score. |
+| 27 | `publisher_search_media` | Media / Filer | Searches existing `django-filer` images, logos, and documents by `query`, `folder`, and `kind`, returning `file_id`, dimensions, byte size, and URL. |
+| 28 | `publisher_manage_form` | Forms (Zero-PII) | Lists/inspects `FormDefinition` schemas with aggregated Zero-PII submission & spam counters (`action='list'\|'get'`), or creates/updates form fields (`action='upsert'`) respecting `mcp_publish_policy`. |

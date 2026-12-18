@@ -133,6 +133,99 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
     return result
 
 
+def hydrate_block_dicts(
+    block_items: list[dict[str, Any]],
+    *,
+    entity_id: int = 0,
+    live_only: bool = False,
+) -> list[RenderedBlock]:
+    """Hydrate in-memory block dicts (e.g. from a staged ``ContentRevision``) without N+1 queries."""
+    from filer.models import File
+
+    from edw.models.entity import EntityModel
+
+    if not block_items:
+        return []
+
+    file_ids: set[int] = set()
+    ref_ids: set[int] = set()
+    poll_ids: set[int] = set()
+    form_slugs: set[str] = set()
+    known = registry.all_types()
+
+    for item in block_items:
+        btype = str(item.get("block_type") or "")
+        bdata = item.get("data") or {}
+        spec = known.get(btype)
+        if not spec:
+            continue
+        file_ids.update(i for i in spec.media_ids(bdata) if i)
+        ref_ids.update(i for i in spec.entity_ids(bdata) if i)
+        if btype == "poll_embed" and bdata.get("poll_id"):
+            poll_ids.add(int(bdata["poll_id"]))
+        if btype == "form_embed" and bdata.get("form_slug"):
+            form_slugs.add(str(bdata["form_slug"]).strip())
+
+    files = {f.pk: f for f in File.objects.filter(pk__in=file_ids)} if file_ids else {}
+    entities = {}
+    if ref_ids:
+        qs = EntityModel.objects.filter(pk__in=ref_ids, active=True)
+        entities = {e.pk: e for e in qs}
+        if live_only:
+            entities = {k: v for k, v in entities.items() if not hasattr(v, "is_live") or v.is_live()}
+
+    polls: dict[int, Any] = {}
+    poll_model_name = conf.get("POLL_MODEL")
+    if poll_ids and poll_model_name:
+        Poll = apps.get_model(poll_model_name)
+        pqs = Poll.objects.filter(pk__in=poll_ids).prefetch_related("options")
+        if live_only:
+            pqs = pqs.filter(is_active=True)
+        polls = {p.pk: p for p in pqs}
+
+    forms: dict[str, Any] = {}
+    form_model_name = conf.get("FORM_DEFINITION_MODEL")
+    if form_slugs and form_model_name:
+        FormDef = apps.get_model(form_model_name)
+        fqs = FormDef.objects.filter(slug__in=form_slugs).prefetch_related("fields")
+        if live_only:
+            fqs = fqs.filter(is_active=True)
+        forms = {f.slug: f for f in fqs}
+
+    out: list[RenderedBlock] = []
+    incut_seq = 0
+    for idx, item in enumerate(block_items):
+        btype = str(item.get("block_type") or "")
+        bdata = item.get("data") or {}
+        spec = known.get(btype)
+        if not spec:
+            continue
+        incut_side = "right"
+        if btype == "related_incut":
+            req_side = bdata.get("side") or "auto"
+            if req_side == "auto":
+                incut_side = "right" if (incut_seq % 2 == 0) else "left"
+                incut_seq += 1
+            else:
+                incut_side = req_side
+        out.append(
+            RenderedBlock(
+                id=int(item.get("id") or (idx + 1)),
+                position=int(item.get("position", idx)),
+                block_type=btype,
+                data=bdata,
+                template=spec.template,
+                files=files,
+                entities=entities,
+                polls=polls,
+                forms=forms,
+                index=len(out),
+                incut_side=incut_side,
+            )
+        )
+    return out
+
+
 def blocks_text(blocks: list[RenderedBlock]) -> str:
     return "\n\n".join(t for t in (b.text() for b in blocks) if t)
 

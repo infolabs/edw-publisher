@@ -6,10 +6,10 @@
 
 Where traditional CMS platforms treat pages and articles as isolated HTML documents with flat tags—and force engineering teams to bolt on external search indices, BI pipelines, social crossposters, CAPTCHA trackers, and custom LLM scrapers—`edw-publisher` builds directly on the **Zero-ETL polymorphic entity, boolean MPTT taxonomy (`OR` / `XOR` / `AND` / `NOT`), and declarative `DataMart` core** of `django-edw`:
 
-1. **Typed Zero-`N+1` Content Blocks & Sandboxed Templates** — 19 validated JSON `ContentBlock` types (`nh3`-sanitized rich text, batch-resolved `data-entity-ref` links that automatically unlink unpublished targets, embedded `DataMart` facets, KPIs, FAQs, quotes, polls, forms, and structured CV sections) paired with file-based or sandboxed DB `LayoutTemplate` routing (`template_sandbox.py`) and signed live previews.
+1. **Typed Zero-`N+1` Content Blocks & Sandboxed Templates** — 23 validated JSON `ContentBlock` types (`nh3`-sanitized rich text, batch-resolved `data-entity-ref` links that automatically unlink unpublished targets, responsive composite sections `feature_cards` / `comparison_table` / `step_timeline` / `doc_links`, embedded `DataMart` facets, KPIs, FAQs, quotes, polls, forms, and structured CV sections) paired with file-based or sandboxed DB `LayoutTemplate` routing (`template_sandbox.py`) and signed live previews.
 2. **Newsroom FSM, Expert/Team Profiles & Privacy-First Forms** — a 3-tier editorial state machine (`draft → on_editing → on_approval → published` + `archived`, `EditorialEvent` audit trail, ad-marking `erid` compliance), first-class `Person` entities (authors, speakers, AI agents, and print-ready A4 CV pages with automatic WebP square derivatives), zero-PII HMAC polls, and a built-in Form Designer protected by **WebCrypto SHA-256 Micro-Proof-of-Work** anti-spam without third-party tracking cookies by default.
 3. **First-Class GEO (Generative Engine Optimization) & Multi-Channel Syndication** — every published page, article, and person profile automatically exposes a deterministic Markdown mirror (`*.md` and `Accept: text/markdown` with `Vary: Accept`), `/llms.txt` and `/llms-full.txt` indexes, a unified `Schema.org @graph` JSON-LD payload, SSR `.dm-snapshot` + `ItemList` HTML inside React 18 DataMarts, a `0..100` GEO Readiness Auditor, RSS/Yandex News/Dzen/Google News feeds, and a transactional two-way **`Site ⇄ VK / MAX`** outbox with anti-echo webhook protection.
-4. **Local System-One AI Pre-Tagging & Governed MCP Editorial Layer** — compiles the live `django-edw` term tree into structured System-One classification tasks (`XOR → single choice`, `OR → multi-label`, `quality → score`) executable via local ONNX/HTTP sidecars or outbound pull-workers (`edw-publisher-ai-worker`, zero inbound GPU ports), records teacher-student distillation traces (`AIDecisionTrace`), routes optimal layouts via `semantic_similar(mode="routing")`, and extends `edw-mcp` with **18 `publisher_*` MCP tools** (29 tools combined with `django-edw`) governed at runtime by an admin-controlled `draft_only` / `allow_publish` policy.
+4. **Local System-One AI Pre-Tagging & Governed MCP Editorial Studio** — compiles the live `django-edw` term tree into structured System-One classification tasks (`XOR → single choice`, `OR → multi-label`, `quality → score`) executable via local ONNX/HTTP sidecars or outbound pull-workers (`edw-publisher-ai-worker`, zero inbound GPU ports), records teacher-student distillation traces (`AIDecisionTrace`), routes optimal layouts via `semantic_similar(mode="routing")`, and extends `edw-mcp` with **28 `publisher_*` MCP tools** (39 tools combined with `django-edw`) including granular single-block surgery, `ContentRevision` shadow drafts & 1-click rollback, self-describing design-system catalog, and deterministic preflight QA governed at runtime by `draft_only` / `allow_publish`.
 
 ---
 
@@ -157,7 +157,7 @@ edw-publisher-ai-worker --interval 2.0
 |---|---|
 | **Installation, Concrete Model Wiring & Settings (`EDW_PUBLISHER`)** | [INSTALL.md](INSTALL.md) |
 | **Open-Source Comparison, 16-Point Matrix, SWOT & Applicability (EN / RU)** | [docs/en/swot-and-applicability.md](docs/en/swot-and-applicability.md) · [docs/ru/swot-and-applicability.md](docs/ru/swot-and-applicability.md) |
-| **19 ContentBlock JSON Schemas & 18 `publisher_*` MCP Tools Reference** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
+| **23 ContentBlock JSON Schemas & 28 `publisher_*` MCP Tools Reference** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
 | **Underlying Semantic MDM & Faceted DataMart Core (`django-edw 0.2.0`)** | [github.com/infolabs/django-edw](https://github.com/infolabs/django-edw) |
 
 ---
@@ -165,7 +165,7 @@ edw-publisher-ai-worker --interval 2.0
 ## Roadmap
 
 1. **AI-Native Conversational Page Studio (leaping past manual drag-and-drop admin page builders)**:
-   - **Stage 1 — Granular Block Surgery, Shadow Revisions (`ContentRevision`), Design-System Catalog & Preflight Linter**:
+   - **Stage 1 (Implemented ✓) — Granular Block Surgery, Shadow Revisions (`ContentRevision`), Design-System Catalog & Preflight Linter**:
      - atomic single-block MCP tools (`publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block`) avoiding full-page payload re-transmission;
      - `ContentRevision` snapshot history supporting **Shadow Drafts** (`staged`) on already-live `Page` / `Person` / `Publication` entities under `draft_only`, signed `/preview/<rev_token>/` preview links, 1-click Admin approval, and instant rollback (`publisher_list_revisions`, `publisher_rollback_revision`);
      - self-describing design-system catalog (`publisher_get_design_system`, MCP resource `publisher://design-system/catalog`) plus responsive composite section blocks (`feature_cards`, `comparison_table`, `step_timeline`, `doc_links`) replacing raw HTML inside `rich_text`;
