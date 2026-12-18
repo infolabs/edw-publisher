@@ -1,0 +1,123 @@
+# Open-Source Landscape Comparison, SWOT Analysis & Applicability Boundaries
+
+🌐 **English** | **[Русский](../ru/swot-and-applicability.md)** · **[← Back to README](../../README.md)**
+
+This guide helps software architects, engineering leads, and newsroom CTOs evaluate where **`edw-publisher` + [`django-edw`](https://github.com/infolabs/django-edw)** provides a decisive structural advantage—and where an alternative open-source platform is the better tool for the job.
+
+---
+
+## 1. Peer Open-Source Reference Set
+
+Open-source publishing and CMS platforms cluster into five distinct architectural families. We benchmark `edw-publisher` against the leading active systems across all five families (2025–2026 baseline):
+
+1. **Wagtail 7 / 8** *(Python / Django, BSD-3-Clause)* — the flagship Django visual CMS built around `StreamField` page trees and a broad agency ecosystem.
+2. **Superdesk** *(Python / Angular, **AGPLv3**)* — an enterprise headless wire-agency newsroom management system developed by Sourcefabric with major national press agencies.
+3. **Ghost 5 / 6** *(Node.js, MIT)* — the gold standard for independent creator blogs, paid Stripe memberships, and integrated email newsletters.
+4. **Payload CMS 3** *(TypeScript / Next.js, MIT)* and **Strapi 5** *(TypeScript / Node.js, MIT + paid Open-Core Enterprise tiers)* — leading code-first headless CMS frameworks for React/Next.js frontend teams.
+5. **Drupal (Thunder distribution)** and **WordPress (Gutenberg / Newspack)** *(PHP, GPLv2+)* — traditional monolithic PHP publishing suites with massive off-the-shelf plugin catalogs.
+
+---
+
+## 2. 16-Criterion Architectural Comparison Matrix
+
+| # | Architectural Criterion | `edw-publisher` + `django-edw` | Wagtail 7 / 8 | Superdesk | Ghost | Payload CMS 3 | Strapi 5 (CE) | Drupal Thunder |
+|---|---|---|---|---|---|---|---|---|
+| 1 | **Primary Runtime Stack** | Python 3.12 · Django 6.1 · PostgreSQL 16 | Python · Django · PostgreSQL/MySQL | Python (Eve) · Mongo · Elastic · Angular | Node.js · MySQL | TypeScript · Next.js · Postgres/Mongo | TypeScript · Node.js · SQL | PHP 8 · Drupal 10/11 · SQL |
+| 2 | **Core License** | **BSD-3-Clause** | **BSD-3-Clause** | **AGPLv3** *(network copyleft)* | MIT | MIT | MIT *(Open-Core)* | GPLv2+ |
+| 3 | **Polymorphic Domain Entities & MDM Relations** | **Native (`Entity`, `EntityRelation`)** | Via Django models / Snippets | News items & packages only | No (flat `Post`/`Page`) | JSON/SQL collections | SQL collections | Drupal Entities + Paragraphs |
+| 4 | **Boolean Taxonomy (`OR/XOR/AND/NOT`) & Faceted DataMarts** | **Native in PostgreSQL (`Term` MPTT + `DataMart`, Zero-ETL)** | Flat `taggit` tags / external Elastic | IPTC categories over Elastic | Flat tags only | Manual SQL/API filters | Manual REST/GraphQL filters | Taxonomy + Facets + Search API |
+| 5 | **Server-Side 1D/2D Analytical Cross-Tabs (`/pivot/`)** | **Built-in (`XOR` vs `OR` bucket semantics)** | No | No | No | No | No | No (basic SQL Views only) |
+| 6 | **Visual WYSIWYG Page Canvas** | Typed JSON blocks in Django Admin + template sandbox | **Best-in-class `StreamField` + live preview** | Newsroom story editor | **Best-in-class Koenig block editor** | React block admin builder | Dynamic Zones | Paragraphs + Layout Builder |
+| 7 | **Newsroom FSM (`journalist → editor → chief`) & Audit Log** | **Built-in (`django-fsm-2` + `EditorialEvent`, free BSD-3)** | Built-in `Workflow` / `Task` moderation | **Industrial multi-desk agency shifts** | Basic roles (`Contributor`..`Owner`) | Drafts + access hooks | **Gated behind paid Enterprise/Growth** | Content Moderation module |
+| 8 | **Turnkey Public SSR Portal + Reactive Catalogs** | **Yes (Django SSR + React 18 DataMart)** | Yes (Django SSR) | **No (headless newsroom back-office only)** | Yes (Handlebars SSR) | Via Next.js App Router | **No (headless API only)** | Yes (Twig SSR) |
+| 9 | **Native GEO Surface (`llms.txt`, `*.md`, `Accept: text/markdown`)** | **Built-in across all URLs + `0..100` GEO Auditor** | Not built-in (requires custom build) | No | No | Not built-in | Not built-in | External contrib modules |
+| 10 | **Zero-JS SSR Snapshots Inside Dynamic Faceted Catalogs** | **Built-in (`.dm-snapshot` + `ItemList` JSON-LD)** | Standard SSR pages only | No | Flat post lists only | Custom Next.js implementation | No | Theme/Views dependent |
+| 11 | **Governed MCP Server (`draft_only` / `allow_publish`)** | **29 tools (`18 publisher_*` + `11 edw_*`) + Graft telemetry** | Community/experimental packages | No | Third-party wrappers | Collection MCP plugin | Third-party wrappers | Experimental contrib modules |
+| 12 | **Local System-One AI Pre-Tagging & Trace Distillation** | **Built-in (ONNX/HTTP + pull-worker + `AIDecisionTrace`)** | Cloud LLM plugins (`wagtail-ai`) | No | No | Cloud OpenAI/Anthropic hooks | Cloud plugins | Contrib external LLM modules |
+| 13 | **Privacy-First Anti-Spam Without Third-Party Cookie Trackers** | **WebCrypto SHA-256 Micro-PoW + nonce + quarantine + step-up** | External CAPTCHA packages | No public forms | Built-in signup protection | External integration required | External integration required | Captcha / Antibot contrib modules |
+| 14 | **News Aggregator Feeds & Ad-Marking (`erid`) Compliance** | **Built-in (`rss2_media`, `yandex_news`, `dzen`, `google_news`, `erid`)** | Basic RSS only | IPTC / NewsML-G2 wire standards | Basic RSS | No | No | Custom/regional contrib modules |
+| 15 | **Two-Way Social Sync (`Site ⇄ VK / MAX`)** | **Transactional Outbox + anti-echo webhooks** | No | Outbound wire/social outputs | Zapier / webhooks | No | No | Separate contrib modules |
+| 16 | **Paid Reader Subscriptions (Paywall) & Bulk Newsletter ESP** | Not built-in | External integration | No | **Built-in (Stripe + Newsletter)** | External integration | External integration | External Commerce/Newsletter modules |
+
+---
+
+## 3. Detailed SWOT Analysis
+
+### Strengths (Internal)
+
+1. **Zero-ETL Unity of Semantic MDM and Publishing (`django-edw`)**:
+   - In most CMS architectures, an article, an employee profile, a portfolio case study, and a software certificate live in disconnected tables without shared taxonomy algebra. In `edw-publisher`, every content object is a polymorphic `Entity` classified by a single boolean MPTT `Term` tree (`OR`, `XOR`, `AND`, `NOT`).
+   - Any dynamic catalog, news stream, or team showcase is declared as a zero-SQL `DataMart`—instantly serving a faceted React UI, DRF JSON endpoints, 2D analytical `/pivot/` cross-tabs, and IC-weighted `semantic_similar` routing on a single PostgreSQL database.
+2. **First-Class Generative Engine Optimization (GEO)**:
+   - Discovery is rapidly shifting from traditional search snippets to LLM answer engines and AI research agents. `edw-publisher` treats machine readability as a primary contract: `/llms.txt`, `/llms-full.txt`, clean `*.md` mirrors on every URL, `Accept: text/markdown` HTTP content negotiation (`Vary: Accept`), unified `Schema.org @graph` JSON-LD, SSR `.dm-snapshot` HTML inside React DataMarts, and a deterministic `0..100` GEO Readiness score.
+3. **Enterprise-Governed MCP Editorial Workflow**:
+   - Combining `11` analytical `edw_*` tools with `18` editorial `publisher_*` tools lets AI agents audit GEO scores, normalize WebP portraits, analyze drafts, and update structured blocks without raw SQL or HTML scraping.
+   - Crucially, `SiteSettings.mcp_publish_policy` (`draft_only` vs `allow_publish`) gives human editors a live runtime kill-switch / permission toggle in Django Admin—solving the governance gap of naive MCP wrappers.
+4. **Sovereign Local AI Pre-Tagging & Outbound Pull-Worker**:
+   - Automatically compiles live EDW taxonomy folders into structured System-One classification prompts for compact local ONNX/HTTP models.
+   - Supports an outbound GPU pull-worker (`edw-publisher-ai-worker`) so private inference servers behind NAT/firewalls never open inbound network ports, while recording teacher-student `AIDecisionTrace` logs for continuous distillation.
+5. **Turnkey Media Compliance & Tracker-Free Form Protection**:
+   - Ships multi-role newsroom FSM, advertising-law metadata (`erid`), specialized news aggregator feeds, transactional two-way `VK / MAX` synchronization, and WebCrypto SHA-256 Micro-PoW form anti-spam that blocks automated bots without exposing visitors to third-party CAPTCHA tracking cookies.
+6. **Permissive `BSD-3-Clause` Licensing**:
+   - Unlike `Superdesk` (`AGPLv3`) or GPL-based PHP platforms, `BSD-3-Clause` permits unrestricted commercial, B2G, on-premise, and proprietary vertical adaptations.
+
+---
+
+### Weaknesses (Internal) & Architectural Mitigations
+
+1. **Admin-Centric Block Editing vs Visual Drag-and-Drop Canvas**:
+   - *Reality*: Editors assemble content via structured Django Admin inlines and typed JSON block forms rather than a Notion-style visual canvas (`Ghost Koenig` / `Wagtail StreamField`) or real-time multiplayer CRDT editor.
+   - *Mitigation*: Strict JSON block schemas prevent layout breakage across desktop/mobile/Markdown views, `LayoutTemplate` offers live sandboxed preview, and MCP agent workflows automate complex multi-block page assembly.
+2. **Deliberate Coupling to `django-edw` and PostgreSQL**:
+   - *Reality*: Relies on PostgreSQL 15/16 (`JSONField`, indexes, `NOT EXISTS` De Morgan anti-joins) and materialized `django-edw` models (`Entity`, `Term`, `DataMart`). It cannot be used as a lightweight SQLite/MySQL blog app.
+   - *Mitigation*: Clear architectural positioning—use `edw-publisher` when `django-edw` + PostgreSQL is the primary operational data core.
+3. **Focused Theme Ecosystem**:
+   - *Reality*: Ships clean semantic HTML/JSON-LD primitives and reference templates rather than a marketplace of hundreds of consumer themes.
+   - *Mitigation*: Clean separation between block schemas (`blocks/`), structured metadata (`seo/`), and presentation layouts (`TEMPLATE_DIRS_PREFIX` + `LayoutTemplate`) allows rapid adaptation to custom corporate design systems (demonstrated by [infolabs.ru](https://infolabs.ru/)).
+4. **No Built-In Subscriber Paywall or Bulk Marketing ESP**:
+   - *Reality*: Does not bundle Stripe reader billing or bulk newsletter campaign management.
+   - *Mitigation*: Provides clean syndication feeds, webhooks, and REST/MCP hooks to integrate dedicated billing or ESP systems where required.
+
+---
+
+### Opportunities (External)
+
+1. **Rising Demand for GEO-Ready Corporate, Scientific, and Public-Sector Portals**:
+   - Organizations increasingly require portals that serve verified, structured facts (`*.md` + `Schema.org @graph`) to external and internal AI assistants without hallucination-inducing HTML noise.
+2. **Multi-Portal Regional Media Networks**:
+   - Running dozens of regional newsrooms (such as the next-generation InfoLabs *Network Media Platform*) over shared taxonomy conventions, social outboxes, and centralized local S1 GPU pre-tagging workers.
+3. **Privacy-Preserving Active Learning on Editorial & Form Streams**:
+   - Extending `AIDecisionTrace` active-learning loops to local S1 form triage (`spam / ham / topic routing`) inside air-gapped or regulated contours.
+
+---
+
+### Threats (External) & Risk Management
+
+1. **Rapid AI/MCP Plugin Proliferation in Mainstream CMSs**:
+   - *Mitigation*: Double down on deep structural differentiators that thin plugins cannot replicate—**Zero-ETL boolean MPTT/DAG DataMarts, `/pivot/` analytics, IC-weighted `semantic_similar` routing, and local S1 teacher-student distillation**.
+2. **External Social & Aggregator API Churn (`VK`, `MAX`, news feeds)**:
+   - *Mitigation*: Isolate external protocols behind idempotent `ExternalPublicationSync` outbox adapters and `SyndicationFeed` formatters with `dry_run` verification.
+3. **Scope Creep Toward Consumer Site-Builders**:
+   - *Mitigation*: Maintain strict non-goals—never dilute the core semantic publishing & MDM architecture by chasing e-commerce carts or no-code landing-page builders.
+
+---
+
+## 4. Architectural Decision Tree
+
+```mermaid
+flowchart TD
+    Q1{"Do you need faceted DataMarts, boolean\ntaxonomy, newsroom FSM, native GEO (*.md / llms.txt),\nor governed MCP on Python / Django + PostgreSQL?"}
+    Q1 -- "Yes" --> WIN["Choose edw-publisher + django-edw\n(Media networks, B2G, research & corporate portals,\nexpert CV & product registries)"]
+    Q1 -- "No" --> Q2{"Is the primary goal a creator blog\nwith Stripe paywalls & email newsletters?"}
+    Q2 -- "Yes" --> GHOST["Choose Ghost (Node.js)"]
+    Q2 -- "No" --> Q3{"Is your team 100% TypeScript / Next.js\nbuilding a pure headless backend?"}
+    Q3 -- "Yes" --> PAYLOAD["Choose Payload CMS 3"]
+    Q3 -- "No" --> Q4{"Large wire agency ingesting IPTC NewsML-G2\nwhere AGPLv3 is acceptable?"}
+    Q4 -- "Yes" --> SD["Choose Superdesk"]
+    Q4 -- "No" --> WAG["For visual Django landing pages — Wagtail;\nfor shared PHP hosting & turnkey plugins — WordPress / Drupal"]
+```
+
+### Summary of Applicability Boundaries
+
+- **Choose `edw-publisher`** when your portal is a **living knowledge graph, multi-role newsroom, or multi-axis catalog**: hundreds to hundreds of thousands of typed entities, intersecting boolean facets, strict editorial governance, sovereign local AI pre-tagging, `100/100` GEO machine readability, and agentic MCP operations.
+- **Choose an alternative** when you need a no-code visual landing-page builder for non-technical marketers, an e-commerce store with cart/checkout, or a solo creator newsletter with built-in Stripe billing.

@@ -1,21 +1,179 @@
-# edw-publisher
+# EDW Publisher (`0.1.0`)
 
-Тиражируемый издательский пакет поверх `django-edw 0.2.0` (Django 5.2–6.1, Python 3.12+):
+🌐 **English** | **[Русский (README.ru.md)](README.ru.md)**
 
-- **Типизированные контент-блоки** (`ContentBlock`, 16 типов включая `form_embed`, `poll_embed`, `official_comment`, с валидацией и `nh3`-санитизацией, пакетная загрузка без `N+1`, замена `django-fluent-contents` и `django-page-builder`);
-- **Дизайнер форм и многослойный антиспам (`edw_publisher.forms_builder`, замена `django-form-designer-ai`)**: конструктор `FormDefinition` + `FormField` в админке, журнал заявок `FormSubmission` (`JSONField` вместо EAV, экспорт CSV с UTF-8 BOM, режимы отправки на e-mail/webhook и автоматического удаления после доставки `purge_after_delivery`), встраивание блоком `form_embed` и модалкой `data-open-form`, антиспам **Варианта Б** (подписанный одноразовый токен в Redis, honeypot, фоновый WebCrypto SHA-256 Micro-PoW, эвристика высокоэнтропийных строк и Gmail dot-trick, карантин спама + адаптивный Step-Up на Yandex SmartCaptcha);
-- **Дерево страниц и публикаций с редакционным маршрутом FSM** (`draft` → `on_editing` → `on_approval` → `published`, ролевая матрица `journalist / editor / editor_in_chief`, журнал событий `EditorialEvent`, подписанный предпросмотр `/preview/<token>/`, маркировка рекламы `erid`);
-- **System-One ИИ-предразметка и маршрутизация шаблонов**: единый протокол для **Laya** (`POST /v1/systemone`, INT8 ONNX sidecar с атомарным hot-reload или pull-воркер), **Uncertainty Routing** и **TypeSafe AI Jev** (`jev_enabled=False` по умолчанию в пакете), компиляция дерева терминов EDW (`XOR → choice`, `OR → noul`, `quality → score`), теневой режим дистилляции (`AIDecisionTrace`) и автоматический подбор шаблона через `semantic_similar(mode="routing")`;
-- **Двусторонний кросспостинг (`Сайт ⇄ VK / MAX`)**: транзакционный Outbox с дедупликацией (`ExternalPublicationSync`) и анти-эхо защитой входящих вебхуков;
-- **SEO + GEO (Generative Engine Optimization)**: единый граф Schema.org `@graph` JSON-LD, Вариант B для React-витрин EDW (SSR HTML-снимок `.dm-snapshot` + `ItemList` JSON-LD внутри `.ex-data-mart`), `/llms.txt`, `/llms-full.txt`, Markdown-зеркала (`*.md` и `Accept: text/markdown` с `Vary: Accept`), гибкий `robots.txt` и изоляция боевых счётчиков по `canonical_hosts`;
-- **Мультиканальная синдикация** (`rss2_media`, `dzen_channel`, `yandex_news`, `google_news_sitemap`);
-- **Лёгкая телеметрия нагрузки** (`TelemetryMiddleware` → Redis → почасовые агрегаты `TelemetryRollup`);
-- **Расширение MCP** (`EDW_MCP_EXTENSIONS=edw_publisher`, 14 инструментов `publisher_*`).
+**EDW Publisher** (`edw-publisher`) is an open-source **Semantic Publishing, Newsroom Workflow, Generative Engine Optimization (GEO), and Governed AI/MCP Editorial Engine** built on **[`django-edw 0.2.0`](https://github.com/infolabs/django-edw)** (`Django>=5.2,<6.2`, Python 3.12+, PostgreSQL 15/16).
 
-## План дальнейшего развития (Roadmap)
+Where traditional CMS platforms treat pages and articles as isolated HTML documents with flat tags—and force engineering teams to bolt on external search indices, BI pipelines, social crossposters, CAPTCHA trackers, and custom LLM scrapers—`edw-publisher` builds directly on the **Zero-ETL polymorphic entity, boolean MPTT taxonomy (`OR` / `XOR` / `AND` / `NOT`), and declarative `DataMart` core** of `django-edw`:
 
-1. **ИИ-антиспам и скоринг обращений на базе `Laya` (Вариант В для `edw_publisher.forms_builder`)**:
-   - Подключение локального `Laya INT8 ONNX` (узел `neural` / локальный sidecar) в качестве семантического классификатора `spam / ham / токсичность / тематика заявки` для форм со свободным вводом текста («Предложить новость» на `belnovosti.ru`, общественные приёмные и порталы `belgorodstroy.ru`).
-   - Контур активного дообучения (Active Learning): действия редактора в админке «Журналы форм» («Пометить как спам» / «Не спам») формируют контрастный обучающий датасет (`positive / hard-negative`) для периодического дообучения `Laya` без выгрузки ПДн во внешние облака.
-2. **Расширенный контур 152-ФЗ для форм с персональными данными**:
-   - Версионируемые реестры согласий на обработку ПДн, настраиваемый авто-TTL ретенции записей журнала (`N` суток) по расписанию и разграничение доступа к журналу форм по ролям.
+1. **Typed Zero-`N+1` Content Blocks & Sandboxed Templates** — 19 validated JSON `ContentBlock` types (`nh3`-sanitized rich text, batch-resolved `data-entity-ref` links that automatically unlink unpublished targets, embedded `DataMart` facets, KPIs, FAQs, quotes, polls, forms, and structured CV sections) paired with file-based or sandboxed DB `LayoutTemplate` routing (`template_sandbox.py`) and signed live previews.
+2. **Newsroom FSM, Expert/Team Profiles & Privacy-First Forms** — a 3-tier editorial state machine (`draft → on_editing → on_approval → published` + `archived`, `EditorialEvent` audit trail, ad-marking `erid` compliance), first-class `Person` entities (authors, speakers, AI agents, and print-ready A4 CV pages with automatic WebP square derivatives), zero-PII HMAC polls, and a built-in Form Designer protected by **WebCrypto SHA-256 Micro-Proof-of-Work** anti-spam without third-party tracking cookies by default.
+3. **First-Class GEO (Generative Engine Optimization) & Multi-Channel Syndication** — every published page, article, and person profile automatically exposes a deterministic Markdown mirror (`*.md` and `Accept: text/markdown` with `Vary: Accept`), `/llms.txt` and `/llms-full.txt` indexes, a unified `Schema.org @graph` JSON-LD payload, SSR `.dm-snapshot` + `ItemList` HTML inside React 18 DataMarts, a `0..100` GEO Readiness Auditor, RSS/Yandex News/Dzen/Google News feeds, and a transactional two-way **`Site ⇄ VK / MAX`** outbox with anti-echo webhook protection.
+4. **Local System-One AI Pre-Tagging & Governed MCP Editorial Layer** — compiles the live `django-edw` term tree into structured System-One classification tasks (`XOR → single choice`, `OR → multi-label`, `quality → score`) executable via local ONNX/HTTP sidecars or outbound pull-workers (`edw-publisher-ai-worker`, zero inbound GPU ports), records teacher-student distillation traces (`AIDecisionTrace`), routes optimal layouts via `semantic_similar(mode="routing")`, and extends `edw-mcp` with **18 `publisher_*` MCP tools** (29 tools combined with `django-edw`) governed at runtime by an admin-controlled `draft_only` / `allow_publish` policy.
+
+---
+
+## Architecture at a Glance
+
+```mermaid
+flowchart LR
+    subgraph Core["PostgreSQL 16 + django-edw 0.2.0 (Zero-ETL Core)"]
+        ENT["Polymorphic Entities\nPage · Publication · Person · Layout"]
+        TAX["Boolean Term Tree (MPTT)\nOR · XOR · AND · NOT"]
+        DM["Declarative DataMarts\nFaceted Catalogs · News · Team"]
+        ENT <--> TAX
+        TAX --> DM
+    end
+
+    subgraph Pub["edw-publisher 0.1.0"]
+        BLK["19 Typed ContentBlocks\nnh3 Sanitizer · Batch Entity-Ref"]
+        FSM["Editorial FSM & Audit\nJournalist · Editor · Chief · erid"]
+        FRM["Form Designer & Polls\nWebCrypto SHA-256 Micro-PoW"]
+        AI["System-One AI & Pull-Worker\nPre-Tagging · Routing · Distillation"]
+    end
+
+    subgraph Out["Human, Search, Social & AI Consumers"]
+        WEB["SSR Web + React 18 DataMarts\n+ Sandboxed DB Templates"]
+        GEO["Native GEO & SEO\nllms.txt · *.md · Schema.org @graph · OG"]
+        SYN["Syndication & Outbox\nRSS · Yandex/Dzen · Google News · VK/MAX"]
+        MCP["edw-mcp + edw_publisher.mcp_ext\n18 publisher_* + 11 edw_* Tools"]
+    end
+
+    ENT --> BLK & FSM & FRM & AI
+    DM --> WEB & GEO & MCP
+    BLK & FSM --> WEB & GEO & SYN
+    AI <--> MCP
+    FSM <--> MCP
+```
+
+---
+
+## Key Capabilities
+
+| Subsystem | Capabilities |
+|---|---|
+| **19 Typed `ContentBlock` Types (`edw_publisher.blocks`)** | `rich_text` (`nh3` allowlist sanitizer + trusted `iframe` host check for `rutube`, `vk_video`, `youtube`, `yandex_maps` + batch `data-entity-ref` resolver without `N+1`), `markdown`, `figure`, `gallery`, `file_attachments`, `embed`, `metrics_kpi`, `callout`, `datamart_embed` (`data_mart`, `data_mart_no_tree`, `related`, `ssr_list`), `faq`, `lead_form`, `related_incut`, `official_comment`, `expert_quote`, `poll_embed`, `form_embed`, `cv_experience`, `cv_credentials`, and `cv_education`. Legacy `django-fluent-contents` and `django-page-builder` layouts migrate cleanly via `import_legacy_alder`. |
+| **MPTT Page Tree & Sandboxed `LayoutTemplate`** | Hierarchical `PageMixin` (`url_path`, `in_main_menu`, `in_footer`, `is_index`) with file-based layouts or DB-editable Django templates audited by `template_sandbox.py` (blocks dangerous tags/attributes, validates syntax before save, and supports signed live preview). |
+| **Newsroom FSM & Regulatory Compliance (`PublicationMixin`)** | `django-fsm-2` workflow (`draft → on_editing → on_approval → published`, plus `archived` and `return_for_revision` with mandatory comments), 3-tier role permissions (`journalist`, `editor`, `editor_in_chief`), `EditorialEvent` immutable log, cryptographic preview tokens (`/preview/<token>/` and `/preview/<token>.md`), `origin_source` tracking, and Russian advertising-law fields (`is_advertisement`, `erid`, `advertiser_name`, `advertiser_inn`, `ad_contract_ref`). |
+| **`PersonMixin` & Print-Ready Team/Expert CVs** | Unified entity model for editorial authors, quoted experts, service AI agents (`is_ai_agent`), and public team directory cards. Includes experience counters, competency tags via EDW `Term` axes, structured CV blocks, `@media print` A4 PDF layout, and automatic `django-filer` / Pillow WebP square thumbnail normalization (`180 / 240 / 512 px`). |
+| **Form Designer & WebCrypto Micro-PoW Anti-Spam (`forms_builder`)** | Admin-configurable `FormDefinition` + `FormField` (`text`, `email`, `phone`, `textarea`, `select`, `checkbox`, `consent`, `date_range`), JSONB `FormSubmission` journal with UTF-8 BOM CSV export, SMTP/webhook delivery with `resend_delivery` and optional `purge_after_delivery`, inline (`form_embed`) or modal (`data-open-form`) rendering, and **multi-layer privacy-first anti-spam**: one-time signed Redis nonce, minimum fill-time check, honeypot, client **WebCrypto SHA-256 Micro-PoW**, high-entropy gibberish & Gmail dot-trick heuristics, spam quarantine, and adaptive step-up to Yandex SmartCaptcha on IP rate spikes. |
+| **First-Class GEO & SEO (`edw_publisher.seo`)** | Single-pass `Schema.org @graph` builder (`Organization`, `WebSite`, `WebPage`, `Article` / `NewsArticle` / `TechArticle`, `FAQPage`, `ProfilePage` + `Person`, `SoftwareApplication`, `BreadcrumbList`), SSR HTML `.dm-snapshot` + `ItemList` JSON-LD inside React DataMart mounts so crawlers and LLMs index dynamic catalogs without executing JS, `/llms.txt`, `/llms-full.txt`, `*.md` mirrors & `Accept: text/markdown` content negotiation (`Vary: Accept`), dynamic `robots.txt` (`allow_search_bots`, `allow_training_bots`), canonical-host analytics counter isolation, Pillow `1200×630` branded OG covers (`og.py`), and a deterministic `0..100` GEO Readiness Auditor. |
+| **Multi-Channel Syndication & Two-Way `Site ⇄ VK / MAX` Crossposting** | Configurable `SyndicationFeed` endpoints (`rss2_media`, `yandex_news`, `dzen_channel`, `google_news_sitemap`) scoped to any EDW `DataMart`. Transactional `ExternalPublicationSync` outbox (`publish_crosspost_outbox`) + inbound VK Callback API (`5.199`) and MAX Bot/Channel webhooks with payload hash deduplication and anti-echo suppression. |
+| **System-One Local AI, Pull-Worker & Teacher-Student Distillation** | Compiles designated EDW `Term` branches (`AI.tag_roots`) into System-One prompts; supports local HTTP/ONNX sidecars, uncertainty-based fallback escalation, shadow student evaluation (`AIDecisionTrace`), contrastive training dataset export (`publisher_export_training_dataset`), semantic template routing via `django-edw` `semantic_similar(mode="routing")`, and an outbound pull-worker (`edw-publisher-ai-worker`) so private GPU nodes never expose inbound network ports. |
+| **Governed MCP Editorial Extension (`edw_publisher.mcp_ext`)** | Plugs into `edw-mcp` via `EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`, adding **18 `publisher_*` tools** alongside `django-edw`'s **11 `edw_*` tools** (with Graft token-savings telemetry). Runtime editorial governance (`SiteSettings.mcp_publish_policy`: `draft_only` vs `allow_publish`) lets site owners grant or revoke direct AI publication rights in one click from Django Admin without restarting containers. |
+| **Lightweight Traffic Telemetry (`TelemetryMiddleware`)** | Non-blocking Redis ring-buffer flushed into hourly `TelemetryRollup` summaries separating human readers, search crawlers, and AI/LLM bots, plus slow-request ratios (`slow_ms`). |
+
+---
+
+## Open-Source Landscape Comparison & SWOT Analysis
+
+`edw-publisher` is **not** a general-purpose drag-and-drop website builder for solo bloggers, nor an e-commerce storefront CMS. It is engineered specifically for **structured semantic portals, multi-editorial regional & corporate media networks, B2G/govtech registries, and AI/GEO-native knowledge platforms** running on Python/Django and PostgreSQL.
+
+For the full 16-criterion feature matrix and architectural decision guide, see **[docs/en/swot-and-applicability.md](docs/en/swot-and-applicability.md)** (Russian: **[docs/ru/swot-and-applicability.md](docs/ru/swot-and-applicability.md)**).
+
+### 1. Peer Comparison Against Open-Source Publishing & CMS Engines
+
+| Platform (Stack · License) | Where `edw-publisher` (+ `django-edw`) Wins | Where the Alternative Fits Better |
+|---|---|---|
+| **Wagtail 7 / 8**<br>*(Python / Django · BSD-3-Clause)* | **Zero-ETL boolean ontology & DataMarts**: native MPTT/DAG `OR/XOR/AND/NOT` facet algebra, server-side 1D/2D `/pivot/` analytics, and `semantic_similar` routing on PostgreSQL without external Elasticsearch sync. Built-in newsroom syndication (`yandex_news`, `dzen`, `google_news`, `erid`), `VK/MAX` outbox, WebCrypto PoW anti-spam, `llms.txt` / `*.md` GEO mirrors, and 29 governed MCP tools out of the box. | **Visual StreamField editorial UX**: polished WYSIWYG page-canvas editing, inline rich-text commenting, split-screen workflow UI, multi-site/i18n translation trees, and a massive agency ecosystem of third-party Django themes and blocks. |
+| **Superdesk**<br>*(Python / Angular · **AGPLv3**)* | **Permissive BSD-3-Clause license** (safe for proprietary B2G, enterprise, and commercial SaaS extensions without AGPLv3 network-copyleft exposure), **single-DB simplicity** (PostgreSQL + Redis vs MongoDB + Elasticsearch + Celery cluster), and a **complete public SSR + React DataMart + GEO delivery layer** (Superdesk is a headless newsroom back-office with no public web frontend). | **Wire-agency newsroom operations**: ANML/IPTC NewsML-G2 wire ingestion (Reuters/AFP/AP), real-time collaborative desk planning boards, print-edition slotting, and multi-desk shift scheduling for 100+ reporter wire agencies. |
+| **Ghost**<br>*(Node.js · MIT)* | **Polymorphic domain modeling & hierarchical facets**: arbitrary entity types (`Page`, `Publication`, `Person`, custom MDM registries), boolean multi-axis `DataMart` catalogs, 3-tier newsroom FSM (`journalist / editor / chief`), regional media/ad compliance, local System-One AI pre-tagging, and governed MCP CRUD. | **Creator economy & paid newsletters**: turnkey Stripe subscription paywalls, built-in email newsletter broadcasting, member churn analytics, and zero-code consumer blogging themes. |
+| **Payload CMS 3 / Strapi 5**<br>*(TypeScript / Node.js · MIT / Open-Core)* | **Unified Python/Django AI & data stack** (no split TS-CMS + Python-ML backend), **free multi-stage FSM workflow & immutable `EditorialEvent` audit log under BSD-3** (Strapi gates multi-stage Review Workflows and Audit Logs behind paid Enterprise/Growth plans), native PostgreSQL boolean ontology/DataMarts, and built-in SSR + GEO + syndication without building a separate Next.js frontend from scratch. | **TypeScript-first headless DX**: full-stack Next.js App Router co-deployment (Payload 3), auto-generated GraphQL/OpenAPI schemas for mobile apps, and React-native admin field customization for JS-only frontend teams. |
+| **Drupal (Thunder) / WordPress (Newspack)**<br>*(PHP · GPLv2+)* | **Modern Python 3.12 / Django 6.1 architecture**, strict `nh3`-sanitized JSON blocks (no raw HTML/shortcode injection sprawl), predictable PostgreSQL performance on multi-axis boolean facets (`10³–10⁶` entities without `wp_postmeta` EAV join degradation), native local AI distillation, and 29 MCP tools. | **No-code plugin & theme marketplace**: tens of thousands of off-the-shelf PHP themes, ad-network widgets, WooCommerce stores, and low-cost shared PHP hosting without Python DevOps. |
+
+### 2. SWOT Matrix
+
+| **Strengths (Internal)** | **Weaknesses (Internal)** |
+|---|---|
+| • **Semantic MDM + Publishing unity**: articles, pages, persons, and domain records share `django-edw`'s boolean taxonomy (`OR/XOR/AND/NOT`), `DataMart` facets, `/pivot/` analytics, and IC-weighted `semantic_similar` routing.<br>• **AI & GEO native by design**: deterministic `*.md` mirrors, `Accept: text/markdown`, `/llms.txt`, unified `Schema.org @graph`, SSR DataMart snapshots, `0..100` GEO audit, and 18+11 MCP tools with runtime `draft_only` / `allow_publish` governance.<br>• **Sovereign local AI contour**: System-One ONNX/HTTP pre-tagging, outbound GPU pull-worker (`0` inbound ports), and teacher-student trace export without mandatory cloud LLM dependencies.<br>• **Production media & B2G readiness**: newsroom FSM, `erid` ad-marking, Yandex/Dzen/Google News feeds, two-way `VK/MAX` outbox, and tracker-free WebCrypto SHA-256 PoW anti-spam.<br>• **Permissive BSD-3-Clause license** on modern Python 3.12 / Django 6.1. | • **Admin-centric editorial UI**: content assembly uses structured Django Admin inlines and JSON block forms rather than a Notion/Gutenberg-style visual drag-and-drop canvas or real-time CRDT co-editing.<br>• **Intentional coupling to `django-edw` & PostgreSQL**: cannot be dropped into a MySQL/SQLite micro-blog without materializing `django-edw` models (`Term`, `DataMart`, `Entity`).<br>• **Compact theme ecosystem**: ships clean semantic primitives and reference layouts rather than hundreds of pre-built visual themes.<br>• **No built-in reader paywall / newsletter ESP**: transactional notifications and syndication are included, but Stripe paywalls and bulk newsletter campaigns require external integration. |
+| **Opportunities (External)** | **Threats (External)** |
+| • **Shift from classic SEO to GEO & Agentic Web**: enterprises, research institutes, and media urgently need portals that serve verified machine-readable Markdown/JSON-LD to answer engines while letting internal AI agents draft content safely via MCP.<br>• **Next-generation regional media networks**: powering multi-portal media holdings (such as InfoLabs' *Network Media Platform* / «Платформа сетевых СМИ») with shared taxonomies, crossposting, and centralized S1 AI pre-tagging.<br>• **Active-learning local S1 distillation**: turning routine editorial moderation (tag corrections, form spam labeling) into compact domain-specific ONNX student models inside private contours. | • **Rapid AI commoditization in mainstream CMSs**: Wagtail, Payload, and WordPress plugins are actively adding MCP wrappers and LLM assistants around traditional document trees.<br>• **External platform API volatility**: social and aggregator schemas (VK API, MAX Bot API, Dzen/Yandex feeds, ad-marking rules) evolve frequently and require adapter maintenance.<br>• **Scope-creep risk**: attempting to compete with visual landing-page builders or e-commerce suites would dilute `edw-publisher`'s core architectural advantage in semantic data-driven portals. |
+
+### 3. Applicability Frame: Sweet Spot vs When NOT to Use
+
+- **Ideal Sweet Spot (`Use edw-publisher when`)**:
+  1. **Multi-editorial online media & regional news networks** requiring `journalist → editor → chief` FSM, news aggregator feeds, `VK / MAX` synchronization, `erid` compliance, and fast local AI rubrication across thousands of articles.
+  2. **Corporate, scientific, clinical, and B2G portals** where editorial pages coexist with faceted **DataMarts** (project portfolios, software registries, expert/team CV directories, normative document catalogs, cohort showcases) over `10³ – 10⁶` entities.
+  3. **GEO-first & AI-operated web platforms** where an engineering or editorial team manages content jointly through Django Admin and Claude / Cursor / Antigravity / custom MCP agents under strict `draft_only` or `allow_publish` policies.
+- **Honest Non-Goals (`Do NOT use edw-publisher when`)**:
+  1. **Solo creator blogs with paid memberships & email newsletters** → use **Ghost**.
+  2. **Marketing landing pages built visually by non-technical designers without Python developers** → use **Wagtail** (with visual StreamField kits), **Webflow**, or **WordPress**.
+  3. **Pure TypeScript/Next.js headless mobile backends with no Python stack** → use **Payload CMS 3**.
+  4. **Global wire-agency print + NewsML-G2 intake desks** → use **Superdesk** (if AGPLv3 fits your compliance model).
+
+---
+
+## Production Reference Case Study: [infolabs.ru](https://infolabs.ru/)
+
+`edw-publisher` powers the live production corporate and product portal of **InfoLabs** (**[https://infolabs.ru/](https://infolabs.ru/)**) on **Django 6.1 + `django-edw 0.2.0` + PostgreSQL 16 + Redis**:
+
+- **Unified Entity & DataMart Graph**: pages, news/articles, portfolio case studies, media mentions, registry certificates, and team/AI profiles ([https://infolabs.ru/komanda/](https://infolabs.ru/komanda/)) live in a single polymorphic EDW graph with **6 interactive faceted DataMarts** rendered via React 18 on the client and backed by SSR `.dm-snapshot` + `ItemList` JSON-LD for zero-JS search/LLM indexing.
+- **100% Machine-Readable GEO Surface**:
+  - Site-wide LLM discovery index: [https://infolabs.ru/llms.txt](https://infolabs.ru/llms.txt) and [https://infolabs.ru/llms-full.txt](https://infolabs.ru/llms-full.txt)
+  - Clean Markdown mirror on every URL (append `.md` or send `Accept: text/markdown`): e.g. [https://infolabs.ru/index.md](https://infolabs.ru/index.md), [https://infolabs.ru/komanda/ai.md](https://infolabs.ru/komanda/ai.md), [https://infolabs.ru/sozdaem/smi/index.md](https://infolabs.ru/sozdaem/smi/index.md)
+  - Verified **`100/100` GEO Readiness score** across flagship product pages and team/AI profiles (`Person` + `ProfilePage` + `SoftwareApplication` + `FAQPage` `@graph`).
+- **Governed Agentic Webmaster Workflow**: **29 active MCP tools** (`11 edw_*` + `18 publisher_*`) enable autonomous content updates, WebP portrait optimization (`publisher_attach_media`), and GEO audits (`publisher_geo_audit`) under runtime `SiteSettings.mcp_publish_policy` control.
+- **Next-Generation Media Foundation**: serves as the core engine for the modernized **InfoLabs Network Media Platform** ([https://infolabs.ru/sozdaem/smi/](https://infolabs.ru/sozdaem/smi/), Russian Domestic Software Registry No. 4919).
+
+---
+
+## Quick Usage Examples
+
+### 1. Querying Markdown Mirrors & GEO Indexes (`Accept: text/markdown`)
+
+```bash
+# Site-wide curated LLM index
+curl -s https://infolabs.ru/llms.txt
+
+# Deterministic Markdown mirror of any page, publication, or CV profile
+curl -s https://infolabs.ru/komanda/ai.md
+curl -s -H "Accept: text/markdown" https://infolabs.ru/sozdaem/smi/
+```
+
+### 2. Launching the Combined `edw-mcp` + `edw-publisher` MCP Server
+
+```bash
+EDW_BASE_URL=https://portal.example.org \
+EDW_USER=mcp_editor \
+EDW_PASSWORD_FILE=/run/secrets/mcp_editor_password \
+EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext \
+python -m edw_mcp.server
+```
+
+### 3. Running the Outbound System-One GPU Pull-Worker
+
+```bash
+EDW_PUBLISHER_PORTAL_URL=https://portal.example.org \
+EDW_PUBLISHER_WORKER_TOKEN_FILE=/run/secrets/ai_worker_token \
+LAYA_URL=http://127.0.0.1:8911 \
+edw-publisher-ai-worker --interval 2.0
+```
+
+---
+
+## Documentation Guides
+
+| Topic | Guide |
+|---|---|
+| **Installation, Concrete Model Wiring & Settings (`EDW_PUBLISHER`)** | [INSTALL.md](INSTALL.md) |
+| **Open-Source Comparison, 16-Point Matrix, SWOT & Applicability (EN / RU)** | [docs/en/swot-and-applicability.md](docs/en/swot-and-applicability.md) · [docs/ru/swot-and-applicability.md](docs/ru/swot-and-applicability.md) |
+| **19 ContentBlock JSON Schemas & 18 `publisher_*` MCP Tools Reference** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
+| **Underlying Semantic MDM & Faceted DataMart Core (`django-edw 0.2.0`)** | [github.com/infolabs/django-edw](https://github.com/infolabs/django-edw) |
+
+---
+
+## Roadmap
+
+1. **Local System-One Semantic Form Triage & Anti-Spam (`forms_builder` Stage C)**:
+   - Optional local ONNX / System-One text classifier (`spam / ham / toxicity / department topic`) for free-text public intake forms (*"Submit a news tip"*, municipal reception desks) with zero external cloud PII transfer.
+   - Active-learning loop: one-click editor actions in the Form Submissions journal (*"Mark as spam"* / *"Not spam"*) export contrastive positive/hard-negative training pairs for local student fine-tuning.
+2. **Extended Personal Data Retention & Consent Governance**:
+   - Versioned consent registries, scheduled per-form submission retention TTLs (`N` days), and fine-grained per-form RBAC in Django Admin.
+3. **Reusable Temporal Range Facet Widget**:
+   - Packaging the interactive timeline / date-interval selector proven in clinical MDM dashboards as a plug-and-play `edw-publisher` / `django-edw` facet widget for news archives and event catalogs.
+
+---
+
+## License
+
+Released under the [BSD-3-Clause License](LICENSE.txt). Copyright (c) 2016–2026, InfoLabs LLC.

@@ -1,0 +1,62 @@
+# `edw-publisher` Reference: 19 `ContentBlock` Schemas & 18 `publisher_*` MCP Tools
+
+**[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
+
+---
+
+## 1. Built-In Typed `ContentBlock` Registry (`edw_publisher.blocks`)
+
+Every `ContentBlock` row belongs to a parent `Entity` (`Page`, `Publication`, or `Person`), declares an ordering `position` (plus optional `skip_routing` flag), and validates its `data` JSON payload against `edw_publisher.blocks.registry` without external schema bloat.
+
+Before rendering, `edw_publisher.blocks.loader` batch-resolves all referenced `django-filer` files (`media_ids`), `DataMart` objects, `Poll` / `FormDefinition` slugs, and internal `Entity` links (`entity_ids` / `data-entity-ref`) in a fixed number of queries (**zero `N+1`**). If a referenced `Entity` is unpublished or archived, `<a data-entity-ref="...">` gracefully degrades to plain text without dead `404` links.
+
+| # | `block_type` | Purpose | JSON `data` Schema (`*` = required) | Markdown / GEO Behavior |
+|---|---|---|---|---|
+| 1 | `rich_text` | Sanitized HTML prose & trusted embeds | `{"html"*: str}` (`nh3`-sanitized; only `rutube`, `vk_video`, `youtube`, `yandex_maps` iframes allowed; supports `<a data-entity-ref="ID">` and `data-open-form="slug"`) | Clean HTML-to-Markdown conversion |
+| 2 | `markdown` | Native Markdown prose | `{"text"*: str}` | Emitted verbatim in `*.md` mirrors |
+| 3 | `figure` | Single image with caption & alignment | `{"file_id"*: int, "caption": str, "author": str, "alt": str, "align": "wide"\|"center"\|"left"\|"right"}` | Italicized caption + `has-figure` shape term |
+| 4 | `gallery` | Multi-image media gallery | `{"title": str, "items"*: [{"file_id"*: int, "caption": str, "author": str, "alt": str}]}` | Captions list + `has-gallery` shape term |
+| 5 | `file_attachments` | Downloadable documents (`django-filer`) | `{"title": str, "items"*: [{"file_id"*: int, "title": str, "description": str}]}` | Bulleted attachment list + `has-attachments` |
+| 6 | `embed` | Validated video or map widget | `{"provider": "rutube"\|"vk_video"\|"youtube"\|"yandex_maps", "url"*: str, "title": str, "caption": str}` | `[title](url)` link + `has-video` |
+| 7 | `metrics_kpi` | Key performance indicator cards (up to 12) | `{"title": str, "items"*: [{"value"*: str, "unit": str, "label"*: str, "note": str}]}` | `- **label:** value unit` + `has-metrics-kpi` |
+| 8 | `callout` | Highlighted note, warning, or accent box | `{"style": "info"\|"accent"\|"warning"\|"quote", "title": str, "text"*: str}` | Markdown blockquote `> **title** text` |
+| 9 | `datamart_embed` | Interactive `django-edw` `DataMart` mount + SSR snapshot | `{"data_mart_id"*: int, "title": str, "limit": int, "view": "tile"\|"list", "ordering": str, "template_name": "data_mart"\|"data_mart_no_tree"\|"related"\|"ssr_list", "show_tree": bool, "grid_class": str}` | Injects SSR `.dm-snapshot` + `ItemList` JSON-LD |
+| 10 | `faq` | Structured Q&A accordion (up to 30 items) | `{"title": str, "items"*: [{"question"*: str, "answer"*: str}]}` | Markdown Q&A + automatic `FAQPage` in `@graph` |
+| 11 | `lead_form` | Quick feedback CTA banner | `{"title": str, "text": str, "button": str}` | Interactive CTA block |
+| 12 | `related_incut` | *"Read also"* editorial cross-links (up to 6) | `{"publication_ids": [int], "side": "auto"\|"left"\|"right"\|"inline", "title": str}` | Batch-prefetched live publications only |
+| 13 | `official_comment` | Official statement with organization logo/speaker | `{"origin_name"*: str, "text"*: str, "origin_url": str, "logo_file_id": int, "bind_to": str, "person_id": int}` | `> **origin_name:** text` |
+| 14 | `expert_quote` | Attributed expert quote linked to `Person` | `{"text"*: str, "person_id": int, "name": str, "position": str}` | `> text — name` |
+| 15 | `poll_embed` | Anonymous HMAC-protected reader poll | `{"poll_id"*: int, "title": str}` | Poll widget + `has-poll` shape term |
+| 16 | `form_embed` | Custom Form Designer embed (`forms_builder`) | `{"form_slug"*: str, "title": str}` | Renders form with WebCrypto SHA-256 Micro-PoW |
+| 17 | `cv_experience` | CV timeline of roles & linked portfolio projects | `{"title": str, "items"*: [{"period"*: str, "role"*: str, "organization": str, "summary": str, "highlights": [str], "project_entity_id": int, "project_url": str, "project_label": str}]}` | Structured `##` / `###` CV experience Markdown |
+| 18 | `cv_credentials` | Software registry entries, patents & certificates | `{"title": str, "items"*: [{"kind": "software_registry"\|"rospatent_evm"\|"patent"\|"certificate"\|"award", "title"*: str, "number": str, "issuer": str, "year": str, "role": str, "url": str, "file_id": int}]}` | Structured credential bullets + `Person` `@graph` |
+| 19 | `cv_education` | Academic degrees, courses & scientific papers | `{"title": str, "items"*: [{"kind": "education"\|"publication"\|"course", "title"*: str, "organization": str, "year": str, "details": str, "url": str}]}` | Structured education & bibliography Markdown |
+
+Custom project block types can be added at startup via `edw_publisher.blocks.registry.register(BlockType(...))`.
+
+---
+
+## 2. Governed MCP Tools (`EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`)
+
+When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **18 domain tools** alongside the **11 core `edw_*` tools** (`29` tools total). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
+
+| # | MCP Tool Name | Category | Governance & Behavior |
+|---|---|---|---|
+| 1 | `publisher_get_mcp_policy` | Governance | Returns active `mcp_publish_policy` (`draft_only` vs `allow_publish`), effective source (`site_settings` vs `settings`), and allowed states. |
+| 2 | `publisher_list_pages` | Site Tree | Lists MPTT `Page` nodes with `url_path`, `layout`, `active` flag, and menu visibility. |
+| 3 | `publisher_get_page` | Site Tree | Fetches full `Page` payload including all typed `ContentBlock` items, `term_ids`, `geo_summary`, and `key_facts`. |
+| 4 | `publisher_upsert_page` | Site Tree | Creates or updates a `Page` and replaces `blocks` atomically (`active=True` allowed only when policy is `allow_publish`). |
+| 5 | `publisher_list_publications` | Newsroom | Filters `Publication` items by FSM `status`, `section_path`, EDW `term`, and full-text `search` with pagination. |
+| 6 | `publisher_get_publication` | Newsroom | Returns full `Publication` metadata, typed `blocks`, authors, `erid` fields, and `EditorialEvent` history. |
+| 7 | `publisher_analyze_draft` | System-One AI | Runs local System-One classification & `semantic_similar(mode="routing")` layout suggestion on draft title/lead/blocks without writing to DB. |
+| 8 | `publisher_upsert_publication` | Newsroom | Creates or updates a `Publication` (blocks, `term_ids`, `author_ids`, GEO metadata, `erid` fields) respecting `mcp_publish_policy`. |
+| 9 | `publisher_transition_state` | Newsroom FSM | Executes validated FSM transitions (`submit_for_editing`, `send_to_approval`, `publish`, `return_for_revision`, `archive`, `restore_to_draft`). Direct `publish` is blocked under `draft_only`. |
+| 10 | `publisher_render_preview` | Preview & GEO | Mints a cryptographically signed preview URL (`/preview/<token>/` and `/preview/<token>.md`) for unpublished drafts. |
+| 11 | `publisher_list_persons` | Team & Experts | Lists `Person` entities with role/position, `is_ai_agent`, `experience_years`, avatar status, and public CV URLs. |
+| 12 | `publisher_get_person` | Team & Experts | Fetches full `Person` profile, EDW competency terms, and `cv_experience` / `cv_credentials` / `cv_education` blocks. |
+| 13 | `publisher_upsert_person` | Team & Experts | Creates or updates a `Person` profile, competency `term_ids`, and CV `blocks` respecting `mcp_publish_policy`. |
+| 14 | `publisher_attach_media` | Media / Filer | Uploads or binds an image/file into `django-filer` (`avatar`, `cover`, or `attachment`); automatically center-crops and compresses oversized portraits (`>200 KB`) into `512×512` WebP. |
+| 15 | `publisher_geo_audit` | GEO / Schema.org | Runs the deterministic `0..100` GEO Readiness audit on any `Page`, `Publication`, or `Person`, reporting missing `geo_summary`, `key_facts`, `@graph` nodes, or Markdown mirror issues. |
+| 16 | `publisher_telemetry_report` | Operations | Aggregates `TelemetryRollup` traffic split (`humans`, `search_bots`, `ai_bots`, slow requests, top paths) over a requested window. |
+| 17 | `publisher_export_training_dataset` | AI Distillation | Exports teacher-student `AIDecisionTrace` and editorial correction pairs in JSONL-ready format for local System-One model fine-tuning. |
+| 18 | `publisher_crosspost_sync` | Social Outbox | Inspects or triggers `ExternalPublicationSync` outbox delivery (`VK` / `MAX`), supporting `dry_run=True` verification. |

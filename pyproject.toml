@@ -6,17 +6,35 @@ build-backend = "setuptools.build_meta"
 name = "edw-publisher"
 version = "0.1.0.dev0"
 requires-python = ">=3.12"
-description = "Publishing engine for django-edw: typed content blocks, semantic template routing, SEO/GEO layer, syndication feeds, System-One AI tagging (Laya / Jev) and MCP tools"
+description = "Semantic publishing, newsroom & GEO engine for django-edw: typed content blocks, FSM editorial workflow, anti-spam forms, multi-channel syndication, System-One local AI tagging, and MCP editorial tools"
 readme = "README.md"
 authors = [{name = "InfoLabs LLC", email = "team@infolabs.ru"}]
 license = {file = "LICENSE.txt"}
+keywords = [
+    "django",
+    "edw",
+    "cms",
+    "publishing",
+    "newsroom",
+    "geo",
+    "llms-txt",
+    "mcp",
+    "schema-org",
+]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
     "Framework :: Django",
     "Framework :: Django :: 5.2",
     "Framework :: Django :: 6.0",
     "Framework :: Django :: 6.1",
-    "Programming Language :: Python :: 3.12",
+    "Intended Audience :: Developers",
     "License :: OSI Approved :: BSD License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Internet :: WWW/HTTP :: Dynamic Content :: Content Management System",
+    "Topic :: Internet :: WWW/HTTP :: Dynamic Content :: News/Diary",
 ]
 dependencies = [
     "django-edw==0.2.0",
@@ -29,10 +47,20 @@ dependencies = [
     "httpx>=0.27",
 ]
 
+[project.urls]
+Homepage = "https://github.com/infolabs/edw-publisher"
+Repository = "https://github.com/infolabs/edw-publisher"
+Documentation = "https://github.com/infolabs/edw-publisher#readme"
+"Core Engine (django-edw)" = "https://github.com/infolabs/django-edw"
+"Live Reference (infolabs.ru)" = "https://infolabs.ru"
+
 [project.optional-dependencies]
 jev = ["typesafe-sdk>=0.7.5,<0.8"]
 onnx = ["onnxruntime>=1.20"]
 test = ["pytest>=8", "pytest-django>=4.9"]
+
+[project.scripts]
+edw-publisher-ai-worker = "edw_publisher.ai.pull_worker:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

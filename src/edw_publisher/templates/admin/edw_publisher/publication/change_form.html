@@ -17,7 +17,7 @@
   {{ block.super }}
   {% if original %}
     <fieldset class="module aligned" style="margin-top:16px;padding:12px 16px;">
-      <h2>Редакционный маршрут, перелинковка и ИИ-предразметка (Laya / Jev)</h2>
+      <h2>Редакционный маршрут, перелинковка и System-One ИИ-предразметка</h2>
 
       {% if publisher_transitions %}
         <div style="margin:10px 0 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
@@ -35,11 +35,11 @@
 
       <div style="border-top:1px solid #334155;padding-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
         <button type="button" id="edwpub-ai-btn" class="button default" style="padding:7px 14px;cursor:pointer;">
-          Предразметка Laya / Jev + подбор шаблона
+          ИИ-предразметка + подбор шаблона
         </button>
         <button type="button" id="edwpub-ai-queue-btn" class="button" style="padding:7px 14px;cursor:pointer;"
-                title="Поставить задачу в очередь pull-воркера Laya на узле neural">
-          В очередь pull-воркера Laya (neural)
+                title="Поставить задачу в очередь удалённого System-One pull-воркера">
+          В очередь S1 pull-воркера
         </button>
         <span id="edwpub-ai-status" style="margin-left:6px;opacity:0.85;"></span>
       </div>
@@ -167,7 +167,7 @@
       if (queueBtn) {
         queueBtn.addEventListener('click', async () => {
           queueBtn.disabled = true;
-          status.textContent = 'Ставим задачу в очередь pull-воркера Laya...';
+          status.textContent = 'Ставим задачу в очередь S1 pull-воркера...';
           try {
             const resp = await fetch('/api/publisher/ai/enqueue/{{ original.pk }}/', {
               method: 'POST',
@@ -175,7 +175,7 @@
             });
             const qdata = await resp.json();
             if (!qdata.job_id) throw new Error('Не получен job_id');
-            status.textContent = `Задача #${qdata.job_id} в очереди — ожидаем ответ neural...`;
+            status.textContent = `Задача #${qdata.job_id} в очереди — ожидаем ответ S1-воркера...`;
             for (let attempt = 0; attempt < 25; attempt++) {
               await new Promise(r => setTimeout(r, 1000));
               const poll = await fetch(`/api/publisher/ai/jobs/${qdata.job_id}/`, {headers: {'Accept': 'application/json'}});

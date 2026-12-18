@@ -1,7 +1,7 @@
-"""AI endpoints: editor-side analysis + pull-worker queue for a remote Laya.
+"""AI endpoints: editor-side analysis + pull-worker queue for remote System-One inference.
 
-The pull worker runs on the GPU node (``neural``) and polls the site over
-HTTPS with a bearer token, so the node never accepts inbound connections.
+The pull worker runs on an isolated GPU/inference node and polls the site over
+HTTPS with a bearer token, so the inference node never opens inbound ports.
 """
 from __future__ import annotations
 

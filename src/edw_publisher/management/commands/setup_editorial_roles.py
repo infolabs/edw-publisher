@@ -1,6 +1,9 @@
 """Idempotent setup of 3-tier editorial groups and optional demo/MCP accounts."""
 from __future__ import annotations
 
+import secrets
+from urllib.parse import urlparse
+
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
@@ -16,12 +19,17 @@ class Command(BaseCommand):
         parser.add_argument(
             "--with-demo-users",
             action="store_true",
-            help="Создать тестовых пользователей (demo_journalist, demo_editor, demo_chief, mcp_agent) для проверки сценариев КТ-2.",
+            help="Создать тестовых пользователей (demo_journalist, demo_editor, demo_chief, mcp_agent) для локального стенда.",
         )
         parser.add_argument(
             "--demo-password",
-            default="InfolabsKt2Demo!",
-            help="Пароль для создаваемых демо-пользователей стенда.",
+            default="",
+            help="Пароль для демо-пользователей локального стенда (по умолчанию генерируется случайный токен).",
+        )
+        parser.add_argument(
+            "--email-domain",
+            default="",
+            help="Домен для служебных e-mail демо-пользователей (по умолчанию берётся из SITE_URL или example.local).",
         )
 
     def handle(self, *args, **options):
@@ -60,17 +68,20 @@ class Command(BaseCommand):
         if options["with_demo_users"]:
             User = get_user_model()
             Person = apps.get_model(conf.get("PERSON_MODEL"))
-            pw = options["demo_password"]
+            pw = options["demo_password"] or secrets.token_urlsafe(16)
+            generated_pw = not bool(options["demo_password"])
+            site_host = (urlparse(str(conf.get("SITE_URL") or "")).hostname or "").strip()
+            email_domain = (options.get("email_domain") or site_host or "example.local").strip()
             specs = [
                 ("demo_journalist", "Анна Журналистова", roles.JOURNALIST, "publisher_journalists", False),
                 ("demo_editor", "Борис Редакторов", roles.EDITOR, "publisher_editors", False),
                 ("demo_chief", "Виктор Главредов", roles.EDITOR_IN_CHIEF, "publisher_chiefs", False),
-                ("mcp_agent", "DSH MCP-Агент", roles.EDITOR, "publisher_editors", True),
+                ("mcp_agent", "MCP Editorial Agent", roles.EDITOR, "publisher_editors", True),
             ]
             for uname, full_name, role_key, gname, is_agent in specs:
                 user, created = User.objects.get_or_create(
                     username=uname,
-                    defaults={"is_staff": True, "email": f"{uname}@infolabs.local"},
+                    defaults={"is_staff": True, "email": f"{uname}@{email_domain}"},
                 )
                 user.is_staff = True
                 if created or pw:
@@ -97,5 +108,6 @@ class Command(BaseCommand):
                 self.style.SUCCESS(
                     "Демо-учётки созданы: demo_journalist (journalist), demo_editor (editor), "
                     "demo_chief (editor_in_chief), mcp_agent (service editor)."
+                    + (f" Сгенерированный демо-пароль: {pw}" if generated_pw else "")
                 )
             )

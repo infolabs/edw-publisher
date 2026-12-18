@@ -33,13 +33,18 @@ def entity_markdown(entity, blocks, url: str, *, authors=(), about=()) -> str:
         lines += [f"> **Реклама · erid: {erid_val}**", ""]
     if getattr(entity, "subtitle", ""):
         lines += [f"_{entity.subtitle}_", ""]
-    elif getattr(entity, "position", ""):
-        pos_line = f"**{entity.position}**"
+    elif isinstance(getattr(entity, "position", None), str) and entity.position.strip():
+        pos_line = f"**{entity.position.strip()}**"
         if getattr(entity, "experience_years", None):
             exp_txt = getattr(entity, "experience_years_display", "") or f"{entity.experience_years} лет"
             pos_line += f" · Стаж в отрасли: {exp_txt}"
         elif getattr(entity, "is_ai_agent", False):
-            pos_line += " · Режим работы: 24/7 в контуре · GitHub: https://github.com/infolabs"
+            pos_line += " · Режим работы: 24/7 в контуре"
+            s = site_settings()
+            org = (getattr(s, "organization_json", None) or {}) if s else {}
+            same_as = org.get("sameAs") or []
+            if isinstance(same_as, list) and same_as:
+                pos_line += f" · Код: {same_as[0]}"
         lines += [pos_line, ""]
         if getattr(entity, "headline", ""):
             lines += [f"_{entity.headline}_", ""]

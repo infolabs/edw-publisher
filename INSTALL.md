@@ -1,0 +1,283 @@
+# Installing & Integrating `edw-publisher`
+
+**[← Back to README](README.md)** · **[Русский обзор (README.ru.md)](README.ru.md)**
+
+`edw-publisher` is a reusable Django publishing engine designed to sit on top of **[`django-edw 0.2.0`](https://github.com/infolabs/django-edw)**. Following `django-edw`'s deferred-materialization architecture, `edw-publisher` ships abstract mixins and base models (`PageMixin`, `PublicationMixin`, `PersonMixin`, `BaseContentBlock`, `BaseFormDefinition`, etc.) that your project materializes under its own `EDW_APP_LABEL`.
+
+---
+
+## 1. Runtime Prerequisites
+
+- **Python**: `>=3.12` (verified on CPython `3.12.3`)
+- **Django**: `>=5.2,<6.2` (verified on Django `6.1.4` + DRF `3.18.3`)
+- **Database & Cache**: **PostgreSQL 15 / 16** + **Redis 7** (used by `django-edw` facet caches, `TelemetryMiddleware` ring buffers, and `forms_builder` one-time anti-spam nonces / rate limits)
+- **Core Packages**:
+  - [`django-edw >= 0.2.0`](https://github.com/infolabs/django-edw)
+  - `django-fsm-2 >= 4.0`, `django-filer >= 3.3`, `easy-thumbnails >= 2.10`, `nh3 >= 0.2.18`, `Pillow >= 10.4`
+
+```bash
+pip install git+https://github.com/infolabs/django-edw.git
+pip install git+https://github.com/infolabs/edw-publisher.git
+```
+
+*(Optional extras: `pip install "edw-publisher[onnx]"` for local in-process ONNX inference, or `"edw-publisher[import]"` for legacy MySQL / Alder migration via `import_legacy_alder`.)*
+
+---
+
+## 2. Materializing Domain & Service Models
+
+In your host app (whose `app_label` matches `EDW_APP_LABEL`, e.g. `portal`), materialize the polymorphic `Entity` subclasses and concrete service tables:
+
+```python
+# portal/models/content.py
+from edw_publisher.models import (
+    BaseAIDecisionTrace,
+    BaseAIJob,
+    BaseContentBlock,
+    BaseEditorialEvent,
+    BaseExternalPublicationSync,
+    BaseFormDefinition,
+    BaseFormField,
+    BaseFormSubmission,
+    BasePoll,
+    BasePollOption,
+    BasePollVote,
+    BaseSitePortalSettings,
+    BaseSyndicationFeed,
+    BaseTelemetryRollup,
+    LayoutTemplateMixin,
+    PageMixin,
+    PersonMixin,
+    PublicationMixin,
+)
+from .core import Entity, EntityManager
+
+
+class Page(PageMixin, Entity):
+    objects = EntityManager()
+
+
+class Publication(PublicationMixin, Entity):
+    objects = EntityManager()
+
+
+class Person(PersonMixin, Entity):
+    objects = EntityManager()
+
+
+class LayoutTemplate(LayoutTemplateMixin, Entity):
+    objects = EntityManager()
+
+
+class ContentBlock(BaseContentBlock):
+    class Meta(BaseContentBlock.Meta):
+        abstract = False
+
+
+class SiteSettings(BaseSitePortalSettings):
+    class Meta(BaseSitePortalSettings.Meta):
+        abstract = False
+
+
+class SyndicationFeed(BaseSyndicationFeed):
+    class Meta(BaseSyndicationFeed.Meta):
+        abstract = False
+
+
+class ExternalPublicationSync(BaseExternalPublicationSync):
+    class Meta(BaseExternalPublicationSync.Meta):
+        abstract = False
+
+
+class EditorialEvent(BaseEditorialEvent):
+    class Meta(BaseEditorialEvent.Meta):
+        abstract = False
+
+
+class AIJob(BaseAIJob):
+    class Meta(BaseAIJob.Meta):
+        abstract = False
+
+
+class AIDecisionTrace(BaseAIDecisionTrace):
+    class Meta(BaseAIDecisionTrace.Meta):
+        abstract = False
+
+
+class TelemetryRollup(BaseTelemetryRollup):
+    class Meta(BaseTelemetryRollup.Meta):
+        abstract = False
+
+
+class Poll(BasePoll):
+    class Meta(BasePoll.Meta):
+        abstract = False
+
+
+class PollOption(BasePollOption):
+    class Meta(BasePollOption.Meta):
+        abstract = False
+
+
+class PollVote(BasePollVote):
+    class Meta(BasePollVote.Meta):
+        abstract = False
+
+
+class FormDefinition(BaseFormDefinition):
+    class Meta(BaseFormDefinition.Meta):
+        abstract = False
+
+
+class FormField(BaseFormField):
+    class Meta(BaseFormField.Meta):
+        abstract = False
+
+
+class FormSubmission(BaseFormSubmission):
+    class Meta(BaseFormSubmission.Meta):
+        abstract = False
+```
+
+Register the corresponding Admin classes from `edw_publisher.admin` (`BasePageAdmin`, `BasePublicationAdmin`, `BasePersonAdmin`, `BaseLayoutTemplateAdmin`, `BaseSiteSettingsAdmin`, `BaseFormDefinitionAdmin`, `BaseFormSubmissionAdmin`, etc.).
+
+---
+
+## 3. Configuring `settings.py`
+
+Add `edw_publisher` to `INSTALLED_APPS`, enable `TelemetryMiddleware` (optional), and wire `EDW_PUBLISHER` to your materialized models:
+
+```python
+INSTALLED_APPS = [
+    # ... Django & django-edw apps ...
+    "filer",
+    "easy_thumbnails",
+    "edw",
+    "edw_publisher",
+    "portal",
+]
+
+MIDDLEWARE = [
+    # ... standard Django middleware ...
+    "edw_publisher.telemetry.middleware.TelemetryMiddleware",
+]
+
+EDW_PUBLISHER = {
+    "PAGE_MODEL": "portal.Page",
+    "PUBLICATION_MODEL": "portal.Publication",
+    "PERSON_MODEL": "portal.Person",
+    "LAYOUT_MODEL": "portal.LayoutTemplate",
+    "BLOCK_MODEL": "portal.ContentBlock",
+    "SITE_SETTINGS_MODEL": "portal.SiteSettings",
+    "FEED_MODEL": "portal.SyndicationFeed",
+    "AI_JOB_MODEL": "portal.AIJob",
+    "AI_TRACE_MODEL": "portal.AIDecisionTrace",
+    "EDITORIAL_EVENT_MODEL": "portal.EditorialEvent",
+    "TELEMETRY_MODEL": "portal.TelemetryRollup",
+    "EXTERNAL_SYNC_MODEL": "portal.ExternalPublicationSync",
+    "POLL_MODEL": "portal.Poll",
+    "POLL_OPTION_MODEL": "portal.PollOption",
+    "POLL_VOTE_MODEL": "portal.PollVote",
+    "FORM_DEFINITION_MODEL": "portal.FormDefinition",
+    "FORM_FIELD_MODEL": "portal.FormField",
+    "FORM_SUBMISSION_MODEL": "portal.FormSubmission",
+    "SITE_NAME": "Example Portal",
+    "SITE_URL": "https://portal.example.org",
+    "LANGUAGE": "ru",
+    "TEMPLATE_DIRS_PREFIX": "layouts",
+    "DEFAULT_LAYOUT": "article",
+    "ARTICLE_TYPE": "NewsArticle",  # Article | NewsArticle | TechArticle
+    "MCP_PUBLISH_POLICY": "draft_only",  # Overridable live in SiteSettings admin
+    "AI": {
+        "enabled": True,
+        "decision_chain": ["laya_http", "stub"],
+        "laya_url": "http://127.0.0.1:8911",
+        "tag_roots": ["rubrics", "themes"],
+        "worker_token": "",  # Load from secret file in production
+    },
+    "FORMS": {
+        "pow_difficulty": 14,          # WebCrypto SHA-256 Micro-PoW leading zero bits
+        "min_fill_seconds": 3,
+        "rate_limit_per_10m": 5,
+        "quarantine_spam": True,
+    },
+}
+```
+
+---
+
+## 4. Wiring `urls.py`
+
+Mount `edw_publisher.urls` as the **last** pattern in your root URLconf (its catch-all router resolves MPTT `Page` trees, `Publication` items, `Person` CV profiles, and `*.md` GEO mirrors):
+
+```python
+from django.contrib import admin
+from django.urls import include, path
+from edw_publisher.feeds import SyndicationFeedView
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("edw/api/", include("edw.urls")),
+    path("feeds/<slug:slug>/", SyndicationFeedView.as_view(), name="syndication-feed"),
+    path("", include("edw_publisher.urls")),
+]
+```
+
+---
+
+## 5. Bootstrapping Editorial Roles & Running Migrations
+
+```bash
+python manage.py makemigrations portal
+python manage.py migrate
+python manage.py setup_editorial_roles
+python manage.py collectstatic --noinput
+```
+
+`setup_editorial_roles` creates the standard 3-tier newsroom groups (`journalist`, `editor`, `editor_in_chief`) with model and FSM transition permissions. Pass `--with-demo-users` in local/staging sandboxes to generate test accounts with a random password.
+
+---
+
+## 6. Connecting the Governed MCP Server (`edw-mcp`)
+
+Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`:
+
+```json
+{
+  "mcpServers": {
+    "portal-editorial": {
+      "command": "python",
+      "args": ["-m", "edw_mcp.server"],
+      "env": {
+        "EDW_BASE_URL": "https://portal.example.org",
+        "EDW_USER": "mcp_editor",
+        "EDW_PASSWORD_FILE": "/path/to/mcp_password",
+        "EDW_MCP_ALLOW_WRITES": "1",
+        "EDW_MCP_EXTENSIONS": "edw_publisher.mcp_ext"
+      }
+    }
+  }
+}
+```
+
+By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and `publisher_transition_state` to keep AI-authored edits in `draft` / `on_editing` / `on_approval` states until a human editor approves them, unless `SiteSettings.mcp_publish_policy` is switched to `allow_publish` in Django Admin.
+
+---
+
+## 7. Running Optional Background Workers
+
+- **Outbound System-One GPU Pull-Worker** (runs on an internal inference node with zero inbound ports):
+  ```bash
+  EDW_PUBLISHER_PORTAL_URL=https://portal.example.org \
+  EDW_PUBLISHER_WORKER_TOKEN_FILE=/run/secrets/ai_worker_token \
+  LAYA_URL=http://127.0.0.1:8911 \
+  edw-publisher-ai-worker --interval 2.0
+  ```
+- **Transactional Social Crossposting Outbox (`VK / MAX`)**:
+  ```bash
+  python manage.py publish_crosspost_outbox --limit 25
+  ```
+- **Hourly Traffic Telemetry Flush**:
+  ```bash
+  python manage.py flush_publisher_telemetry
+  ```

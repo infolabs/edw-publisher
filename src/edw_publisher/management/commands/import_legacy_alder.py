@@ -129,6 +129,9 @@ class Command(BaseCommand):
         parser.add_argument("--mysql-db", default=os.environ.get("LEGACY_DB_NAME", "alder_infolabs"))
         parser.add_argument("--export-json", default="dev/legacy/alder_export.json")
         parser.add_argument("--legacy-media", default="dev/legacy/media")
+        parser.add_argument("--site-domain", default="infolabs.ru")
+        parser.add_argument("--site-name", default="Инфолабс")
+        parser.add_argument("--site-url", default="https://infolabs.ru")
 
     def handle(self, *args, **opts):
         base_dir = Path(settings.BASE_DIR)
@@ -149,7 +152,15 @@ class Command(BaseCommand):
         )
         try:
             with conn.cursor() as cur, transaction.atomic():
-                summary = self._run_import(cur, export_data, legacy_media, base_dir)
+                summary = self._run_import(
+                    cur,
+                    export_data,
+                    legacy_media,
+                    base_dir,
+                    site_domain=opts["site_domain"],
+                    site_name=opts["site_name"],
+                    site_url=opts["site_url"],
+                )
                 _reset_pg_sequences()
         finally:
             conn.close()
@@ -174,7 +185,17 @@ class Command(BaseCommand):
         if fav_src.is_file() and not fav_dst.exists():
             shutil.copy2(fav_src, fav_dst)
 
-    def _run_import(self, cur, export_data: dict[str, Any], legacy_media: Path, base_dir: Path) -> dict[str, Any]:
+    def _run_import(
+        self,
+        cur,
+        export_data: dict[str, Any],
+        legacy_media: Path,
+        base_dir: Path,
+        *,
+        site_domain: str = "infolabs.ru",
+        site_name: str = "Инфолабс",
+        site_url: str = "https://infolabs.ru",
+    ) -> dict[str, Any]:
         from edw.models.data_mart import DataMartModel
         from edw.models.related import (
             AdditionalEntityCharacteristicOrMarkModel,
@@ -217,7 +238,7 @@ class Command(BaseCommand):
         Folder.objects.all().delete()
 
         # 1. Site & Filer
-        Site.objects.update_or_create(pk=1, defaults={"domain": "infolabs.ru", "name": "Инфолабс"})
+        Site.objects.update_or_create(pk=1, defaults={"domain": site_domain, "name": site_name})
 
         cur.execute("SELECT * FROM filer_folder ORDER BY level ASC, id ASC")
         folders = cur.fetchall()
@@ -1008,9 +1029,9 @@ class Command(BaseCommand):
         constance = {r["key"]: _unpickle_constance(r["value"]) for r in cur.fetchall()}
 
         SiteSettings.objects.create(
-            site_name="Инфолабс",
-            site_url="https://infolabs.ru",
-            canonical_hosts=["infolabs.ru", "www.infolabs.ru"],
+            site_name=site_name,
+            site_url=site_url,
+            canonical_hosts=[site_domain, f"www.{site_domain}"],
             organization_json={
                 "@type": "Organization",
                 "name": "ООО «Лаборатории Информационных Технологий» (Infolabs)",

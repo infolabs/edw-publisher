@@ -1,10 +1,10 @@
-"""Standalone Laya pull-worker for GPU node ``neural`` (no Django dependency).
+"""Standalone System-One AI pull-worker for remote GPU/inference nodes (zero Django dependency).
 
-Polls ``GET /api/publisher/ai/jobs/next/`` over HTTPS / WireGuard with a Bearer
-token, runs System-One inference against either a loopback ``laya_serve.py``
-sidecar (``--laya-url http://127.0.0.1:8911``) or an in-process ``ONNXAgent``
+Polls ``GET /api/publisher/ai/jobs/next/`` over HTTPS / private network with a Bearer
+token, runs low-latency System-One inference against either a loopback HTTP sidecar
+(``--laya-url http://127.0.0.1:8911``) or an in-process ONNX runner
 (``--onnx-ckpt`` + ``--onnx-path``), and submits ``POST /api/publisher/ai/jobs/<id>/result/``.
-Zero inbound ports are opened on ``neural``.
+Zero inbound ports need to be opened on the inference worker node.
 """
 from __future__ import annotations
 
@@ -116,14 +116,14 @@ def run_once(site_url: str, token: str, runner, *, worker_id: str = "") -> tuple
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Laya pull-worker for edw-publisher")
+    p = argparse.ArgumentParser(description="System-One AI pull-worker for edw-publisher")
     p.add_argument("--site-url", default=os.environ.get("EDW_PUBLISHER_SITE_URL", "http://127.0.0.1:8010"))
     p.add_argument("--token", default=os.environ.get("AI_WORKER_TOKEN", ""))
     p.add_argument("--laya-url", default=os.environ.get("LAYA_URL", "http://127.0.0.1:8911"))
     p.add_argument("--onnx-ckpt", default="")
     p.add_argument("--onnx-path", default="")
     p.add_argument("--model", default="convaiinnovations/laya-multilingual")
-    p.add_argument("--worker-id", default=f"neural-{socket.gethostname()}")
+    p.add_argument("--worker-id", default=os.environ.get("AI_WORKER_ID", f"s1-worker-{socket.gethostname()}"))
     p.add_argument("--poll-seconds", type=float, default=1.5)
     p.add_argument("--once", action="store_true", help="Обработать одну доступную задачу и завершиться.")
     p.add_argument("--max-jobs", type=int, default=0, help="Остановиться после N задач (0 = без лимита).")

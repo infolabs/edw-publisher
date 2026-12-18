@@ -53,15 +53,23 @@ def person(p, request=None, *, blocks=(), competencies=(), image_url: str = "") 
     url = absolute(p.get_detail_url(), request) if hasattr(p, "get_detail_url") else None
     desc = getattr(p, "geo_summary", "") or getattr(p, "headline", "") or getattr(p, "bio", "")
     if getattr(p, "is_ai_agent", False):
+        root_url = site_url(request)
+        s_cfg = site_settings()
+        org_cfg = (getattr(s_cfg, "organization_json", None) or {}) if s_cfg else {}
+        same_as = org_cfg.get("sameAs") or []
+        repo_url = same_as[0] if (isinstance(same_as, list) and same_as) else (
+            "https://github.com/infolabs" if "infolabs.ru" in root_url else ""
+        )
         data: dict = {
             "@type": "SoftwareApplication",
             "name": p.name,
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Linux, macOS, Docker",
-            "creator": {"@id": site_url(request) + "/#organization"},
-            "provider": {"@id": site_url(request) + "/#organization"},
-            "codeRepository": "https://github.com/infolabs",
+            "creator": {"@id": root_url + "/#organization"},
+            "provider": {"@id": root_url + "/#organization"},
         }
+        if repo_url:
+            data["codeRepository"] = repo_url
         if url:
             data["@id"] = url.rstrip("/") + "/#software" if not url.endswith("/") else url + "#software"
             data["url"] = url

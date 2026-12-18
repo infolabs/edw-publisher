@@ -1,7 +1,8 @@
 """``edw_mcp`` domain extension: ``EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext``.
 
-Registers 11 editorial, System-One AI (Laya / Jev), contrastive dataset export,
-GEO audit and telemetry tools on top of ``edw_mcp.McpServer`` using ``EdwClient``.
+Registers 18 editorial, System-One AI pre-tagging, contrastive dataset export,
+GEO audit, MCP publish-policy, and telemetry tools on top of ``edw_mcp.McpServer``
+using ``EdwClient``.
 """
 from __future__ import annotations
 
