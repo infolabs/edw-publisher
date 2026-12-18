@@ -345,13 +345,18 @@ class BaseFormDefinition(models.Model):
         return f"{self.title} ({self.slug})"
 
     def recipient_list(self) -> list[str]:
+        from django.conf import settings
         from .. import conf
 
         raw = [addr.strip() for addr in (self.mail_to or "").replace(";", ",").split(",") if addr.strip()]
         if raw:
             return raw
         fb = conf.get("FEEDBACK") or {}
-        return [str(x).strip() for x in (fb.get("recipients") or []) if str(x).strip()]
+        fb_list = [str(x).strip() for x in (fb.get("recipients") or []) if str(x).strip()]
+        if fb_list:
+            return fb_list
+        default_to = str(getattr(settings, "DEFAULT_TO_EMAIL", "") or "").strip()
+        return [addr.strip() for addr in default_to.replace(";", ",").split(",") if addr.strip()]
 
 
 class BaseFormField(models.Model):
