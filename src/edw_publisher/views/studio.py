@@ -57,6 +57,7 @@ _IMG_TAG_RE = re.compile(r"<img\b([^>]*)>", re.I | re.S)
 _A_HREF_RE = re.compile(r"<a\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*>", re.I | re.S)
 _OPEN_FORM_RE = re.compile(r"\bdata-open-form=[\"']([^\"']+)[\"']", re.I)
 _H1_RE = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.I | re.S)
+_MAIN_TAG_RE = re.compile(r"<main\b[^>]*>(.*?)</main>", re.I | re.S)
 _ATTR_SRC_RE = re.compile(r"\bsrc=[\"']([^\"']+)[\"']", re.I)
 _ATTR_ALT_RE = re.compile(r"\balt=[\"']([^\"']*)[\"']", re.I)
 _FIXED_WIDE_STYLE_RE = re.compile(r"\bstyle=[\"'][^\"']*(?:min-)?width\s*:\s*([4-9]\d{2,}|\d{4,})px", re.I)
@@ -723,13 +724,17 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
     if "\n**1**\n" in md:
         warnings.append("В Markdown-зеркале обнаружен числовой артефакт '**1**'.")
 
+    include_chrome = str(params.get("include_chrome") or "").lower() in ("1", "true", "yes")
+    main_match = _MAIN_TAG_RE.search(html)
+    scope_html = html if (include_chrome or not main_match) else main_match.group(1)
+
     # 2. Images existence, byte budget & alt attributes
     media_url = getattr(dj_settings, "MEDIA_URL", "/media/") or "/media/"
     media_root = Path(getattr(dj_settings, "MEDIA_ROOT", "")) if getattr(dj_settings, "MEDIA_ROOT", "") else None
     checked_imgs = 0
     missing_alt = 0
     oversized_imgs = 0
-    for m_img in _IMG_TAG_RE.finditer(html):
+    for m_img in _IMG_TAG_RE.finditer(scope_html):
         attrs = m_img.group(1)
         sm = _ATTR_SRC_RE.search(attrs)
         if not sm:
@@ -761,7 +766,7 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
     # 3. Internal links & modal form triggers
     checked_links = 0
     seen_hrefs: set[str] = set()
-    for href in _A_HREF_RE.findall(html):
+    for href in _A_HREF_RE.findall(scope_html):
         href_clean = href.strip()
         if not href_clean or href_clean.startswith("#") or href_clean in seen_hrefs:
             continue
@@ -772,7 +777,7 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
             errors.append(err_msg)
 
     FormDef = _model("FORM_DEFINITION_MODEL")
-    form_triggers = sorted(set(_OPEN_FORM_RE.findall(html)))
+    form_triggers = sorted(set(_OPEN_FORM_RE.findall(scope_html)))
     if FormDef is not None:
         for fslug in form_triggers:
             if not FormDef.objects.filter(slug=fslug, is_active=True).exists():
@@ -799,13 +804,13 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
                 errors.append(f"Блок form_embed ссылается на неактивную или отсутствующую форму '{fslug}'.")
 
     # 5. Heading hierarchy & mobile viewport fixed-width inline CSS hygiene
-    h1_matches = _H1_RE.findall(html)
+    h1_matches = _H1_RE.findall(scope_html)
     if len(h1_matches) == 0:
         warnings.append("На странице отсутствует заголовок первого уровня <h1>.")
     elif len(h1_matches) > 1:
         warnings.append(f"На странице обнаружено несколько заголовков <h1> ({len(h1_matches)} шт.).")
 
-    wide_styles = _FIXED_WIDE_STYLE_RE.findall(html)
+    wide_styles = _FIXED_WIDE_STYLE_RE.findall(scope_html)
     if wide_styles:
         warnings.append(
             f"Обнаружены фиксированные inline-ширины ({', '.join(wide_styles[:3])}px), "
