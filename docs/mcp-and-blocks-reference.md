@@ -1,4 +1,4 @@
-# `edw-publisher` Reference: 23 `ContentBlock` Schemas & 28 `publisher_*` MCP Tools
+# `edw-publisher` Reference: 23 `ContentBlock` Schemas & 32 `publisher_*` MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 
@@ -42,7 +42,7 @@ Custom project block types can be added at startup via `edw_publisher.blocks.reg
 
 ## 2. Governed MCP Tools (`EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`)
 
-When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **28 domain tools** (plus the `publisher://design-system/catalog` MCP resource) alongside the **11 core `edw_*` tools** (`39` tools total). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
+When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **32 domain tools** (plus **2 MCP resources**: `publisher://design-system/catalog` and the interactive SEP-1865 MCP App `ui://edw-publisher/studio.html`) alongside the **11 core `edw_*` tools** (`43` tools total). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
 
 | # | MCP Tool Name | Category | Governance & Behavior |
 |---|---|---|---|
@@ -59,7 +59,7 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **28 domain tools*
 | 11 | `publisher_list_persons` | Team & Experts | Lists `Person` entities with role/position, `is_ai_agent`, `experience_years`, avatar status, and public CV URLs. |
 | 12 | `publisher_get_person` | Team & Experts | Fetches full `Person` profile, EDW competency terms, and `cv_experience` / `cv_credentials` / `cv_education` blocks. |
 | 13 | `publisher_upsert_person` | Team & Experts | Creates or updates a `Person` profile, competency `term_ids`, and CV `blocks` respecting `mcp_publish_policy`. |
-| 14 | `publisher_attach_media` | Media / Filer | Uploads or binds an image/file into `django-filer` (`avatar`, `cover`, or `attachment`); automatically center-crops and compresses oversized portraits (`>200 KB`) into `512×512` WebP. |
+| 14 | `publisher_attach_media` | Media / Filer | Uploads an image/file into `django-filer` (auto-converting heavy rasters `>200 KB` into WebP) or sets/updates smart portrait focal-point coordinates (`focal_x`, `focal_y` in `0..1` → `subject_location`, including in-place focal updates on an existing `file_id` without re-uploading bytes). |
 | 15 | `publisher_geo_audit` | GEO / Schema.org | Runs the deterministic `0..100` GEO Readiness audit on any `Page`, `Publication`, or `Person`, reporting missing `geo_summary`, `key_facts`, `@graph` nodes, or Markdown mirror issues. |
 | 16 | `publisher_telemetry_report` | Operations | Aggregates `TelemetryRollup` traffic split (`humans`, `search_bots`, `ai_bots`, slow requests, top paths) over a requested window. |
 | 17 | `publisher_export_training_dataset` | AI Distillation | Exports teacher-student `AIDecisionTrace` and editorial correction pairs in JSONL-ready format for local System-One model fine-tuning. |
@@ -74,3 +74,7 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **28 domain tools*
 | 26 | `publisher_preflight_check` | Preflight QA | Server-side deterministic render audit on live entities, drafts, or `revision_id`: checks disk images & `< 250 KB` budgets, internal links, `data-open-form` targets, `DataMart` counts, mobile fixed-width styles, `<h1>`, and `0..100` GEO score. |
 | 27 | `publisher_search_media` | Media / Filer | Searches existing `django-filer` images, logos, and documents by `query`, `folder`, and `kind`, returning `file_id`, dimensions, byte size, and URL. |
 | 28 | `publisher_manage_form` | Forms (Zero-PII) | Lists/inspects `FormDefinition` schemas with aggregated Zero-PII submission & spam counters (`action='list'\|'get'`), or creates/updates form fields (`action='upsert'`) respecting `mcp_publish_policy`. |
+| 29 | `publisher_open_studio` | Page Studio (Stage 2) | Launches the interactive SEP-1865 MCP App **`EDW Publisher Studio`** (`ui://edw-publisher/studio.html` inline or in the side pane): Desktop (`1440px`) & Mobile (`430×932`) live preview, drag-and-drop block tree, `.md` + Preflight inspector, and 1-click revision approval/rollback (`{}` opens portal dashboard). |
+| 30 | `publisher_visual_snapshot` | Multimodal QA (Stage 2) | Renders live pages, drafts, or `staged` revisions via signed `/preview/` in headless Chromium at Desktop (`1440×900`) & Mobile (`430×932` iPhone 15 Pro Max) viewports, returning WebP `ImageContent` screenshots + `scrollWidth` overflow checks + deterministic `preflight` diagnostics. |
+| 31 | `publisher_manage_navigation` | Navigation Tree (Stage 2) | Reads the full `Page` hierarchy (`action='tree'`) or mutates global menu structure (`reorder`, `update` `menu_title`/`in_navigation`/`in_sitemaps`, and `reparent` with automatic URL cascade, 301 `legacy_url` preservation, and `Publication.section_path` sync, gated by `allow_publish`). |
+| 32 | `publisher_site_health_audit` | Graft Health (Stage 2) | Single-call (~500 tokens) portal-wide database sweep aggregating `0..100` `health_score`, average GEO score & low-GEO entities, empty/inactive embedded `DataMart`s, missing/oversized Filer assets & portraits, Zero-PII form delivery errors, and pending `staged` revisions. |

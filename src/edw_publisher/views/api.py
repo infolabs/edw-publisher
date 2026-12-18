@@ -670,18 +670,56 @@ def attach_media(request: HttpRequest) -> JsonResponse:
     except ValueError as exc:
         return _json_error(str(exc))
 
+    from filer.models import File as FilerFile, Folder, Image as FilerImage
+
+    def _apply_focal_to_filer_image(img_obj, fx_raw, fy_raw) -> str:
+        if fx_raw is None and fy_raw is None:
+            return getattr(img_obj, "subject_location", "") or ""
+        fx = max(0.0, min(1.0, float(fx_raw if fx_raw is not None else 0.5)))
+        fy = max(0.0, min(1.0, float(fy_raw if fy_raw is not None else 0.35)))
+        w = int(getattr(img_obj, "_width", 0) or 0)
+        h = int(getattr(img_obj, "_height", 0) or 0)
+        if (w <= 0 or h <= 0) and getattr(img_obj, "file", None):
+            try:
+                from PIL import Image as PilImage
+
+                with PilImage.open(img_obj.file.path) as pim:
+                    w, h = pim.size
+            except Exception:
+                w, h = 1000, 1000
+        if w > 0 and h > 0:
+            loc = f"{int(round(fx * w))},{int(round(fy * h))}"
+        else:
+            loc = f"{fx:.3f},{fy:.3f}"
+        img_obj.subject_location = loc
+        img_obj.save(update_fields=["subject_location"])
+        return loc
+
+    # Support updating focal_x / focal_y on an already-uploaded FilerImage without re-uploading bytes!
+    existing_fid = body.get("file_id")
     filename = str(body.get("filename") or "").strip()
     b64 = body.get("content_base64")
+    if existing_fid and not b64:
+        img_existing = get_object_or_404(FilerImage, pk=int(existing_fid))
+        loc = _apply_focal_to_filer_image(img_existing, body.get("focal_x"), body.get("focal_y"))
+        return _json_ok({
+            "file_id": img_existing.pk,
+            "kind": "image",
+            "filename": img_existing.original_filename,
+            "size": img_existing.size,
+            "sha1": img_existing.sha1,
+            "subject_location": loc,
+            "url": absolute(img_existing.url, request) if getattr(img_existing, "url", "") else "",
+        }, status=200)
+
     if not filename or not b64:
-        return _json_error("Обязательны 'filename' и 'content_base64'.")
+        return _json_error("Обязательны 'filename' и 'content_base64' (либо 'file_id' + 'focal_x'/'focal_y').")
     try:
         raw = base64.b64decode(b64)
     except binascii.Error:
         return _json_error("Некорректный base64 в 'content_base64'.")
     if len(raw) > 20 * 1024 * 1024:
         return _json_error("Размер файла превышает лимит 20 МБ.")
-
-    from filer.models import File as FilerFile, Folder, Image as FilerImage
 
     kind = str(body.get("kind") or "").lower()
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
@@ -733,6 +771,9 @@ def attach_media(request: HttpRequest) -> JsonResponse:
         obj.default_alt_text = str(body.get("alt") or body.get("title") or "")
         obj.default_caption = str(body.get("caption") or "")
     obj.file.save(filename, ContentFile(raw), save=True)
+    subj_loc = ""
+    if is_image and (body.get("focal_x") is not None or body.get("focal_y") is not None):
+        subj_loc = _apply_focal_to_filer_image(obj, body.get("focal_x"), body.get("focal_y"))
 
     entity_id = body.get("entity_id")
     if entity_id:
@@ -750,6 +791,7 @@ def attach_media(request: HttpRequest) -> JsonResponse:
         "filename": obj.original_filename,
         "size": obj.size,
         "sha1": obj.sha1,
+        "subject_location": subj_loc,
         "url": absolute(obj.url, request) if getattr(obj, "url", "") else "",
     }, status=201)
 

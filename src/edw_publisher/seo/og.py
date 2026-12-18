@@ -218,6 +218,22 @@ def ensure_og_cover(pub, *, force: bool = False) -> str:
     return public_url
 
 
+def _parse_focal_point(subject_location: str, w: int, h: int) -> tuple[float, float] | None:
+    raw = (subject_location or "").strip()
+    if not raw or "," not in raw or w <= 0 or h <= 0:
+        return None
+    left_s, top_s = raw.split(",", 1)
+    try:
+        vx = float(left_s.strip())
+        vy = float(top_s.strip())
+    except ValueError:
+        return None
+    # Support both normalized 0..1 coordinates and Filer pixel coordinates ("px,py").
+    fx = vx if (0.0 <= vx <= 1.0 and 0.0 <= vy <= 1.0 and ("." in left_s or "." in top_s)) else (vx / w)
+    fy = vy if (0.0 <= vx <= 1.0 and 0.0 <= vy <= 1.0 and ("." in left_s or "." in top_s)) else (vy / h)
+    return max(0.0, min(1.0, fx)), max(0.0, min(1.0, fy))
+
+
 def person_avatar_url(person, size: int = 240) -> str:
     """Return a cached, lightweight square WebP portrait derivative (< 20 KB) for ``Person.photo``."""
     if person is None or not getattr(person, "photo_id", None):
@@ -233,7 +249,9 @@ def person_avatar_url(person, size: int = 240) -> str:
         return ""
 
     size = max(64, min(int(size or 240), 1024))
-    src_sig = f"{getattr(photo, 'sha1', '')}:{photo.file.name}:{src_path.stat().st_size}:{size}:v2"
+    subj_loc = (getattr(photo, "subject_location", "") or "").strip()
+    fp_suffix = f":fp={subj_loc}" if subj_loc else ""
+    src_sig = f"{getattr(photo, 'sha1', '')}:{photo.file.name}:{src_path.stat().st_size}:{size}:v2{fp_suffix}"
     digest = hashlib.sha256(src_sig.encode("utf-8")).hexdigest()[:12]
     rel_path = f"avatars/person-{person.pk or 'x'}-{digest}-{size}.webp"
     media_root = Path(settings.MEDIA_ROOT)
@@ -253,7 +271,16 @@ def person_avatar_url(person, size: int = 240) -> str:
                     im = im.convert("RGB")
 
                 w, h = im.size
-                if w > h:
+                side = min(w, h)
+                focal = _parse_focal_point(subj_loc, w, h)
+                if focal is not None:
+                    fx, fy = focal
+                    cx = int(round(fx * w))
+                    cy = int(round(fy * h))
+                    left = max(0, min(w - side, cx - side // 2))
+                    top = max(0, min(h - side, cy - side // 2))
+                    im = im.crop((left, top, left + side, top + side))
+                elif w > h:
                     left = (w - h) // 2
                     im = im.crop((left, 0, left + h, h))
                 elif h > w:

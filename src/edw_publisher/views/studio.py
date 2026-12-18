@@ -1142,3 +1142,425 @@ def upsert_form(request: HttpRequest) -> JsonResponse:
         },
         status=201 if created else 200,
     )
+
+
+# --- 7. Stage 2: Portal-Wide Site Health Audit (Graft Aggregation) ---------------
+
+
+def _quick_geo_score(kind: str, obj: Any) -> tuple[int, list[str]]:
+    score = 100
+    issues: list[str] = []
+    has_desc = bool(
+        getattr(obj, "meta_description", "")
+        or getattr(obj, "lead", "")
+        or getattr(obj, "headline", "")
+        or getattr(obj, "bio", "")
+    )
+    if not has_desc:
+        score -= 20
+        issues.append("missing_desc")
+    if not getattr(obj, "geo_summary", ""):
+        score -= 15
+        issues.append("missing_geo_summary")
+    if not getattr(obj, "key_facts", None):
+        score -= 10
+        issues.append("missing_key_facts")
+    return max(0, score), issues
+
+
+def _compute_site_health(request: HttpRequest | None = None) -> dict[str, Any]:
+    from edw.models.data_mart import DataMartModel
+    from filer.models import File as FilerFile
+
+    Page = _model("PAGE_MODEL")
+    Pub = _model("PUBLICATION_MODEL")
+    Person = _model("PERSON_MODEL")
+    Block = _model("BLOCK_MODEL")
+    FormDef = _model("FORM_DEFINITION_MODEL")
+    SubModel = _model("FORM_SUBMISSION_MODEL")
+    Rev = revisions.revision_model()
+
+    live_pages = list(Page.objects.filter(active=True, is_published=True).order_by("path")) if Page else []
+    live_pubs = list(Pub.objects.published().order_by("-published_at", "-id")[:200]) if Pub else []
+    live_persons = (
+        list(
+            Person.objects.filter(
+                active=True, is_published=True, is_anonymous=False, is_service_agent=False
+            ).exclude(slug="")
+        )
+        if Person
+        else []
+    )
+
+    geo_scores: list[int] = []
+    low_geo_entities: list[dict[str, Any]] = []
+    for kind, items in (("page", live_pages), ("person", live_persons), ("publication", live_pubs)):
+        for ent in items:
+            sc, iss = _quick_geo_score(kind, ent)
+            geo_scores.append(sc)
+            if sc < 90 and len(low_geo_entities) < 25:
+                low_geo_entities.append({
+                    "kind": kind,
+                    "id": ent.pk,
+                    "title": getattr(ent, "title", "") or getattr(ent, "name", "") or f"#{ent.pk}",
+                    "url": getattr(ent, "path", None) or (ent.get_detail_url() if hasattr(ent, "get_detail_url") else ""),
+                    "geo_score": sc,
+                    "missing": iss,
+                })
+
+    avg_geo = round(sum(geo_scores) / len(geo_scores), 1) if geo_scores else 100.0
+
+    # Embedded DataMarts check
+    live_entity_ids = [e.pk for e in live_pages] + [e.pk for e in live_pubs]
+    datamart_issues: list[dict[str, Any]] = []
+    checked_dm_ids: set[int] = set()
+    if Block and live_entity_ids:
+        for blk in Block.objects.filter(entity_id__in=live_entity_ids, block_type="datamart_embed"):
+            dm_id = (blk.data or {}).get("data_mart_id")
+            if not dm_id or int(dm_id) in checked_dm_ids:
+                continue
+            checked_dm_ids.add(int(dm_id))
+            dm = DataMartModel.objects.filter(pk=int(dm_id), active=True).first()
+            if dm is None:
+                datamart_issues.append({"data_mart_id": dm_id, "issue": "inactive_or_missing", "entity_id": blk.entity_id})
+            else:
+                cnt = dm.entities.filter(active=True).count() if hasattr(dm, "entities") else 1
+                if cnt == 0:
+                    datamart_issues.append({"data_mart_id": dm.pk, "name": dm.name, "issue": "empty_datamart", "entity_id": blk.entity_id})
+
+    # Media checks (Person avatars + heavy Filer assets > 1 MB)
+    media_issues: list[dict[str, Any]] = []
+    for per in live_persons:
+        if getattr(per, "photo_id", None) and getattr(per, "photo", None):
+            ph = per.photo
+            exists_ok = False
+            try:
+                exists_ok = bool(ph.file and ph.file.storage.exists(ph.file.name))
+            except Exception:
+                exists_ok = False
+            if not exists_ok:
+                media_issues.append({"kind": "missing_person_photo", "person_id": per.pk, "slug": per.slug, "file_id": ph.pk})
+    for heavy in FilerFile.objects.filter(file_size__gt=1500 * 1024).order_by("-file_size")[:15]:
+        fname = (heavy.original_filename or heavy.name or "").lower()
+        if fname.endswith((".png", ".jpg", ".jpeg", ".bmp", ".webp")):
+            media_issues.append({
+                "kind": "oversized_image",
+                "file_id": heavy.pk,
+                "filename": heavy.original_filename or heavy.name,
+                "size_kb": (heavy.file_size or 0) // 1024,
+            })
+
+    # Zero-PII Form delivery health
+    form_issues: list[dict[str, Any]] = []
+    active_forms_cnt = 0
+    if FormDef is not None:
+        active_forms = list(FormDef.objects.filter(is_active=True))
+        active_forms_cnt = len(active_forms)
+        if SubModel is not None:
+            for f in active_forms:
+                err_cnt = SubModel.objects.filter(form_definition_id=f.pk).exclude(status="spam").exclude(delivery_error="").count()
+                if err_cnt > 0:
+                    form_issues.append({"form_slug": f.slug, "undelivered_errors_count": err_cnt})
+
+    staged_cnt = Rev.objects.filter(state="staged").count() if Rev is not None else 0
+
+    deductions = (
+        min(25, len(low_geo_entities) * 2)
+        + min(30, len(datamart_issues) * 10)
+        + min(20, sum(10 if x["kind"] == "missing_person_photo" else 2 for x in media_issues))
+        + min(20, len(form_issues) * 8)
+    )
+    health_score = max(0, min(100, 100 - deductions))
+    status = "healthy" if health_score >= 90 else ("attention" if health_score >= 70 else "degraded")
+
+    return {
+        "health_score": health_score,
+        "status": status,
+        "average_geo_score": avg_geo,
+        "counts": {
+            "live_pages": len(live_pages),
+            "live_publications": len(live_pubs),
+            "live_persons": len(live_persons),
+            "checked_datamarts": len(checked_dm_ids),
+            "active_forms": active_forms_cnt,
+            "pending_staged_revisions": staged_cnt,
+        },
+        "low_geo_entities": low_geo_entities,
+        "datamart_issues": datamart_issues,
+        "media_issues": media_issues,
+        "form_issues": form_issues,
+    }
+
+
+@editorial_api(roles.JOURNALIST)
+@require_GET
+def site_health_audit(request: HttpRequest) -> JsonResponse:
+    return _json_ok(_compute_site_health(request))
+
+
+# --- 8. Stage 2: Navigation Tree Management --------------------------------------
+
+
+def _build_nav_tree(pages: list[Any]) -> list[dict[str, Any]]:
+    by_id: dict[int, dict[str, Any]] = {}
+    for p in pages:
+        by_id[p.pk] = {
+            "id": p.pk,
+            "parent_id": p.parent_id,
+            "title": p.title,
+            "menu_title": p.menu_title,
+            "slug": p.slug,
+            "path": p.path,
+            "position": p.position,
+            "in_navigation": p.in_navigation,
+            "in_sitemaps": p.in_sitemaps,
+            "is_published": p.is_published,
+            "active": p.active,
+            "children": [],
+        }
+    roots: list[dict[str, Any]] = []
+    for p in sorted(pages, key=lambda x: (x.position, x.title, x.pk)):
+        node = by_id[p.pk]
+        if p.parent_id and p.parent_id in by_id:
+            by_id[p.parent_id]["children"].append(node)
+        else:
+            roots.append(node)
+    return roots
+
+
+@editorial_api(roles.JOURNALIST)
+@require_http_methods(["GET", "POST"])
+def manage_navigation(request: HttpRequest) -> JsonResponse:
+    Page = _model("PAGE_MODEL")
+    Pub = _model("PUBLICATION_MODEL")
+    if Page is None:
+        return _json_error("PAGE_MODEL не настроен.", status=400)
+
+    if request.method == "GET":
+        all_pages = list(Page.objects.all().order_by("position", "path", "id"))
+        return _json_ok({
+            "count": len(all_pages),
+            "tree": _build_nav_tree(all_pages),
+        })
+
+    if not roles.has_role(request.user, roles.EDITOR):
+        return _json_error("Для изменения навигации требуется роль editor.", status=403)
+    policy = editorial.effective_mcp_publish_policy(request.user)
+    can_direct = (policy == "allow_publish") or roles.has_role(request.user, roles.EDITOR_IN_CHIEF)
+    if not can_direct:
+        return _json_error(
+            "Политика MCP draft_only запрещает прямое изменение глобального дерева навигации сайта.",
+            status=403,
+        )
+
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc), status=400)
+
+    action = str(body.get("action") or "update").strip().lower()
+    changed_paths: list[str] = []
+
+    try:
+        with transaction.atomic():
+            if action == "reorder":
+                ordered = body.get("ordered_ids") or body.get("ordered_paths") or []
+                if not isinstance(ordered, list) or not ordered:
+                    raise ValueError("Передайте непустой список 'ordered_ids' или 'ordered_paths'.")
+                for idx, ref in enumerate(ordered):
+                    if isinstance(ref, int) or (isinstance(ref, str) and ref.isdigit()):
+                        pg = get_object_or_404(Page, pk=int(ref))
+                    else:
+                        norm = "/" if str(ref) == "/" else "/" + str(ref).strip("/") + "/"
+                        pg = get_object_or_404(Page, path=norm)
+                    if pg.position != idx:
+                        pg.position = idx
+                        pg.save(update_fields=["position"])
+                        changed_paths.append(pg.path)
+
+            elif action in ("update", "reparent"):
+                _, pg = _resolve_target_entity({"page_id": body.get("page_id"), "path": body.get("path")})
+                old_path = pg.path
+                for fld in ("menu_title", "in_navigation", "in_sitemaps", "position", "slug"):
+                    if fld in body:
+                        setattr(pg, fld, body[fld])
+                if action == "reparent" or "parent_id" in body or "parent_path" in body:
+                    if pg.is_home:
+                        raise ValueError("Корневую страницу '/' нельзя переместить внутрь подраздела.")
+                    if "parent_id" in body:
+                        pg.parent = get_object_or_404(Page, pk=int(body["parent_id"])) if body["parent_id"] else None
+                    elif body.get("parent_path"):
+                        pnorm = "/" if str(body["parent_path"]) == "/" else "/" + str(body["parent_path"]).strip("/") + "/"
+                        pg.parent = get_object_or_404(Page, path=pnorm)
+                if old_path and not pg.legacy_url and pg.build_path() != old_path:
+                    pg.legacy_url = old_path
+                pg.full_clean()
+                pg.save()
+                if Pub is not None and old_path != pg.path:
+                    Pub.objects.filter(section_path=old_path).update(section_path=pg.path)
+                changed_paths.append(pg.path)
+                invalidate_entity(pg)
+            else:
+                raise ValueError(f"Неизвестное действие '{action}'. Допустимы: reorder, update, reparent.")
+    except (ValidationError, ValueError) as exc:
+        return _json_error(str(exc), status=400)
+
+    all_pages = list(Page.objects.all().order_by("position", "path", "id"))
+    return _json_ok({
+        "action": action,
+        "changed_paths": changed_paths,
+        "count": len(all_pages),
+        "tree": _build_nav_tree(all_pages),
+    })
+
+
+# --- 9. Stage 2: Interactive MCP App Workspace (EDW Publisher Studio) ------------
+
+
+@editorial_api(roles.JOURNALIST)
+@require_http_methods(["GET", "POST"])
+def studio_workspace(request: HttpRequest) -> JsonResponse:
+    from ..seo.site import site_url
+    from .public import (
+        page_preview_markdown_url,
+        page_preview_url,
+        person_preview_markdown_url,
+        person_preview_url,
+        preview_markdown_url,
+        preview_url,
+    )
+
+    try:
+        params = _parse_json(request) if request.method == "POST" else dict(request.GET.items())
+    except ValueError as exc:
+        return _json_error(str(exc), status=400)
+
+    policy = editorial.effective_mcp_publish_policy(request.user)
+    Rev = revisions.revision_model()
+    has_target = any(
+        params.get(k) not in (None, "")
+        for k in ("revision_id", "rev_id", "entity_id", "page_id", "path", "page_path", "publication_id", "person_id", "slug", "person_slug")
+    )
+
+    if not has_target:
+        Page = _model("PAGE_MODEL")
+        Person = _model("PERSON_MODEL")
+        Pub = _model("PUBLICATION_MODEL")
+        pages_list = [
+            {"id": p.pk, "title": p.title, "path": p.path, "is_published": p.is_published}
+            for p in (Page.objects.filter(active=True).order_by("path")[:60] if Page else [])
+        ]
+        persons_list = [
+            {"id": pe.pk, "name": pe.name, "slug": pe.slug, "position": pe.position, "is_published": pe.is_published}
+            for pe in (
+                Person.objects.filter(active=True, is_anonymous=False, is_service_agent=False).exclude(slug="").order_by("sort_order", "name")[:40]
+                if Person
+                else []
+            )
+        ]
+        pubs_list = [
+            {"id": pu.pk, "title": pu.title, "status": pu.status, "section_path": pu.section_path}
+            for pu in (Pub.objects.filter(active=True).order_by("-updated_at", "-id")[:25] if Pub else [])
+        ]
+        staged_list = [
+            revisions.serialize_revision(r, request)
+            for r in (Rev.objects.filter(state="staged").order_by("-created_at", "-id")[:20] if Rev is not None else [])
+        ]
+        return _json_ok({
+            "mode": "dashboard",
+            "mcp_publish_policy": policy,
+            "site_origin": site_url(request),
+            "health": _compute_site_health(request),
+            "staged_revisions": staged_list,
+            "pages": pages_list,
+            "persons": persons_list,
+            "publications": pubs_list,
+        })
+
+    rev_id = params.get("revision_id") or params.get("rev_id")
+    active_rev = None
+    if rev_id not in (None, "") and str(rev_id).isdigit():
+        if Rev is None:
+            return _json_error("REVISION_MODEL не настроен.", status=400)
+        active_rev = get_object_or_404(Rev, pk=int(rev_id))
+        kind, obj, rendered_blocks = revisions.build_virtual_preview(active_rev)
+        raw_blocks = copy.deepcopy((active_rev.snapshot or {}).get("blocks") or [])
+        prev_rel = revisions.revision_preview_url(active_rev)
+        prev_md_rel = revisions.revision_preview_markdown_url(active_rev)
+    else:
+        try:
+            kind, obj = _resolve_target_entity(params)
+        except ValueError as exc:
+            return _json_error(str(exc), status=400)
+        rendered_blocks = load_blocks([obj.pk], live_only=False).get(obj.pk, [])
+        Block = _model("BLOCK_MODEL")
+        raw_blocks = [
+            {
+                "id": b.pk,
+                "position": b.position,
+                "block_type": b.block_type,
+                "data": b.data,
+                "skip_routing": b.skip_routing,
+            }
+            for b in Block.objects.filter(entity_id=obj.pk).order_by("position", "id")
+        ]
+        if kind == "page":
+            prev_rel, prev_md_rel = page_preview_url(obj), page_preview_markdown_url(obj)
+        elif kind == "person":
+            prev_rel, prev_md_rel = person_preview_url(obj), person_preview_markdown_url(obj)
+        else:
+            prev_rel, prev_md_rel = preview_url(obj), preview_markdown_url(obj)
+
+    if kind == "page":
+        html = render_page(request, obj, preview=True, blocks_override=rendered_blocks).content.decode("utf-8")
+        md = page_markdown(request, obj, blocks_override=rendered_blocks)
+    elif kind == "person":
+        html = render_person(request, obj, preview=True, blocks_override=rendered_blocks).content.decode("utf-8")
+        md = person_markdown(request, obj, preview=True, blocks_override=rendered_blocks)
+    else:
+        html = render_publication(request, obj, preview=True, blocks_override=rendered_blocks).content.decode("utf-8")
+        md = publication_markdown(request, obj, preview=True, blocks_override=rendered_blocks)
+
+    # Run preflight metrics via internal call
+    pf_req_params = {"revision_id": active_rev.pk} if active_rev is not None else {f"{kind}_id": obj.pk}
+    orig_method = request.method
+    orig_body = getattr(request, "_body", None)
+    try:
+        request.method = "POST"
+        request._body = json.dumps(pf_req_params).encode("utf-8")
+        pf_data = json.loads(preflight_check(request).content.decode("utf-8"))
+    finally:
+        request.method = orig_method
+        if orig_body is not None:
+            request._body = orig_body
+        elif hasattr(request, "_body"):
+            delattr(request, "_body")
+
+    rev_history = [
+        revisions.serialize_revision(r, request)
+        for r in (Rev.objects.filter(entity_id=obj.pk).order_by("-revision_number", "-id")[:25] if Rev is not None else [])
+    ]
+
+    # Clamp HTML & Markdown safely below SEP-1865 1 MiB trajectory ceiling
+    if len(html.encode("utf-8")) > 350_000:
+        html = html.encode("utf-8")[:350_000].decode("utf-8", errors="ignore")
+    if len(md.encode("utf-8")) > 80_000:
+        md = md.encode("utf-8")[:80_000].decode("utf-8", errors="ignore")
+
+    return _json_ok({
+        "mode": "entity",
+        "mcp_publish_policy": policy,
+        "site_origin": site_url(request),
+        "entity_kind": kind,
+        "entity": _serialize_target(kind, obj, request, include_blocks=False),
+        "active_revision": revisions.serialize_revision(active_rev, request) if active_rev is not None else None,
+        "blocks": raw_blocks,
+        "revisions": rev_history,
+        "preflight": pf_data,
+        "preview_rel": prev_rel,
+        "preview_markdown_rel": prev_md_rel,
+        "preview_url": absolute(prev_rel, request),
+        "preview_markdown_url": absolute(prev_md_rel, request),
+        "preview_html": html,
+        "preview_markdown": md,
+    })

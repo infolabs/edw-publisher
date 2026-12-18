@@ -1,17 +1,41 @@
 """``edw_mcp`` domain extension: ``EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext``.
 
-Registers 28 editorial, Stage 1 AI-Native Page Studio (granular block surgery,
-content revisions & Shadow Drafts, self-describing design-system catalog,
-deterministic preflight QA, Filer media search, Zero-PII Form Designer CRUD),
-System-One AI pre-tagging, contrastive dataset export, GEO audit, MCP
-publish-policy, and telemetry tools on top of ``edw_mcp.McpServer``.
+Registers 32 editorial, Stage 1 & Stage 2 AI-Native Page Studio (interactive
+MCP App ``ui://edw-publisher/studio.html``, multimodal Playwright visual
+snapshots, granular block surgery, content revisions & Shadow Drafts,
+self-describing design-system catalog, deterministic preflight QA, navigation
+tree management, portal-wide Graft site health audit, Filer media search &
+focal-point portrait cropping, Zero-PII Form Designer CRUD), System-One AI
+pre-tagging, contrastive dataset export, GEO audit, MCP publish-policy, and
+telemetry tools on top of ``edw_mcp.McpServer``.
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
+import os
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
+
+STUDIO_RESOURCE_URI = "ui://edw-publisher/studio.html"
+STUDIO_MIME_TYPE = "text/html;profile=mcp-app"
+STUDIO_UI_META: dict[str, Any] = {
+    "ui": {
+        "resourceUri": STUDIO_RESOURCE_URI,
+        "visibility": ["model", "app"],
+    },
+    "ui/resourceUri": STUDIO_RESOURCE_URI,
+    "com.google.antigravity/ui": {
+        "entrypoints": [
+            {"type": "aux_pane", "title": "EDW Publisher Studio"},
+            {"type": "global", "title": "EDW Publisher Studio"},
+        ]
+    },
+}
 
 try:
     from edw_mcp.protocol import ResourceSpec, ToolResult, ToolSpec, clamp_model_text
@@ -30,6 +54,9 @@ except ImportError:  # pragma: no cover — fallback when loaded outside edw-mcp
     class ToolResult:  # type: ignore[no-redef]
         text: str
         structured_content: dict[str, Any] | None = None
+        is_error: bool = False
+        meta: dict[str, Any] | None = None
+        images: list[dict[str, str]] | None = None
 
     @dataclass
     class ToolSpec:  # type: ignore[no-redef]
@@ -38,6 +65,7 @@ except ImportError:  # pragma: no cover — fallback when loaded outside edw-mcp
         description: str
         input_schema: dict[str, Any]
         handler: Callable[[dict[str, Any]], ToolResult]
+        meta: dict[str, Any] | None = None
 
     def clamp_model_text(text: str, footer: str = "") -> str:
         return f"{text}\n\n{footer}".strip() if footer else text
@@ -78,7 +106,15 @@ def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, An
         raise RuntimeError(f"HTTP {exc.code}: {msg}") from exc
 
 
-def _wrap(body: str, structured: dict[str, Any], raw_bytes: int, rest_calls: int = 3) -> ToolResult:
+def _wrap(
+    body: str,
+    structured: dict[str, Any],
+    raw_bytes: int,
+    rest_calls: int = 3,
+    *,
+    meta: dict[str, Any] | None = None,
+    images: list[dict[str, str]] | None = None,
+) -> ToolResult:
     metrics = compute_graft_telemetry(
         output_text=body,
         equivalent_rest_calls=rest_calls,
@@ -88,7 +124,139 @@ def _wrap(body: str, structured: dict[str, Any], raw_bytes: int, rest_calls: int
     return ToolResult(
         text=clamp_model_text(body, footer=footer),
         structured_content={**structured, "telemetry": metrics},
+        meta=meta,
+        images=images,
     )
+
+
+def _extract_origin(raw_url: str) -> str | None:
+    if not raw_url:
+        return None
+    parsed = urlsplit(str(raw_url).strip())
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return None
+
+
+def _encode_screenshot_webp(png_bytes: bytes) -> tuple[str, str, int, int, int]:
+    """Compress PNG screenshot bytes into compact WebP (<220 KB) for MCP ImageContent."""
+    try:
+        from PIL import Image as PilImage
+
+        with PilImage.open(io.BytesIO(png_bytes)) as im_in:
+            im = im_in.convert("RGB")
+            w, h = im.size
+            if max(w, h) > 1600:
+                im.thumbnail((1600, 1600), PilImage.Resampling.LANCZOS)
+                w, h = im.size
+            buf = io.BytesIO()
+            im.save(buf, format="WEBP", quality=80, method=4)
+            webp = buf.getvalue()
+            if len(webp) > 220_000:
+                buf = io.BytesIO()
+                im.save(buf, format="WEBP", quality=64, method=4)
+                webp = buf.getvalue()
+            return base64.b64encode(webp).decode("ascii"), "image/webp", len(webp), w, h
+    except Exception:
+        return base64.b64encode(png_bytes).decode("ascii"), "image/png", len(png_bytes), 0, 0
+
+
+def capture_visual_snapshots(
+    target_url: str,
+    *,
+    viewports: list[str] | None = None,
+    full_page: bool = False,
+    selector: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Render Desktop (1440×900) and/or Mobile (430×932) snapshots via Playwright Chromium."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        return {
+            "available": False,
+            "reason": f"Playwright не установлен в окружении MCP-сервера ({exc}).",
+            "images": [],
+            "snapshots": [],
+        }
+
+    vp_specs = {
+        "desktop": {"width": 1440, "height": 900, "device_scale_factor": 1, "is_mobile": False, "has_touch": False},
+        "mobile": {"width": 430, "height": 932, "device_scale_factor": 2, "is_mobile": True, "has_touch": True},
+    }
+    requested = [v for v in (viewports or ["desktop", "mobile"]) if v in vp_specs] or ["desktop", "mobile"]
+
+    images: list[dict[str, str]] = []
+    snapshots: list[dict[str, Any]] = []
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                for vp_name in requested:
+                    spec = vp_specs[vp_name]
+                    ctx_kwargs: dict[str, Any] = {
+                        "viewport": {"width": spec["width"], "height": spec["height"]},
+                        "device_scale_factor": spec["device_scale_factor"],
+                        "is_mobile": spec["is_mobile"],
+                        "has_touch": spec["has_touch"],
+                    }
+                    if extra_headers:
+                        ctx_kwargs["extra_http_headers"] = extra_headers
+                    context = browser.new_context(**ctx_kwargs)
+                    page = context.new_page()
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=15000)
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=4000)
+                    except Exception:
+                        pass
+                    dom_metrics = page.evaluate(
+                        """() => ({
+                            innerWidth: window.innerWidth,
+                            scrollWidth: document.documentElement.scrollWidth,
+                            scrollHeight: document.documentElement.scrollHeight,
+                            horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+                            brokenImages: Array.from(document.images || [])
+                                .filter((img) => img.complete && img.naturalWidth === 0)
+                                .map((img) => img.getAttribute('src') || ''),
+                        })"""
+                    )
+                    if selector:
+                        loc = page.locator(selector).first
+                        png_bytes = loc.screenshot(type="png", timeout=6000)
+                    else:
+                        png_bytes = page.screenshot(type="png", full_page=bool(full_page))
+                    context.close()
+
+                    b64, mime, byte_sz, out_w, out_h = _encode_screenshot_webp(png_bytes)
+                    images.append({"data": b64, "mimeType": mime})
+                    snapshots.append({
+                        "viewport": vp_name,
+                        "configured_size": f"{spec['width']}x{spec['height']}",
+                        "image_width": out_w or spec["width"],
+                        "image_height": out_h or spec["height"],
+                        "mime_type": mime,
+                        "byte_size": byte_sz,
+                        "scroll_width": dom_metrics.get("scrollWidth"),
+                        "scroll_height": dom_metrics.get("scrollHeight"),
+                        "horizontal_overflow": bool(dom_metrics.get("horizontalOverflow")),
+                        "broken_images": dom_metrics.get("brokenImages") or [],
+                    })
+            finally:
+                browser.close()
+    except Exception as exc:
+        return {
+            "available": False,
+            "reason": f"Не удалось выполнить headless-рендер Chromium: {exc}",
+            "images": [],
+            "snapshots": [],
+        }
+
+    return {
+        "available": True,
+        "reason": "",
+        "images": images,
+        "snapshots": snapshots,
+    }
 
 
 def register_extension(server, client) -> None:
@@ -372,27 +540,40 @@ def register_extension(server, client) -> None:
 
     def handle_attach(args: dict[str, Any]) -> ToolResult:
         payload, raw = _post_json(client, "/api/publisher/mcp/media/attach/", args)
+        focal_note = (
+            f" · точка фокуса `subject_location={payload['subject_location']}`"
+            if payload.get("subject_location")
+            else ""
+        )
+        verb = "Обновлена точка фокуса файла" if (args.get("file_id") and not args.get("content_base64")) else "Загружен файл"
         body = (
-            f"Загружен файл Filer `#{payload['file_id']}` (`{payload['kind']}`, "
-            f"`{payload['filename']}`, `{payload['size']} байт`): {payload['url']}"
+            f"{verb} Filer `#{payload['file_id']}` (`{payload['kind']}`, "
+            f"`{payload['filename']}`, `{payload['size']} байт`{focal_note}): {payload['url']}"
         )
         return _wrap(body, payload, raw, rest_calls=3)
 
     server.register_tool(ToolSpec(
         name="publisher_attach_media",
-        title="Загрузить изображение или документ в Filer",
-        description="Загружает файл (base64, до 20 МБ) в django-filer для использования в блоках figure, gallery и file_attachments.",
+        title="Загрузить медиафайл в Filer или задать точку фокуса портрета",
+        description=(
+            "Загружает изображение/документ (base64, до 20 МБ, с автоконвертацией тяжёлых растров в WebP) в django-filer "
+            "или обновляет умную точку фокуса кадрирования (`focal_x`, `focal_y` в диапазоне 0..1 → `subject_location`) "
+            "для существующего `file_id` без повторной загрузки файла."
+        ),
         input_schema={
             "type": "object",
-            "required": ["filename", "content_base64"],
             "properties": {
+                "file_id": {"type": "integer", "description": "ID существующего изображения Filer для обновления focal_x/focal_y."},
                 "filename": {"type": "string"},
                 "content_base64": {"type": "string"},
                 "kind": {"type": "string", "enum": ["image", "file"]},
+                "folder": {"type": "string"},
                 "title": {"type": "string"},
                 "alt": {"type": "string"},
                 "caption": {"type": "string"},
                 "entity_id": {"type": "integer"},
+                "focal_x": {"type": "number", "description": "Горизонтальный фокус кадрирования (0.0..1.0, по умолчанию 0.5)."},
+                "focal_y": {"type": "number", "description": "Вертикальный фокус кадрирования (0.0 — верх/голова, 0.5 — центр, 1.0 — низ)."},
             },
         },
         handler=handle_attach,
@@ -1127,4 +1308,279 @@ def register_extension(server, client) -> None:
             },
         },
         handler=handle_manage_form,
+    ))
+
+    # --- Stage 2 AI-Native Page Studio Tools (MCP App Studio, Multimodal Snapshots, Navigation Tree, Site Health) ---
+
+    if hasattr(server, "register_resource"):
+        studio_bundle_path = Path(__file__).resolve().parent / "ui" / "studio.html"
+        allowed_origins: list[str] = []
+        for candidate in (
+            getattr(client, "base_url", ""),
+            os.environ.get("EDW_PUBLIC_SITE_URL", "https://infolabs.ru"),
+        ):
+            origin = _extract_origin(str(candidate))
+            if origin and origin not in allowed_origins:
+                allowed_origins.append(origin)
+
+        def _read_studio_ui_resource() -> str:
+            return studio_bundle_path.read_text(encoding="utf-8")
+
+        server.register_resource(ResourceSpec(
+            uri=STUDIO_RESOURCE_URI,
+            name="EDW Publisher Studio (MCP App)",
+            description="Интерактивный холст страниц, профилей CV, контент-блоков, теневых ревизий и GEO-контроля (Desktop + Mobile iPhone 15 Pro Max).",
+            mime_type=STUDIO_MIME_TYPE,
+            reader=_read_studio_ui_resource,
+            meta={
+                "ui": {
+                    "prefersBorder": False,
+                    "csp": {
+                        "resourceDomains": allowed_origins,
+                        "frameDomains": allowed_origins,
+                        "baseUriDomains": allowed_origins,
+                    },
+                }
+            },
+        ))
+
+    def handle_open_studio(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/studio/", args or {})
+        ui_call_meta = {"ui": {"resourceUri": STUDIO_RESOURCE_URI}}
+        if payload.get("mode") == "dashboard":
+            h = payload.get("health") or {}
+            body = (
+                f"Открыта **EDW Publisher Studio** (обзор портала · `policy={payload.get('mcp_publish_policy')}`):\n"
+                f"- Здоровье сайта: `{h.get('health_score', 100)}/100` (`{h.get('status', 'healthy')}`) · "
+                f"Средний GEO: `{h.get('average_geo_score', 100)}/100`\n"
+                f"- Разделов: `{len(payload.get('pages') or [])}` · Профилей CV: `{len(payload.get('persons') or [])}` · "
+                f"Публикаций: `{len(payload.get('publications') or [])}` · Теневых ревизий на утверждении: `{len(payload.get('staged_revisions') or [])}`"
+            )
+            return _wrap(body, payload, raw, rest_calls=8, meta=ui_call_meta)
+
+        ent = payload.get("entity") or {}
+        pf = payload.get("preflight") or {}
+        arev = payload.get("active_revision")
+        title_lbl = ent.get("title") or ent.get("name") or f"#{ent.get('id')}"
+        rev_lbl = f" (ревизия `#{arev['id']}` · `{arev['state']}`)" if arev else ""
+        body = (
+            f"Открыта **EDW Publisher Studio**: `{payload.get('entity_kind')} #{ent.get('id')}` — **{title_lbl}**{rev_lbl}\n"
+            f"- Блоков: `{len(payload.get('blocks') or [])}` · Ревизий в журнале: `{len(payload.get('revisions') or [])}` · "
+            f"Preflight: `{pf.get('preflight_score', 100)}/100` · GEO: `{pf.get('geo_score', 100)}/100`\n"
+            f"- Подписанный предпросмотр (HTML): {payload.get('preview_url')}\n"
+            f"- Машиночитаемое зеркало (.md): {payload.get('preview_markdown_url')}"
+        )
+        return _wrap(body, payload, raw, rest_calls=7, meta=ui_call_meta)
+
+    server.register_tool(ToolSpec(
+        name="publisher_open_studio",
+        title="Открыть интерактивную студию страниц EDW Publisher Studio (MCP App)",
+        description=(
+            "Открывает интерактивное визуальное приложение `EDW Publisher Studio` (в чате или боковой панели): "
+            "Desktop (1440px) и Mobile (430×932) предпросмотр, drag-and-drop дерево блоков, зеркало `.md` + Preflight и журнал ревизий. "
+            "Без параметров `{}` открывает дашборд всего портала."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "revision_id": {"type": "integer", "description": "ID теневой или применённой ревизии."},
+                "entity_id": {"type": "integer"},
+                "page_id": {"type": "integer"},
+                "path": {"type": "string", "description": "Путь страницы (например '/' или '/sozdaem/smi/')."},
+                "publication_id": {"type": "integer"},
+                "person_id": {"type": "integer"},
+                "slug": {"type": "string", "description": "Слаг персоны (например 'ai')."},
+            },
+        },
+        handler=handle_open_studio,
+        meta=STUDIO_UI_META,
+    ))
+
+    def handle_visual_snapshot(args: dict[str, Any]) -> ToolResult:
+        target_keys = ("revision_id", "entity_id", "page_id", "path", "publication_id", "person_id", "slug")
+        studio_req = {k: args[k] for k in target_keys if args.get(k) not in (None, "")}
+        if not studio_req:
+            studio_req = {"path": "/"}
+
+        studio_data, raw = _post_json(client, "/api/publisher/mcp/studio/", studio_req)
+        preview_rel = str(studio_data.get("preview_rel") or "/")
+        base_url = str(getattr(client, "base_url", "") or "").rstrip("/")
+        target_url = f"{base_url}{preview_rel}"
+        extra_headers: dict[str, str] = {}
+        if base_url.startswith("http://") and str(studio_data.get("site_origin") or "").startswith("https://"):
+            extra_headers["X-Forwarded-Proto"] = "https"
+
+        cap = capture_visual_snapshots(
+            target_url,
+            viewports=args.get("viewports"),
+            full_page=bool(args.get("full_page", False)),
+            selector=args.get("selector"),
+            extra_headers=extra_headers or None,
+        )
+        ent = studio_data.get("entity") or {}
+        pf = studio_data.get("preflight") or {}
+        title_lbl = ent.get("title") or ent.get("name") or f"#{ent.get('id')}"
+        out_struct = {
+            "visual_capture_available": cap["available"],
+            "reason": cap.get("reason") or "",
+            "entity_kind": studio_data.get("entity_kind"),
+            "entity_id": ent.get("id"),
+            "title": title_lbl,
+            "active_revision": studio_data.get("active_revision"),
+            "preview_url": studio_data.get("preview_url"),
+            "snapshots": cap["snapshots"],
+            "preflight": pf,
+        }
+        lines = [
+            f"Визуальный снимок `{studio_data.get('entity_kind')} #{ent.get('id')}` — **{title_lbl}** "
+            f"(`preflight={pf.get('preflight_score', 100)}/100`, `GEO={pf.get('geo_score', 100)}/100`):"
+        ]
+        if cap["available"]:
+            for sn in cap["snapshots"]:
+                ovf = " · ⚠ ГОРИЗОНТАЛЬНЫЙ СКРОЛЛ" if sn.get("horizontal_overflow") else " · без переполнения ✓"
+                brk = f" · битых картинок={len(sn['broken_images'])}" if sn.get("broken_images") else ""
+                lines.append(
+                    f"- `{sn['viewport']}` ({sn['configured_size']} → `{sn['image_width']}×{sn['image_height']}`, "
+                    f"`{sn['byte_size'] // 1024} КБ` WebP, scrollWidth=`{sn.get('scroll_width')}px`{ovf}{brk})"
+                )
+        else:
+            lines.append(f"- Визуальный рендер Chromium недоступен: {cap.get('reason')}")
+            lines.append("- Выполнен детерминированный серверный `preflight`-контроль шаблона, медиа и мобильных стилей.")
+        for err in pf.get("errors") or []:
+            lines.append(f"- [PREFLIGHT ERROR] {err}")
+        for warn in pf.get("warnings") or []:
+            lines.append(f"- [PREFLIGHT WARN] {warn}")
+        return _wrap("\n".join(lines), out_struct, raw, rest_calls=8, images=cap["images"] or None)
+
+    server.register_tool(ToolSpec(
+        name="publisher_visual_snapshot",
+        title="Мультимодальный визуальный снимок страницы (Desktop 1440px + Mobile 430px WebP)",
+        description=(
+            "Рендерит живую страницу, черновик или теневую ревизию (`revision_id`) через подписанный `/preview/` в headless Chromium "
+            "на вьюпортах Desktop (`1440×900`) и Mobile (`430×932` iPhone 15 Pro Max), возвращает мультимодальные WebP-снимки (`ImageContent`) "
+            "в контекст модели, проверяет горизонтальное переполнение (`scrollWidth`) и совмещает результат с `preflight`-аудитом."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "revision_id": {"type": "integer"},
+                "entity_id": {"type": "integer"},
+                "page_id": {"type": "integer"},
+                "path": {"type": "string"},
+                "publication_id": {"type": "integer"},
+                "person_id": {"type": "integer"},
+                "slug": {"type": "string"},
+                "viewports": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["desktop", "mobile"]},
+                },
+                "full_page": {"type": "boolean"},
+                "selector": {"type": "string"},
+            },
+        },
+        handler=handle_visual_snapshot,
+    ))
+
+    def _render_nav_lines(nodes: list[dict[str, Any]], depth: int = 0) -> list[str]:
+        out: list[str] = []
+        indent = "  " * depth
+        for n in nodes:
+            nav_flag = "меню✓" if n.get("in_navigation") else "скрыт-из-меню"
+            pub_flag = "LIVE" if n.get("is_published") else "черновик"
+            mtitle = f" (меню: «{n['menu_title']}»)" if n.get("menu_title") else ""
+            out.append(
+                f"{indent}- `#{n['id']}` `{n['path']}` **{n['title']}**{mtitle} "
+                f"[pos=`{n.get('position', 0)}`, {nav_flag}, {pub_flag}]"
+            )
+            if n.get("children"):
+                out.extend(_render_nav_lines(n["children"], depth + 1))
+        return out
+
+    def handle_manage_navigation(args: dict[str, Any]) -> ToolResult:
+        raw_action = args.get("action")
+        if not raw_action:
+            if args.get("ordered_ids") or args.get("ordered_paths"):
+                raw_action = "reorder"
+            elif "parent_id" in args or "parent_path" in args:
+                raw_action = "reparent"
+            elif args.get("page_id") or args.get("path"):
+                raw_action = "update"
+            else:
+                raw_action = "tree"
+        action = str(raw_action).strip().lower()
+
+        if action == "tree":
+            payload, raw = client.get_json("/api/publisher/mcp/navigation/")
+            lines = [f"Дерево навигации сайта (`всего страниц={payload.get('count', 0)}`):"]
+            lines.extend(_render_nav_lines(payload.get("tree") or []))
+            return _wrap("\n".join(lines), payload, raw, rest_calls=4)
+
+        payload, raw = _post_json(client, "/api/publisher/mcp/navigation/", {**args, "action": action})
+        lines = [
+            f"Навигация обновлена (`action={payload.get('action')}`, изменены пути `{payload.get('changed_paths')}`):",
+            *_render_nav_lines(payload.get("tree") or []),
+        ]
+        return _wrap("\n".join(lines), payload, raw, rest_calls=5)
+
+    server.register_tool(ToolSpec(
+        name="publisher_manage_navigation",
+        title="Дерево разделов и управление навигацией сайта",
+        description=(
+            "Инспектирует иерархию разделов `Page` (`action='tree'`) и управляет главным меню и структурой портала: "
+            "перестановка порядка (`action='reorder'`, `ordered_ids`/`ordered_paths`), настройка `menu_title` / `in_navigation` / `in_sitemaps` (`action='update'`) "
+            "и перенос ветки к новому родителю (`action='reparent'`) с автоматическим каскадом URL, сохранением 301 `legacy_url` и синхронизацией `section_path` публикаций."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["tree", "reorder", "update", "reparent"]},
+                "page_id": {"type": "integer"},
+                "path": {"type": "string"},
+                "parent_id": {"type": "integer", "description": "ID новой родительской страницы (или 0 для верхнего уровня)."},
+                "parent_path": {"type": "string"},
+                "ordered_ids": {"type": "array", "items": {"type": "integer"}},
+                "ordered_paths": {"type": "array", "items": {"type": "string"}},
+                "menu_title": {"type": "string"},
+                "slug": {"type": "string"},
+                "position": {"type": "integer"},
+                "in_navigation": {"type": "boolean"},
+                "in_sitemaps": {"type": "boolean"},
+            },
+        },
+        handler=handle_manage_navigation,
+    ))
+
+    def handle_site_health_audit(args: dict[str, Any]) -> ToolResult:
+        payload, raw = client.get_json("/api/publisher/mcp/site-health/")
+        c = payload.get("counts") or {}
+        lines = [
+            f"Сводный Graft-аудит здоровья портала: **{str(payload.get('status', 'healthy')).upper()}** "
+            f"(`health_score={payload.get('health_score')}/100`, средний GEO `{payload.get('average_geo_score')}/100`)",
+            f"- Опубликовано: страниц `{c.get('live_pages', 0)}`, профилей CV `{c.get('live_persons', 0)}`, "
+            f"публикаций `{c.get('live_publications', 0)}` · витрин проверено `{c.get('checked_datamarts', 0)}` · "
+            f"активных форм `{c.get('active_forms', 0)}` · ожидают утверждения staged-ревизий `{c.get('pending_staged_revisions', 0)}`",
+        ]
+        for lg in (payload.get("low_geo_entities") or [])[:10]:
+            lines.append(
+                f"- [LOW GEO `{lg['geo_score']}/100`] `{lg['kind']} #{lg['id']}` **{lg['title']}** ({lg.get('url')}) — `{lg.get('missing')}`"
+            )
+        for dm in payload.get("datamart_issues") or []:
+            lines.append(f"- [DATAMART] витрина `#{dm.get('data_mart_id')}`: `{dm.get('issue')}` (entity `#{dm.get('entity_id')}`)")
+        for mi in payload.get("media_issues") or []:
+            lines.append(f"- [MEDIA] `{mi}`")
+        for fi in payload.get("form_issues") or []:
+            lines.append(f"- [FORM ZERO-PII] форма `{fi.get('form_slug')}`: ошибок доставки=`{fi.get('undelivered_errors_count')}`")
+        equiv_calls = max(10, int(c.get("live_pages", 0)) + int(c.get("live_persons", 0)) + 6)
+        return _wrap("\n".join(lines), payload, raw, rest_calls=equiv_calls)
+
+    server.register_tool(ToolSpec(
+        name="publisher_site_health_audit",
+        title="Сводный Graft-аудит здоровья всего сайта (GEO, витрины, медиа, формы, ревизии)",
+        description=(
+            "За один компактный вызов (~500 токенов вместо обхода десятков страниц) проверяет весь портал внутри СУБД: "
+            "средний балл GEO и объекты с неполными капсулами, непустоту встроенных витрин `DataMart`, наличие и вес медиафайлов/портретов Filer, "
+            "Zero-PII ошибки доставки форм и очередь ожидающих `staged`-ревизий."
+        ),
+        input_schema={"type": "object", "properties": {}},
+        handler=handle_site_health_audit,
     ))
