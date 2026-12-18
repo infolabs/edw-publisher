@@ -43,6 +43,7 @@ from .api import (
     editorial_api,
 )
 from .public import (
+    PERSON_MD_RE,
     PUB_RE,
     _lookup_person_by_slug,
     page_markdown,
@@ -649,6 +650,10 @@ def _check_internal_href(href: str) -> tuple[bool, str]:
         return True, ""
     if not path.endswith("/") and Page.objects.filter(path=path + "/", active=True, is_published=True).exists():
         return True, ""
+    if path.endswith("/index.md") or path == "/index.md":
+        pg_path = path[: -len("index.md")] or "/"
+        if Page.objects.filter(path=pg_path, active=True, is_published=True).exists():
+            return True, ""
     if Feed is not None and Feed.objects.filter(path=path, is_active=True).exists():
         return True, ""
 
@@ -657,6 +662,13 @@ def _check_internal_href(href: str) -> tuple[bool, str]:
         if Pub.objects.published().filter(pk=int(m_pub["pk"])).exists():
             return True, ""
         return False, f"Публикация #{m_pub['pk']} по ссылке {path} не опубликована или отсутствует."
+
+    m_per_md = PERSON_MD_RE.match(path)
+    if m_per_md:
+        p_md, _ = _lookup_person_by_slug(m_per_md["slug"], allow_preview=False)
+        if p_md is not None and p_md.get_markdown_url() == path:
+            return True, ""
+        return False, f"Markdown-профиль персоны по ссылке {path} не опубликован или отсутствует."
 
     person_candidate_slug = path.strip("/").split("/")[-1] if path.strip("/") else ""
     if person_candidate_slug and "/" in path.strip("/"):
