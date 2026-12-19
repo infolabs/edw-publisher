@@ -908,6 +908,18 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
                 geo_score -= 25
 
     warnings.extend(geo_issues)
+
+    # 7. System-One (S1) Semantic Compliance Check (ОРД / erid ad-marking & factual density)
+    raw_inc_s1 = params.get("include_s1", True)
+    include_s1 = str(raw_inc_s1).lower() not in ("0", "false", "no") if isinstance(raw_inc_s1, str) else bool(raw_inc_s1)
+    if include_s1:
+        from ..ai import s1_coprocessor
+
+        s1_semantic_check, s1_warnings = s1_coprocessor.preflight_s1_semantic_audit(kind, obj, blocks)
+        warnings.extend(s1_warnings)
+    else:
+        s1_semantic_check = {"ran": False, "skipped_reason": "disabled_by_caller"}
+
     geo_score = max(0, geo_score)
     penalty = len(errors) * 25 + len(warnings) * 5
     preflight_score = max(0, min(100, 100 - penalty))
@@ -921,6 +933,7 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
         "entity_id": obj.pk,
         "revision_id": revision_obj.pk if revision_obj is not None else None,
         "public_reachability": diagnose_public_reachability(kind, obj, request, check_db=True),
+        "s1_semantic_check": s1_semantic_check,
         "errors": errors,
         "warnings": warnings,
         "metrics": {
@@ -1228,6 +1241,34 @@ def upsert_form(request: HttpRequest) -> JsonResponse:
         },
         status=201 if created else 200,
     )
+
+
+@editorial_api(roles.JOURNALIST)
+@require_POST
+def simulate_form(request: HttpRequest) -> JsonResponse:
+    """Dry-run S1 form triage & routing simulator (zero DB writes, zero SMTP/Webhooks, Zero-PII)."""
+    from ..ai import s1_coprocessor
+
+    try:
+        body = _parse_json(request)
+        payload = s1_coprocessor.simulate_form_triage(body)
+    except ValueError as exc:
+        return _json_error(str(exc), status=400)
+    return _json_ok(payload)
+
+
+@editorial_api(roles.JOURNALIST)
+@require_POST
+def s1_classify(request: HttpRequest) -> JsonResponse:
+    """Universal & batch System-One co-processor endpoint for MCP System-Two agents."""
+    from ..ai import s1_coprocessor
+
+    try:
+        body = _parse_json(request)
+        payload = s1_coprocessor.classify_batch(body, resolve_target_fn=_resolve_target_entity)
+    except ValueError as exc:
+        return _json_error(str(exc), status=400)
+    return _json_ok(payload)
 
 
 # --- 7. Stage 2: Portal-Wide Site Health Audit (Graft Aggregation) ---------------

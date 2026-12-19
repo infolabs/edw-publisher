@@ -1222,6 +1222,13 @@ def register_extension(server, client) -> None:
                 f"- Анонимная доступность (`HTTP {pr.get('anonymous_http_status')}`): {pr.get('summary')} "
                 f"(ссылка: {pr.get('recommended_share_url')})"
             )
+        s1c = payload.get("s1_semantic_check") or {}
+        if s1c.get("ran"):
+            ad_pct = int(round(float(s1c.get("ad_promo_probability") or 0.0) * 100))
+            lines.append(
+                f"- Семантический контроль S1 (`{s1c.get('backend')}`): `P(ad_promo)={ad_pct}%` "
+                f"(`erid_marked={s1c.get('erid_marked')}`), фактологическая плотность=`{s1c.get('factual_quality_score')}/2.0`"
+            )
         for err in payload.get("errors") or []:
             lines.append(f"- [ERROR] {err}")
         for warn in payload.get("warnings") or []:
@@ -1230,17 +1237,18 @@ def register_extension(server, client) -> None:
 
     server.register_tool(ToolSpec(
         name="publisher_preflight_check",
-        title="Детерминированный предпусковой контроль вёрстки, медиа, ссылок и GEO",
+        title="Детерминированный предпусковой контроль вёрстки, медиа, ссылок, GEO и S1 ОРД/фактологии",
         description=(
             "Рендерит страницу, публикацию, профиль CV или теневую ревизию (`revision_id`) на сервере и проверяет: "
             "существование и вес (< 250 КБ) изображений на диске, целостность внутренних ссылок и модальных форм `data-open-form`, "
             "непустоту встроенных витрин `DataMart`, отсутствие широких фиксированных inline-стилей (мобильный адаптив), "
-            "иерархию `<h1>` и валидность `Schema.org` / `GEO`."
+            "иерархию `<h1>`, валидность `Schema.org` / `GEO`, а также быстрый `S1`-контроль маркировки рекламы `erid` (ОРД) и фактологической плотности."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "revision_id": {"type": "integer"},
+                "include_s1": {"type": "boolean", "description": "Включить быстрый семантический контроль S1 (признаки рекламы без erid и фактологическая плотность, по умолчанию true)."},
                 "entity_id": {"type": "integer"},
                 "page_id": {"type": "integer"},
                 "path": {"type": "string"},
@@ -1289,7 +1297,8 @@ def register_extension(server, client) -> None:
     ))
 
     def handle_manage_form(args: dict[str, Any]) -> ToolResult:
-        action = str(args.get("action") or ("upsert" if args.get("fields") or args.get("title") else "list")).lower()
+        default_act = "simulate" if args.get("samples") else ("upsert" if args.get("fields") or args.get("title") else "list")
+        action = str(args.get("action") or default_act).lower()
         if action in ("list", "get"):
             payload, raw = client.get_json(
                 "/api/publisher/mcp/forms/",
@@ -1316,6 +1325,31 @@ def register_extension(server, client) -> None:
                 body = "\n".join(lines)
             return _wrap(body, payload, raw, rest_calls=3)
 
+        if action == "simulate":
+            payload, raw = _post_json(client, "/api/publisher/mcp/forms/simulate/", args)
+            sims = payload.get("simulations") or []
+            lines = [
+                f"Dry-Run симуляция S1-триажа формы `{payload.get('form_slug')}` "
+                f"(`примеров={len(sims)}`, `БД=не затронута`, `SMTP=не отправлялся`):"
+            ]
+            for s in sims:
+                sp_pct = int(round(float(s.get("combined_spam_probability") or 0.0) * 100))
+                rt_str = ", ".join(f"{t['name']} ({int(round(t['confidence'] * 100))}%)" for t in (s.get("routed_terms") or [])) or "—"
+                rec_str = ", ".join(s.get("simulated_recipients") or []) or "БЛОКИРОВАН (карантин)"
+                lines.append(
+                    f"- `{s['id']}`: **{s['verdict']}** (`{s['spam_class']}`, спам=`{sp_pct}%`, "
+                    f"намерение=`{s['intent']}`, приоритет=`{s['priority']}`, направления=`{rt_str}`) "
+                    f"→ получатели: `{rec_str}` {s.get('simulated_subject_prefix') or ''}"
+                )
+            empty_terms = payload.get("ontology_empty_description_terms") or []
+            if empty_terms:
+                hint_names = ", ".join(f"`{t['slug']}` ({t['name']})" for t in empty_terms[:6])
+                lines.append(
+                    f"- Подсказка онтологии S1: у терминов {hint_names} пустое поле `description` "
+                    f"— заполнение описания через `edw_manage_term` повысит точность маршрутизации без переобучения."
+                )
+            return _wrap("\n".join(lines), payload, raw, rest_calls=max(4, len(sims) * 2))
+
         payload, raw = _post_json(client, "/api/publisher/mcp/forms/upsert/", args)
         f = payload["form"]
         verb = "Создана" if payload.get("created") else "Обновлена"
@@ -1328,16 +1362,23 @@ def register_extension(server, client) -> None:
 
     server.register_tool(ToolSpec(
         name="publisher_manage_form",
-        title="Управление конструктором форм и Zero-PII статистикой заявок",
+        title="Управление конструктором форм, Zero-PII статистикой и dry-run симулятором S1-триажа",
         description=(
-            "Список и инспекция форм обратной связи со сводной Zero-PII статистикой заявок и спам-карантина (`action='list'|'get'`, без доступа к ПДн заявок), "
-            "а также создание/обновление структуры полей формы (`action='upsert'`, с защитой WebCrypto SHA-256 Micro-PoW и учётом `mcp_publish_policy`)."
+            "Список и инспекция форм обратной связи со сводной Zero-PII статистикой заявок и спам-карантина (`action='list'|'get'`), "
+            "создание/обновление структуры полей и правил маршрутизации (`action='upsert'`, с учётом `mcp_publish_policy`), "
+            "а также безопасная `dry-run` симуляция S1-антиспама и маршрутизации на контрольных примерах (`action='simulate'`, без записи в БД и отправки SMTP)."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "get", "upsert"]},
+                "action": {"type": "string", "enum": ["list", "get", "upsert", "simulate"]},
                 "slug": {"type": "string"},
+                "samples": {
+                    "type": "array",
+                    "description": "Для action='simulate': 1..15 тестовых сообщений (строки или объекты {id, message, page_url, company}) для проверки S1-триажа.",
+                    "items": {},
+                },
+                "page_url": {"type": "string", "description": "URL страницы по умолчанию для action='simulate'."},
                 "title": {"type": "string"},
                 "description": {"type": "string"},
                 "submit_label": {"type": "string"},
@@ -1721,9 +1762,10 @@ def register_extension(server, client) -> None:
 
     def handle_semantic_gardener(args: dict[str, Any]) -> ToolResult:
         wants_apply = bool(args.get("apply"))
-        if wants_apply and getattr(server, "profile", "full") == "analyst":
+        wants_apply_facets = bool(args.get("apply_facets"))
+        if (wants_apply or wants_apply_facets) and getattr(server, "profile", "full") == "analyst":
             return ToolResult(
-                text="Профиль EDW_MCP_PROFILE='analyst' работает строго в режиме чтения: параметр apply=true запрещён.",
+                text="Профиль EDW_MCP_PROFILE='analyst' работает строго в режиме чтения: параметры apply=true и apply_facets=true запрещены.",
                 is_error=True,
             )
         if wants_apply:
@@ -1732,7 +1774,27 @@ def register_extension(server, client) -> None:
                 return _wrap(str(payload.get("message") or "Новых ссылок не найдено."), payload, raw, rest_calls=4)
             return _wrap(_format_block_op_result(payload), payload, raw, rest_calls=6)
 
-        payload, raw = _post_json(client, "/api/publisher/mcp/gardener/", {**args, "apply": False})
+        if wants_apply_facets:
+            payload, raw = _post_json(client, "/api/publisher/mcp/gardener/", args)
+            if payload.get("noop"):
+                return _wrap(str(payload.get("message") or "Новых фасетов S1 не найдено."), payload, raw, rest_calls=4)
+            added = ((payload.get("operation_detail") or {}).get("added_terms")) or []
+            added_txt = ", ".join(f"`{t['slug']}` ({t['name']}, {int(round(t['confidence'] * 100))}%)" for t in added)
+            if payload.get("staged") and payload.get("revision"):
+                rev = payload["revision"]
+                body = (
+                    f"Сохранена теневая ревизия `#{rev['id']}` (`staged`, `policy=draft_only`) "
+                    f"с обогащением фасетов S1 для `{payload.get('entity_kind')} #{payload.get('entity_id')}`: {added_txt}\n"
+                    f"- Предпросмотр: {rev.get('preview_url')}\n"
+                    f"- Приёмка в 1 клик: {rev.get('approval_review_url') or '—'}"
+                )
+            else:
+                body = (
+                    f"Применены пропущенные фасеты S1 к `{payload.get('entity_kind')} #{payload.get('entity_id')}`: {added_txt}"
+                )
+            return _wrap(body, payload, raw, rest_calls=6)
+
+        payload, raw = _post_json(client, "/api/publisher/mcp/gardener/", {**args, "apply": False, "apply_facets": False})
         lines = [
             f"Семантический аудит графа и фактов (`проверено объектов={payload.get('scanned_entities', 0)}`, "
             f"`словарь сущностей={payload.get('catalog_phrases_count', 0)}`):",
@@ -1740,6 +1802,18 @@ def register_extension(server, client) -> None:
             f"- Устаревших `data-entity-ref` на снятые объекты: `{len(payload.get('stale_entity_refs') or [])}`",
             f"- Расхождений числовых метрик между страницами: `{len(payload.get('metric_conflicts') or [])}`",
         ]
+        fa = payload.get("s1_facet_audit") or {}
+        if fa.get("enabled"):
+            lines.append(
+                f"- Аудит пропущенных фасетов S1 (`{fa.get('backend')}`, `min_conf={fa.get('min_confidence')}`): "
+                f"проверено=`{fa.get('scanned_entities', 0)}`, найдено пропущенных терминов=`{fa.get('total_missing_terms', 0)}`"
+            )
+            for fopp in (fa.get("missing_facet_opportunities") or [])[:12]:
+                mt_str = ", ".join(
+                    f"`{t['slug']}` ({t['name']}, {int(round(t['confidence'] * 100))}%)"
+                    for t in (fopp.get("missing_terms") or [])
+                )
+                lines.append(f"  · [MISSING FACET] `{fopp['entity_kind']} #{fopp['entity_id']}` **{fopp['entity_title']}**: {mt_str}")
         for opp in (payload.get("link_opportunities") or [])[:12]:
             hits_preview = ", ".join(
                 f"«{s['matched_text']}» → `{s['target_kind']}#{s['target_entity_id']}`"
@@ -1758,11 +1832,12 @@ def register_extension(server, client) -> None:
 
     server.register_tool(ToolSpec(
         name="publisher_semantic_gardener",
-        title="Семантический садовник графа: перелинковка data-entity-ref и сверка фактов",
+        title="Семантический садовник графа: перелинковка data-entity-ref, сверка фактов и S1-фасеты",
         description=(
             "Находит в текстах неразмеченные упоминания живых персон, продуктов и публикаций EDW (вне заголовков и ссылок), "
-            "проверяет целостность существующих `data-entity-ref` и расхождения числовых метрик между страницами; "
-            "при `apply=true` на целевом объекте автоматически расставляет живые ссылки `<a data-entity-ref='ID'>` с сохранением ревизии."
+            "проверяет целостность `data-entity-ref`, расхождения числовых метрик между страницами и (при `include_s1_facets=true`) "
+            "пропущенные высокоуверенные фасеты `Term` для витрин `DataMart`; поддерживает версионированную расстановку ссылок (`apply=true`) "
+            "и обогащение фасетов (`apply_facets=true`) с учётом `mcp_publish_policy`."
         ),
         input_schema={
             "type": "object",
@@ -1770,10 +1845,92 @@ def register_extension(server, client) -> None:
                 **_TARGET_PROPS,
                 "apply": {"type": "boolean", "description": "Автоматически расставить первые упоминания как <a data-entity-ref> (по умолчанию false)."},
                 "max_links": {"type": "integer", "description": "Максимум новых ссылок на объект (по умолчанию 8)."},
+                "include_s1_facets": {"type": "boolean", "description": "Проверить через локальную модель S1 пропущенные фасеты Term высокой уверенности (по умолчанию false)."},
+                "apply_facets": {"type": "boolean", "description": "Применить (или сохранить в staged-ревизию при draft_only) найденные S1 пропущенные фасеты на целевой сущности."},
+                "s1_term_roots": {"type": "array", "items": {"type": "string"}, "description": "Опциональный список корневых веток Term для S1-проверки фасетов."},
+                "s1_min_confidence": {"type": "number", "description": "Минимальный порог уверенности S1 для предложения пропущенного фасета (по умолчанию 0.85)."},
+                "s1_limit": {"type": "integer", "description": "Максимум объектов за один S1-обход (по умолчанию 12, до 30)."},
             },
         },
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
         handler=handle_semantic_gardener,
+    ))
+
+    def handle_s1_classify(args: dict[str, Any]) -> ToolResult:
+        payload, raw = _post_json(client, "/api/publisher/mcp/s1-classify/", args)
+        rows = payload.get("results") or []
+        lines = [
+            f"System-One сопроцессор (`элементов={payload.get('count', 0)}`, `backend={payload.get('backend')}`, "
+            f"`model={payload.get('model') or '—'}`, `суммарно={payload.get('total_latency_ms')} мс`):"
+        ]
+        for r in rows:
+            t_str = ", ".join(f"`{t['slug']}` ({int(round(t['confidence'] * 100))}%)" for t in (r.get("accepted_terms") or [])) or "—"
+            miss_str = ""
+            if r.get("missing_terms"):
+                m_list = ", ".join(f"`{t['slug']}`" for t in r["missing_terms"])
+                miss_str = f" · не проставлены в БД: {m_list}"
+            ad_str = ""
+            if r.get("ad_promo_probability") is not None:
+                ad_str = f" · промо=`{int(round(float(r['ad_promo_probability']) * 100))}%`"
+            q_str = f" · фактология=`{r['factual_quality_score']}/2.0`" if r.get("factual_quality_score") is not None else ""
+            cust_str = ""
+            if r.get("custom_answers"):
+                c_parts = []
+                for ck, ca in r["custom_answers"].items():
+                    val = ca.get("choice") if ca.get("choice") is not None else (ca.get("noul") if ca.get("noul") is not None else ca.get("score"))
+                    c_parts.append(f"`{ck}={val}`")
+                cust_str = " · custom: " + ", ".join(c_parts)
+            lines.append(
+                f"- `{r['id']}` (**{r.get('title') or r['entity_kind']}**): термины={t_str}{miss_str}{ad_str}{q_str}{cust_str}"
+            )
+            if r.get("erid_compliance_warning"):
+                lines.append(f"  · [WARN ОРД] {r['erid_compliance_warning']}")
+        empty_terms = payload.get("ontology_empty_description_terms") or []
+        if empty_terms:
+            hint_names = ", ".join(f"`{t['slug']}` ({t['name']})" for t in empty_terms[:6])
+            lines.append(f"- Подсказка онтологии: пустое поле `description` у терминов {hint_names}.")
+        return _wrap("\n".join(lines), payload, raw, rest_calls=max(4, len(rows) * 3))
+
+    server.register_tool(ToolSpec(
+        name="publisher_s1_classify",
+        title="Универсальный и пакетный System-One (S1) сопроцессор классификации (Zero-PII)",
+        description=(
+            "Быстрый локальный System-One сопроцессор для ИИ-агента: за один вызов классифицирует до 25 объектов БД "
+            "(`Page`, `Person`, `Publication`) или сырых внешних текстов/анонсов (`items`) по выбранным веткам таксономии `Term` "
+            "(`open_world=true` — независимые вопросы `noul` с правом воздержания), проверяет рекламный/промо-характер (`erid`-контроль), "
+            "фактологическую плотность `0..2` и отвечает на произвольные вопросы агента `custom_questions` (`choice` / `noul` / `score`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                **_TARGET_PROPS,
+                "title": {"type": "string"},
+                "subtitle": {"type": "string"},
+                "lead": {"type": "string"},
+                "text": {"type": "string"},
+                "items": {
+                    "type": "array",
+                    "description": "Пакет до 25 элементов (строки, {id, title, lead, text} или ссылки на сущности {entity_id / path / publication_id / person_slug}).",
+                    "items": {},
+                },
+                "term_roots": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Список корневых слагов Term для классификации (по умолчанию AI.tag_roots).",
+                },
+                "include_taxonomy": {"type": "boolean", "description": "Классифицировать по таксономии Term (по умолчанию true)."},
+                "open_world": {"type": "boolean", "description": "Независимые вопросы noul с правом воздержания 0..N терминов (по умолчанию true)."},
+                "include_ad_promo": {"type": "boolean", "description": "Оценить вероятность рекламного/промо-материала P(ad_promo) (по умолчанию true)."},
+                "include_quality": {"type": "boolean", "description": "Оценить фактологическую плотность 0..2 для GEO (по умолчанию true)."},
+                "min_confidence": {"type": "number", "description": "Порог принятия термина 0..1 (по умолчанию 0.58)."},
+                "custom_questions": {
+                    "type": "object",
+                    "description": "Произвольная S1-анкета агента: {ключ: {type: 'choice'|'noul'|'score', instructions: '...', criteria: ...}} (до 16 вопросов).",
+                },
+            },
+        },
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=handle_s1_classify,
     ))
 
     # --- Stage 3: Role-Scoped Tool Profiles (`EDW_MCP_PROFILE`) ---------------------
@@ -1784,6 +1941,7 @@ def register_extension(server, client) -> None:
                 "publisher_list_publications",
                 "publisher_get_publication",
                 "publisher_analyze_draft",
+                "publisher_s1_classify",
                 "publisher_upsert_publication",
                 "publisher_attach_media",
                 "publisher_render_preview",
@@ -1802,6 +1960,7 @@ def register_extension(server, client) -> None:
                 "publisher_list_publications",
                 "publisher_get_publication",
                 "publisher_analyze_draft",
+                "publisher_s1_classify",
                 "publisher_upsert_publication",
                 "publisher_list_pages",
                 "publisher_get_page",
@@ -1837,6 +1996,7 @@ def register_extension(server, client) -> None:
             "analyst",
             (
                 "publisher_get_mcp_policy",
+                "publisher_s1_classify",
                 "publisher_geo_audit",
                 "publisher_telemetry_report",
                 "publisher_list_revisions",
@@ -2004,6 +2164,6 @@ def register_extension(server, client) -> None:
             "1. ПЕРВЫЙ ШАГ: перед изменением контента вызови `publisher_get_mcp_policy` (режим `allow_publish` vs `draft_only` и статус живого ONNX-воркера `s1_pull_worker`) и при сборке секций сверяйся с `publisher_get_design_system` (24 типизированных блока, включая `video` 9:16 Split Showcase с главами, `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`, `datamart_embed`, `cv_*`). Не верстай многоколоночные сетки сырым HTML внутри `rich_text`.\n"
             "2. ХИРУРГИЯ БЛОКОВ: для правок существующих страниц/кейсов/CV всегда используй `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block` вместо перезаписи всего массива `blocks`.\n"
             "3. КОНТРОЛЬ КАЧЕСТВА И WHY-404: после правок запускай `publisher_preflight_check` (цель `100/100`) и мультимодальный `publisher_visual_snapshot` (Desktop + Mobile WebP). Всегда проверяй поле `public_reachability`: если `is_publicly_reachable=false` (например, создана `staged`-ревизия в режиме `draft_only`), явно объясни это пользователю и передай `recommended_share_url` (`/preview/<token>/`) либо карточку one-tap приёмки `/editorial/review/<token>/` через `publisher_manage_approvals`.\n"
-            "4. СЕМАНТИЧЕСКИЙ ГРАФ И ZERO-PII: используй `publisher_semantic_gardener` для безопасной автоперелинковки упоминаний сущностей (`<a data-entity-ref='ID'>`) и поиска расхождений числовых фактов между страницами, `publisher_site_health_audit` — для сводного аудита всего портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм (`publisher_manage_form` возвращает только агрегаты).\n"
+            "4. СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР И ZERO-PII: используй `publisher_s1_classify` для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
             "5. РЕСУРСЫ MCP: подробный регламент доступен через `publisher://skills/edw-webmaster`, схемы 24 блоков — `publisher://design-system/catalog`, 5 сценарных плейбуков — `publisher://prompts/catalog`, интерактивная студия — `ui://edw-publisher/studio.html`."
         )

@@ -10,7 +10,7 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 ## 1. Golden Rules (Read Before Mutating Content)
 
 1. **Inspect Policy, Active Profile & Design System First**:
-   - Call `publisher_get_mcp_policy` to check `mcp_publish_policy` (`draft_only` vs `allow_publish`), active role profile (`mcp_profile`: `full` = 45 tools, `webmaster` = 36, `journalist` = 14, `analyst` = 14 read-only), and live System-One worker telemetry (`s1_pull_worker.online`).
+   - Call `publisher_get_mcp_policy` to check `mcp_publish_policy` (`draft_only` vs `allow_publish`), active role profile (`mcp_profile`: `full` = 46 tools, `webmaster` = 37, `journalist` = 15, `analyst` = 15 read-only), and live System-One worker telemetry (`s1_pull_worker.online`).
    - Call `publisher_get_design_system` (or read MCP resource `publisher://design-system/catalog`) once per session to inspect all **24 typed `ContentBlock` schemas** and host CSS theme tokens.
 2. **Typed Sections Over Raw `rich_text` Layout HTML**:
    - Never hand-code multi-column Bootstrap grids, tables, KPI cards, timelines, or video iframes inside `rich_text`.
@@ -25,9 +25,10 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
    - Search existing Filer assets first via `publisher_search_media` (`kind="image" | "video" | "file"`).
    - Upload new raster images via `publisher_attach_media` (server auto-converts heavy PNG/JPEG `> 200 KB` to crisp WebP). For non-square portraits, pass normalized face coordinates `focal_x` / `focal_y` (`0.0..1.0`) — you can also tune `focal_x` / `focal_y` on an existing `file_id` without re-uploading bytes.
    - For self-hosted HTML5 demos/reels, upload `.mp4`/`.webm` (`kind="video"`, ideally H.264 `+faststart`) + a WebP poster (`poster_file_id`) and bind them to a `video` block (`aspect="9:16"` for vertical mobile/messenger reels or `"16:9"` for widescreen, plus `chapters: [{"time": "00:00", "title": "..."}]`).
-6. **Semantic Graph Linking, S1 Form Triage & Zero-PII Invariant**:
-   - Use `publisher_semantic_gardener` (`apply=false` to audit, `apply=true` on a target page/article/CV to inject `<a data-entity-ref="ID">` links safely outside headings/anchors and check cross-page numeric/fact drift). Linked entities automatically degrade to plain text without `404` if ever unpublished.
-   - Never attempt to read raw `FormSubmission` contact payloads, personal phone numbers, or emails. Use `publisher_manage_form` to configure two-threshold local `S1` form anti-spam (`ai_triage_enabled`, `ai_spam_quarantine_threshold`, `ai_spam_suspect_threshold`), departmental/product `routing_rules` (`slug/intent -> email`), and inspect Zero-PII aggregates (`s1_quarantined`, `s1_suspect`, `by_intent`, `by_routed_term`).
+6. **Semantic Graph Linking, `S1` Co-Processor & Zero-PII Invariant**:
+   - Delegate bulk or multi-axis classification to the local **System-One (`S1`) Co-Processor** via `publisher_s1_classify` (`items` up to 25 `Page` / `Person` / `Publication` entities or raw text snippets, `open_world=true` `noul` taxonomy checks, `ad_promo` / `erid` compliance, `factual_quality`, and custom `choice` / `noul` / `score` `custom_questions`) instead of loading dozens of raw texts into LLM context.
+   - Use `publisher_semantic_gardener` (`apply=false` to audit, `apply=true` to inject `<a data-entity-ref="ID">` links safely outside headings/anchors, and `include_s1_facets=true` / `apply_facets=true` to discover and attach missing high-confidence `Term` facets for `DataMart` visibility). Linked entities automatically degrade to plain text without `404` if ever unpublished.
+   - Never attempt to read raw `FormSubmission` contact payloads, personal phone numbers, or emails. Use `publisher_manage_form` to configure two-threshold local `S1` form anti-spam, departmental `routing_rules` (`slug/intent -> email`), inspect Zero-PII aggregates, and run **`action="simulate"`** (`samples=[...]`) to dry-test routing & thresholds without writing to DB or sending SMTP. When `ontology_empty_description_terms` reports terms with empty `description`, enrich `Term.description` via `edw_manage_term` to sharpen zero-shot `S1` precision without retraining.
 
 ---
 

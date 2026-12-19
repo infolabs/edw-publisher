@@ -80,6 +80,8 @@ urlpatterns = [
     path("api/publisher/mcp/media/search/", studio.search_media, name="mcp-media-search"),
     path("api/publisher/mcp/forms/", studio.list_forms, name="mcp-forms"),
     path("api/publisher/mcp/forms/upsert/", studio.upsert_form, name="mcp-form-upsert"),
+    path("api/publisher/mcp/forms/simulate/", studio.simulate_form, name="mcp-form-simulate"),
+    path("api/publisher/mcp/s1-classify/", studio.s1_classify, name="mcp-s1-classify"),
     # Stage 2 AI-Native Page Studio endpoints (MCP App workspace, navigation tree, portal-wide health audit).
     path("api/publisher/mcp/studio/", studio.studio_workspace, name="mcp-studio-workspace"),
     path("api/publisher/mcp/navigation/", studio.manage_navigation, name="mcp-navigation"),

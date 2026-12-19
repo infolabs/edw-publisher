@@ -1,4 +1,4 @@
-# `edw-publisher` Reference: 24 `ContentBlock` Schemas & 34 `publisher_*` MCP Tools
+# `edw-publisher` Reference: 24 `ContentBlock` Schemas & 35 `publisher_*` MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 
@@ -43,7 +43,7 @@ Custom project block types can be added at startup via `edw_publisher.blocks.reg
 
 ## 2. Governed MCP Tools (`EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`)
 
-When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **34 domain tools**, **4 MCP resources** (`ui://edw-publisher/studio.html`, `publisher://design-system/catalog`, `publisher://skills/edw-webmaster`, `publisher://prompts/catalog`), **5 native `MCP Prompts`**, and automatic **`initialize.instructions`** system-prompt guidance alongside the **11 core `edw_*` tools** (`45` tools & `5` resources total with `ui://edw-mcp/analytics.html`). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
+When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **35 domain tools**, **4 MCP resources** (`ui://edw-publisher/studio.html`, `publisher://design-system/catalog`, `publisher://skills/edw-webmaster`, `publisher://prompts/catalog`), **5 native `MCP Prompts`**, and automatic **`initialize.instructions`** system-prompt guidance alongside the **11 core `edw_*` tools** (`46` tools & `5` resources total with `ui://edw-mcp/analytics.html`). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
 
 | # | MCP Tool Name | Category | Governance & Behavior |
 |---|---|---|---|
@@ -72,15 +72,16 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **34 domain tools*
 | 23 | `publisher_list_revisions` | Revisions & Staging | Lists `ContentRevision` history (`applied`, `staged`, `superseded`, `rejected`), `diff_summary`, and signed `/preview/<rev_token>/` URLs. |
 | 24 | `publisher_rollback_revision` | Revisions & Staging | Restores an entity to any historical `revision_id` (or approves/applies a `staged` Shadow Draft under `allow_publish`). |
 | 25 | `publisher_get_design_system` | Design System | Introspects all 24 registered `BlockType` JSON schemas, composite section examples, and host theme CSS tokens (also exposed as MCP resource `publisher://design-system/catalog`). |
-| 26 | `publisher_preflight_check` | Preflight QA | Server-side deterministic render audit on live entities, drafts, or `revision_id`: checks disk images & `< 250 KB` budgets, internal links, `data-open-form` targets, `DataMart` counts, mobile fixed-width styles, `<h1>`, and `0..100` GEO score. |
+| 26 | `publisher_preflight_check` | Preflight QA | Server-side deterministic render + `S1` semantic audit on live entities, drafts, or `revision_id`: checks disk images & `< 250 KB` budgets, internal links, `data-open-form` targets, `DataMart` counts, mobile fixed-width styles, `<h1>`, `0..100` GEO score, and `S1` `erid` ad-marking compliance + factual density (`include_s1=true`). |
 | 27 | `publisher_search_media` | Media / Filer | Searches existing `django-filer` images, logos, and documents by `query`, `folder`, and `kind`, returning `file_id`, dimensions, byte size, and URL. |
-| 28 | `publisher_manage_form` | Forms (Zero-PII) | Lists/inspects `FormDefinition` schemas with aggregated Zero-PII submission, S1 `spam_quarantine`, `by_intent`, and `by_routed_term` counters (`action='list'\|'get'`), or creates/updates form fields, S1 thresholds, and `routing_rules` (`action='upsert'`) respecting `mcp_publish_policy`. |
+| 28 | `publisher_manage_form` | Forms (Zero-PII) | Lists/inspects `FormDefinition` schemas with aggregated Zero-PII submission, S1 `spam_quarantine`, `by_intent`, and `by_routed_term` counters (`action='list'\|'get'`), creates/updates form fields, S1 thresholds, and `routing_rules` (`action='upsert'`), or runs a Zero-PII dry-run S1 triage simulator across `1..15` test samples (`action='simulate'`, zero DB writes, zero SMTP). |
 | 29 | `publisher_open_studio` | Page Studio (Stage 2) | Launches the interactive SEP-1865 MCP App **`EDW Publisher Studio`** (`ui://edw-publisher/studio.html` inline or in the side pane): Desktop (`1440px`) & Mobile (`430×932`) live preview, drag-and-drop block tree, `.md` + Preflight inspector, and 1-click revision approval/rollback (`{}` opens portal dashboard). |
 | 30 | `publisher_visual_snapshot` | Multimodal QA (Stage 2) | Renders live pages, drafts, or `staged` revisions via signed `/preview/` in headless Chromium at Desktop (`1440×900`) & Mobile (`430×932` iPhone 15 Pro Max) viewports, returning WebP `ImageContent` screenshots + `scrollWidth` overflow checks + deterministic `preflight` diagnostics. |
 | 31 | `publisher_manage_navigation` | Navigation Tree (Stage 2) | Reads the full `Page` hierarchy (`action='tree'`) or mutates global menu structure (`reorder`, `update` `menu_title`/`in_navigation`/`in_sitemaps`, and `reparent` with automatic URL cascade, 301 `legacy_url` preservation, and `Publication.section_path` sync, gated by `allow_publish`). |
 | 32 | `publisher_site_health_audit` | Graft Health (Stage 2) | Single-call (~500 tokens) portal-wide database sweep aggregating `0..100` `health_score`, average GEO score & low-GEO entities, empty/inactive embedded `DataMart`s, missing/oversized Filer assets & portraits, Zero-PII form delivery errors, and pending `staged` revisions. |
 | 33 | `publisher_manage_approvals` | Event Approvals (Stage 3) | Lists pending/rejected `staged` revisions with cryptographically signed 1-tap `/editorial/review/<token>/` URLs (`action='list'`), dispatches HMAC-signed Webhook / Telegram / MAX approval cards (`action='notify'`), or applies `approve` / `reject` decisions (`action='decide'`). |
-| 34 | `publisher_semantic_gardener` | Graph Gardener (Stage 3) | Audits unlinked plain-text mentions of live `Person` / `Page` / `Publication` entities, stale `data-entity-ref` attributes, and cross-page numeric/fact drift (`apply=false`), or injects `<a data-entity-ref='ID'>` links governed by `ContentRevision` (`apply=true`). |
+| 34 | `publisher_semantic_gardener` | Graph Gardener (Stage 3) | Audits unlinked plain-text mentions of live `Person` / `Page` / `Publication` entities, stale `data-entity-ref` attributes, cross-page numeric/fact drift, and optional `S1` missing high-confidence `Term` facets (`include_s1_facets=true`); injects `<a data-entity-ref='ID'>` links (`apply=true`) or enriches missing facets (`apply_facets=true`) governed by `ContentRevision`. |
+| 35 | `publisher_s1_classify` | S1 Co-Processor | Universal & batch (`<= 25` `items`) local System-One co-processor (`Page`, `Person`, `Publication`, or raw external snippets): open-world `noul` taxonomy classification, `ad_promo` (`erid`) check, `0..2` factual density, `custom_questions` (`choice` / `noul` / `score`), and empty `Term.description` ontology hints. |
 
 ### Role-Scoped MCP Tool Profiles (`EDW_MCP_PROFILE`)
 
@@ -88,10 +89,10 @@ Set `EDW_MCP_PROFILE` (or `--profile`) on `python -m edw_mcp.server` to trim inp
 
 | Profile | Exposed Tools | Intended Persona |
 |---|---|---|
-| `full` *(default)* | **`45`** (`11 edw_*` + `34 publisher_*`) | Senior AI webmaster / full-stack portal administrator |
-| `webmaster` | **`36`** (`4 edw_*` + `32 publisher_*`) | Page Studio, layout, media, navigation & SEO/GEO specialist |
-| `journalist` | **`14`** (`1 edw_*` + `13 publisher_*`) | Newsroom reporter / copywriter bot (`~70%` fewer schema tokens) |
-| `analyst` | **`14`** (`7 edw_*` + `7 publisher_*`, **strict read-only**) | Editorial BI, cohort analytics, GEO & portal health auditor |
+| `full` *(default)* | **`46`** (`11 edw_*` + `35 publisher_*`) | Senior AI webmaster / full-stack portal administrator |
+| `webmaster` | **`37`** (`4 edw_*` + `33 publisher_*`) | Page Studio, layout, media, navigation & SEO/GEO specialist |
+| `journalist` | **`15`** (`1 edw_*` + `14 publisher_*`) | Newsroom reporter / copywriter bot (`~70%` fewer schema tokens) |
+| `analyst` | **`15`** (`7 edw_*` + `8 publisher_*`, **strict read-only**) | Editorial BI, cohort analytics, S1 co-processor, GEO & portal health auditor |
 
 Every detail, upsert, block-surgery, and `publisher_preflight_check` response also includes a deterministic **`public_reachability`** diagnostic block (`is_publicly_reachable`, `anonymous_http_status: 200 | 404`, `reasons`, `has_pending_staged_revision`, `directory_visible`, and `recommended_share_url`) so AI agents never hand an unpublished `404` URL to human reviewers without explanation.
 

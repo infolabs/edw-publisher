@@ -218,8 +218,12 @@ def audit_portal_or_entity(
     target_entity=None,
     target_kind: str = "",
     max_links_per_entity: int = 8,
+    include_s1_facets: bool = False,
+    s1_term_roots: list[str] | None = None,
+    s1_min_confidence: float = 0.85,
+    s1_limit: int = 12,
 ) -> dict[str, Any]:
-    """Audit unlinked entity mentions, stale `data-entity-ref` IDs, and cross-entity metric drift."""
+    """Audit unlinked entity mentions, stale `data-entity-ref` IDs, metric drift, and optional S1 missing facets."""
     Block = _model("BLOCK_MODEL")
     Page = _model("PAGE_MODEL")
     Person = _model("PERSON_MODEL")
@@ -318,7 +322,7 @@ def audit_portal_or_entity(
             })
 
     total_suggestions = sum(item["suggestions_count"] for item in link_opportunities)
-    return {
+    out_report: dict[str, Any] = {
         "scanned_entities": len(entities_to_scan),
         "catalog_phrases_count": len(catalog),
         "total_link_suggestions": total_suggestions,
@@ -326,3 +330,14 @@ def audit_portal_or_entity(
         "stale_entity_refs": stale_refs,
         "metric_conflicts": metric_conflicts,
     }
+    if include_s1_facets:
+        from .ai import s1_coprocessor
+
+        out_report["s1_facet_audit"] = s1_coprocessor.audit_missing_s1_facets(
+            entities_to_scan,
+            blocks_by_eid,
+            term_roots=s1_term_roots,
+            min_confidence=s1_min_confidence,
+            limit=s1_limit,
+        )
+    return out_report
