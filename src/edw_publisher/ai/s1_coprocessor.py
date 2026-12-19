@@ -277,7 +277,8 @@ def classify_batch(
         kind = entry["kind"]
         state = build_any_entity_state(kind, ent, blocks=blocks_map.get(ent.pk, [])) if ent is not None else entry["state"]
 
-        with backends.entity_context(ent.pk if ent is not None else None):
+        # Keep entity_context(None) so PullWorkerBackend cleans up transient sync_decide rows
+        with backends.entity_context(None):
             dec = backends.decide_with_chain(state, questions)
 
         active_backend = dec.backend
@@ -490,7 +491,7 @@ def preflight_s1_semantic_audit(kind: str, obj: Any, blocks: list[Any]) -> tuple
         FACTUAL_QUALITY_KEY: FACTUAL_QUALITY_QUESTION,
     }
     try:
-        with backends.entity_context(getattr(obj, "pk", None)):
+        with backends.entity_context(None):
             dec = backends.decide_with_chain(state, qs)
     except Exception as exc:
         log.warning("Preflight S1 semantic check skipped on error: %s", exc)
@@ -578,7 +579,7 @@ def audit_missing_s1_facets(
         state = build_any_entity_state(kind, ent, blocks=prose_blks)
         if len(state.get("text") or "") + len(state.get("lead") or "") < 60:
             continue
-        with backends.entity_context(ent.pk):
+        with backends.entity_context(None):
             dec = backends.decide_with_chain(state, t_qs)
         backend_used = dec.backend
         model_used = dec.model or model_used

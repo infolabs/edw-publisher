@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any, Callable
 
 import httpx
@@ -25,6 +26,16 @@ def set_current_entity_id(entity_id: int | None) -> None:
 
 def get_current_entity_id() -> int | None:
     return getattr(_DECIDE_CTX, "entity_id", None)
+
+
+@contextmanager
+def entity_context(entity_id: int | None):
+    prev = get_current_entity_id()
+    set_current_entity_id(entity_id)
+    try:
+        yield
+    finally:
+        set_current_entity_id(prev)
 
 
 class LayaHttpBackend(DecisionBackend):
