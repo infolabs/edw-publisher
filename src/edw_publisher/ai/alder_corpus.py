@@ -478,19 +478,27 @@ def _compile_alder_taxonomy_catalog(terms: dict[int, dict[str, Any]]) -> dict[st
 
 
 def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_000_000) -> list[dict[str, Any]]:
-    """Generate diverse Zero-PII contrastive form submissions (IT B2B/B2G leads, media tips, appeals, spam)."""
-    product_Routing_Question = {
-        "type": "choice",
-        "instructions": "Выбери целевое продуктовое направление или рубрику портала («Тематика обращения»)",
-        "criteria": {
-            "osk": "ОСК — Объединённая система коммуникаций, защищённый корпоративный мессенджер, ВКС и телефония",
-            "jinn": "ДЖИНН — интеллектуальная аналитика данных, BI-витрины, MDM и графовый поиск",
-            "smi": "Платформа сетевых СМИ — издательская CMS на EDW Publisher, редакционный конвейер, фиды и кросспостинг",
-            "gosportaly": "Госпорталы — официальные сайты министерств, ведомств и муниципалитетов, приём обращений граждан",
-            "ai_edw": "Агентный ИИ и семантическое ядро EDW — локальные S1-модели, MCP-инструменты и автоматизация",
-        },
+    """Generate diverse Zero-PII contrastive form submissions (IT B2B/B2G leads, media tips, appeals, spam).
+
+    Product directions are supervised as independent open-world `noul` questions so the model
+    learns crisp abstention (`routed_terms = []`) on general HR/partner inquiries, test pings, and spam.
+    """
+    product_noul_specs: dict[str, str] = {
+        "osk": "ОСК. Омниканальная система коммуникаций, защищённый корпоративный мессенджер, ВКС и телефония",
+        "jinn": "ДЖИНН. Омниканальная диалоговая система, аналитика обращений граждан и граф знаний",
+        "smi": "СМИ. Веб-порталы для средств массовой информации, редакционный конвейер, фиды и кросспостинг",
+        "gosportaly": "Госпорталы. Официальные сайты министерств, ведомств и муниципалитетов",
+        "portaly-dlya-zastrojshikov": "Порталы для застройщиков. Цифровые витрины объектов недвижимости и девелоперов",
+        "ai_edw": "Агентный ИИ и семантическое ядро EDW. Локальные S1-модели, MCP-инструменты и автоматизация",
     }
-    prod_opts = list(product_Routing_Question["criteria"].keys())
+    prod_noul_questions: dict[str, dict[str, Any]] = {
+        slug: {
+            "type": "noul",
+            "instructions": f"В обращении явно запрашивается продукт, решение или тематическое направление «{desc}»?",
+        }
+        for slug, desc in product_noul_specs.items()
+    }
+    prod_opts = list(product_noul_specs.keys())
 
     templates: list[tuple[str, str, str | None, int, list[str]]] = [
         # (spam_class, intent, product_slug, priority_idx, variants)
@@ -576,15 +584,37 @@ def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_0
         (
             "legitimate",
             "partnership_general",
-            "ai_edw",
+            None,
             1,
             [
                 "Добрый день! Я Python/Django разработчик с опытом 4 года (PostgreSQL, Docker, REST), хотел бы откликнуться на вакансию в команду Инфолабс. Куда можно направить резюме?",
                 "Здравствуйте, представляем системного интегратора, хотели бы обсудить партнёрское соглашение по тиражированию ваших реестровых продуктов в регионах Урала и Сибири.",
                 "Коллеги, приглашаем спикера от Инфолабс выступить на профильной ИТ-конференции с докладом об опыте применения агентного ИИ и локальных моделей.",
+                "Здравствуйте! Подскажите, пожалуйста, на какой адрес направить резюме на вакансию backend-инженера?",
+                "Добрый день, с кем в вашей компании можно обсудить информационное партнёрство и участие в отраслевом форуме?",
             ],
         ),
-        # --- HARD-NEGATIVE WEB-FORM SPAM CLASSES ---
+        (
+            "legitimate",
+            "project_lead",
+            "osk",
+            1,
+            [
+                "Здравствуйте, подскажите ориентировочную стоимость лицензий ОСК на 120 пользователей?",
+                "Добрый день! Можно записаться на короткую онлайн-демонстрацию мессенджера и ВКС ОСК на этой неделе?",
+            ],
+        ),
+        (
+            "legitimate",
+            "project_lead",
+            "portaly-dlya-zastrojshikov",
+            2,
+            [
+                "Добрый день! Девелоперской группе нужен корпоративный портал застройщика с интерактивным выбором квартир, шахматкой корпусов и ипотечным калькулятором.",
+                "Здравствуйте, интересует разработка сайта жилого комплекса и личного кабинета дольщика для строительной компании.",
+            ],
+        ),
+        # --- HARD-NEGATIVE WEB-FORM SPAM & COHERENT TEST FLOOD CLASSES ---
         (
             "commercial_promo",
             "partnership_general",
@@ -611,6 +641,14 @@ def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_0
                 "asdfghjkl qwertyuiop zxcvbnm test post check bot scan 000",
                 "894375983475 ??? !!! ...... ---- a1b2c3d4e5f6g7",
                 "Проверка формы 123 тест отправка пустого сообщения йцукен",
+                "Тестовое сообщение! Проверяю как работает спам-фильтр на форме обратной связи, отвечать не нужно.",
+                "Проверка спам фильтра! Это тестовый спам для проверки карантина заявок.",
+                "Тест отправки заявки с сайта, просто проверяем работу кнопки и уведомлений.",
+                "Привет! Просто тест, проверка связи раз-два-три, ничего не нужно.",
+                "Spam test! Checking form anti-spam filter and delivery, please ignore.",
+                "тест",
+                "проверка",
+                "Аууу есть кто живой??? просто тыкаю кнопки на сайте хаха",
             ],
         ),
         (
@@ -703,17 +741,30 @@ def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_0
                     "weight": 1.3,
                 }
                 positives.append({"question": INTENT_QUESTION_KEY, "kind": "choice", "option": intent_cls, "slug": intent_cls})
-                if prod_slug in prod_opts:
-                    questions["t_prod"] = product_Routing_Question
-                    p_idx = prod_opts.index(prod_slug)
-                    q_targets["t_prod"] = {
-                        "type": "choice",
-                        "options": prod_opts,
-                        "target": [0.92 if i == p_idx else 0.02 for i in range(len(prod_opts))],
-                        "label": p_idx,
-                        "weight": 1.35,
-                    }
-                    positives.append({"question": "t_prod", "kind": "choice", "option": prod_slug, "slug": prod_slug})
+
+            # Supervise open-world product `noul` questions on BOTH positive leads and abstention/spam cases!
+            neg_candidates = [s for s in prod_opts if s != prod_slug]
+            rng.shuffle(neg_candidates)
+            supervised_prods: list[str] = []
+            if spam_cls == "legitimate" and prod_slug in prod_opts:
+                supervised_prods.append(prod_slug)
+                supervised_prods.extend(neg_candidates[:3])
+            else:
+                # General HR/partnership inquiries (`prod_slug is None`) & spam/flood: ALL product `noul` must be 0!
+                supervised_prods.extend(neg_candidates[:4])
+
+            for p_slug in supervised_prods:
+                qk = f"t_prod_{p_slug}"
+                is_hit = bool(spam_cls == "legitimate" and p_slug == prod_slug)
+                questions[qk] = prod_noul_questions[p_slug]
+                q_targets[qk] = {
+                    "type": "noul",
+                    "target": [0.02, 0.98] if is_hit else [0.98, 0.02],
+                    "label": 1 if is_hit else 0,
+                    "weight": 1.45 if is_hit else 1.25,
+                }
+                if is_hit:
+                    positives.append({"question": qk, "kind": "noul", "slug": p_slug})
 
             out.append({
                 "entity_id": cur_id,

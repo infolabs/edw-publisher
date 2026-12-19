@@ -29,7 +29,8 @@ SPAM_CRITERIA: dict[str, str] = {
         "казино, ставок, криптовалют, быстрого заработка или массовый ссылочный аутрич"
     ),
     "flood_gibberish": (
-        "Автоматический мусор бота, бессмысленный набор букв и символов, пустой тестовый флуд"
+        "Автоматический мусор бота, бессмысленный набор букв и символов, пустое или тестовое сообщение "
+        "(проверка работы формы, проверка спам-фильтра, «тест», «это спам») или флуд без реального вопроса"
     ),
     "toxic_abuse": (
         "Оскорбления, нецензурная брань, угрозы или агрессивный троллинг без конструктивного вопроса"
@@ -88,6 +89,11 @@ _SPAM_PROMO_STEMS = (
 _TOXIC_STEMS = (
     "идиот", "дебил", "мраз", "урод", "сдохн", "ненавиж", "тварь", "ублюд", "fuck", "bitch",
 )
+_TEST_FLOOD_PATTERNS = (
+    re.compile(r"\b(?:проверк[аиу]\s+(?:спам|фильтр|форм|работ|отправк)|спам[\s\-]*фильтр|это\s+спам)\b", re.I),
+    re.compile(r"^\s*(?:тест(?:овое\s+сообщение|ирование|\s+форм[ыа])?|проверка(?:\s+связи|\s+формы)?|test(?:\s+message|\s+form|\s+spam)?|spam\s+test|123+|йцукен|asdf[a-z]*)[!.,?\s0-9]*$", re.I),
+)
+_NON_ROUTING_CATCHALL_SLUGS = frozenset({"proekty", "projects", "other", "drugoe", "raznoe"})
 
 
 def redact_pii_text(value: str) -> str:
@@ -155,9 +161,69 @@ def build_anonymized_form_state(
     }
 
 
+def _compile_open_world_routing_noul(
+    routing_roots: list[Any],
+    *,
+    allow_catchall: bool = False,
+    max_routing_questions: int = 24,
+) -> tuple[dict[str, Question], dict[str, Any]]:
+    """Compile taxonomy leaves as independent open-world `noul` questions.
+
+    Unlike published articles (where an `XOR_RULE` rubric folder forces choosing
+    exactly 1 of N options), an incoming form message may legitimately match
+    **zero**, **one**, or **multiple** product/topic directions. Independent `noul`
+    questions allow clean abstention (`routed_terms = []`) on general or test messages.
+    """
+    from . import compiler
+
+    q_out: dict[str, Question] = {}
+    s_out: dict[str, compiler.TermSlot] = {}
+    seen_ids: set[int] = set()
+
+    def _collect_leaves(node: Any, depth: int = 0) -> list[Any]:
+        kids = compiler._children(node)
+        if not kids:
+            return [node] if depth > 0 else []
+        if depth >= 2:
+            return list(kids)
+        leaves: list[Any] = []
+        for ch in kids:
+            sub = compiler._children(ch)
+            if sub:
+                leaves.extend(_collect_leaves(ch, depth + 1))
+            else:
+                leaves.append(ch)
+        return leaves
+
+    for root in routing_roots or []:
+        leaves = _collect_leaves(root, 0)
+        for leaf in leaves:
+            if len(q_out) >= max_routing_questions or leaf.pk in seen_ids:
+                continue
+            slug = (getattr(leaf, "slug", "") or "").strip()
+            if not allow_catchall and slug.lower() in _NON_ROUTING_CATCHALL_SLUGS:
+                continue
+            seen_ids.add(leaf.pk)
+            key = f"t{leaf.pk}"
+            desc = compiler._describe(leaf)
+            q_out[key] = Question(
+                type="noul",
+                instructions=f"В обращении явно запрашивается продукт, решение или тематическое направление «{desc}»?",
+            )
+            s_out[key] = compiler.TermSlot(
+                key=key,
+                kind="noul",
+                term_ids={"yes": leaf.pk},
+                names={leaf.pk: leaf.name},
+                slugs={leaf.pk: slug or f"t{leaf.pk}"},
+            )
+    return q_out, s_out
+
+
 def compile_form_triage_questions(
     routing_roots: list[Any] | None = None,
     *,
+    explicit_root: bool = False,
     max_routing_questions: int = 24,
 ) -> tuple[dict[str, Question], dict[str, Any]]:
     """Build the unified 4-axis System-One questionnaire for form triage & semantic routing."""
@@ -182,10 +248,10 @@ def compile_form_triage_questions(
     }
     slots: dict[str, compiler.TermSlot] = {}
     if routing_roots:
-        term_qs, term_slots = compiler.compile_questions(
+        term_qs, term_slots = _compile_open_world_routing_noul(
             routing_roots,
-            with_quality=False,
-            budget=max_routing_questions,
+            allow_catchall=explicit_root,
+            max_routing_questions=max_routing_questions,
         )
         for qk, qv in term_qs.items():
             if qk not in questions:
@@ -194,14 +260,16 @@ def compile_form_triage_questions(
     return questions, slots
 
 
-def _resolve_form_routing_roots(form_def) -> list[Any]:
+def _resolve_form_routing_roots(form_def) -> tuple[list[Any], bool]:
     from .. import conf
     from . import compiler
 
     explicit = (getattr(form_def, "ai_routing_term_root", "") or "").strip()
     if explicit:
         refs = [r.strip() for r in explicit.split(",") if r.strip()]
+        is_explicit = True
     else:
+        is_explicit = False
         forms_cfg = conf.get("FORMS") or {}
         cfg_roots = forms_cfg.get("ai_routing_roots")
         if cfg_roots:
@@ -219,20 +287,41 @@ def _resolve_form_routing_roots(form_def) -> list[Any]:
             ]
             refs = topic_roots or raw_roots
     try:
-        return compiler.resolve_roots(refs) if refs else []
+        resolved = compiler.resolve_roots(refs) if refs else []
     except Exception:
-        return []
+        return [], is_explicit
+
+    if not is_explicit and len(resolved) > 1:
+        # Skip degenerate single-child region roots (e.g. a corporate portal with only 1 home region)
+        filtered = []
+        for rt in resolved:
+            rslug = (getattr(rt, "slug", "") or "").lower()
+            if ("region" in rslug or "geo" in rslug) and len(compiler._children(rt)) <= 1:
+                continue
+            filtered.append(rt)
+        if filtered:
+            resolved = filtered
+    return resolved, is_explicit
+
+
+def _is_explicit_test_flood(text: str) -> bool:
+    clean = (text or "").strip()
+    if not clean or len(clean) > 160:
+        return False
+    return any(rx.search(clean) for rx in _TEST_FLOOD_PATTERNS)
 
 
 def _lexical_form_calibration(state: dict[str, str], result: DecisionResult) -> dict[str, Any]:
-    """Deterministic calibration assist when running on offline `stub` backend."""
-    combined = f"{state.get('lead', '')} {state.get('text', '')}".lower()
+    """Deterministic calibration assist when running on offline `stub` backend or explicit spam probes."""
+    body_only = (state.get("text") or "").strip()
+    combined = f"{state.get('lead', '')} {body_only}".lower()
     url_count = combined.count("[url:")
 
     promo_hits = sum(1 for st in _SPAM_PROMO_STEMS if st in combined)
     toxic_hits = sum(1 for st in _TOXIC_STEMS if st in combined)
+    test_flood = _is_explicit_test_flood(body_only) and promo_hits == 0 and toxic_hits == 0
 
-    if result.backend != "stub" and promo_hits < 2 and toxic_hits == 0:
+    if result.backend != "stub" and promo_hits < 2 and toxic_hits == 0 and not (result.backend == "stub" and test_flood):
         return {}
 
     if toxic_hits >= 1:
@@ -250,6 +339,12 @@ def _lexical_form_calibration(state: dict[str, str], result: DecisionResult) -> 
                 "flood_gibberish": 0.02,
                 "toxic_abuse": 0.02,
             },
+        }
+    if test_flood:
+        return {
+            "spam_class": "flood_gibberish",
+            "spam_probs": {"legitimate": 0.08, "commercial_promo": 0.02, "flood_gibberish": 0.88, "toxic_abuse": 0.02},
+            "priority": 0.1,
         }
     if result.backend == "stub":
         # Clean message on offline stub: default to legitimate inquiry and infer intent lexically
@@ -290,8 +385,8 @@ def triage_form_submission(
     from . import backends, compiler
 
     state = build_anonymized_form_state(form_def, cleaned_fields, field_specs=field_specs, page_url=page_url)
-    roots = _resolve_form_routing_roots(form_def)
-    questions, slots = compile_form_triage_questions(roots)
+    roots, is_explicit_root = _resolve_form_routing_roots(form_def)
+    questions, slots = compile_form_triage_questions(roots, explicit_root=is_explicit_root)
 
     try:
         result = backends.decide_with_chain(state, questions, chain=chain)
@@ -300,6 +395,16 @@ def triage_form_submission(
         result = backends.StubBackend().decide(state, questions)
 
     lex_override = _lexical_form_calibration(state, result)
+
+    # Read priority / factual quality early so zero-substance signal informs triage & term gating
+    prio_ans = result.answers.get(PRIORITY_QUESTION_KEY)
+    if lex_override.get("priority") is not None:
+        prio_score = round(float(lex_override["priority"]), 2)
+    elif prio_ans and prio_ans.score is not None:
+        prio_score = round(float(prio_ans.score), 2)
+    else:
+        prio_score = 1.0
+    p_prio_zero = float(((getattr(prio_ans, "probabilities", None) or {}).get("0")) or 0.0)
 
     # 1. Spam class & calibrated probability P(spam) = 1 - P(legitimate)
     spam_ans = result.answers.get(SPAM_QUESTION_KEY)
@@ -320,15 +425,31 @@ def triage_form_submission(
 
     p_legit = float(spam_probs.get("legitimate", 0.85 if spam_class == "legitimate" else 0.15))
     s1_spam_prob = min(1.0, max(0.0, 1.0 - p_legit))
-    # Blend mild technical heuristic signals (e.g. suspicious URL count) without overriding clean PoW
-    combined_spam_prob = round(min(1.0, max(s1_spam_prob, min(0.45, heuristic_spam_score / 110.0) + 0.65 * s1_spam_prob)), 4)
+
+    # Couple zero-substance score head (`level 0 >= 65%` & `prio_score <= 0.45`) so empty/test pings don't slip through as clean
+    zero_substance_floor = 0.0
+    if p_prio_zero >= 0.65 and prio_score <= 0.45 and s1_spam_prob >= 0.10:
+        zero_substance_floor = min(0.75, 0.35 + 0.50 * p_prio_zero)
+
+    combined_spam_prob = round(
+        min(
+            1.0,
+            max(
+                s1_spam_prob,
+                zero_substance_floor,
+                min(0.45, heuristic_spam_score / 110.0) + 0.65 * s1_spam_prob,
+            ),
+        ),
+        4,
+    )
 
     q_thresh = float(getattr(form_def, "ai_spam_quarantine_threshold", 0.80) or 0.80)
     s_thresh = float(getattr(form_def, "ai_spam_suspect_threshold", 0.50) or 0.50)
     if combined_spam_prob >= q_thresh:
         verdict = "quarantine"
         if spam_class == "legitimate":
-            spam_class = "commercial_promo"
+            non_legit = {k: v for k, v in spam_probs.items() if k != "legitimate"}
+            spam_class = max(non_legit, key=non_legit.get) if non_legit else "flood_gibberish"
     elif combined_spam_prob >= s_thresh:
         verdict = "suspect"
     else:
@@ -346,15 +467,7 @@ def triage_form_submission(
         intent = "project_lead"
         intent_conf = 0.5
 
-    # 3. Priority / factual quality (0..2), calibrated for concise web-form messages
-    prio_ans = result.answers.get(PRIORITY_QUESTION_KEY)
-    if lex_override.get("priority") is not None:
-        prio_score = round(float(lex_override["priority"]), 2)
-    elif prio_ans and prio_ans.score is not None:
-        prio_score = round(float(prio_ans.score), 2)
-    else:
-        prio_score = 1.0
-
+    # 3. Priority band (0..2), calibrated for concise web-form messages
     if verdict == "quarantine":
         priority_band = "low"
     else:
@@ -362,14 +475,15 @@ def triage_form_submission(
         lead_present = bool((state.get("lead") or "").strip())
         short_form_boost = (
             0.70
-            if (verdict == "clean" and body_len >= 100 and (lead_present or intent in ("project_lead", "news_tip")))
-            else (0.30 if verdict == "clean" and body_len >= 40 else 0.0)
+            if (verdict == "clean" and prio_score >= 0.48 and body_len >= 95 and (lead_present or intent in ("project_lead", "news_tip")))
+            else (0.30 if verdict == "clean" and prio_score >= 0.48 and body_len >= 40 else 0.0)
         )
         eff_prio = min(2.0, prio_score + short_form_boost)
         priority_band = "high" if eff_prio >= 1.20 else ("normal" if eff_prio >= 0.55 else "low")
 
-    # 4. Semantic taxonomy routing terms (suppressed from `routed_terms` while quarantined)
-    decoded_terms = compiler.decode(result, slots, min_confidence=0.45, noul_threshold=0.52) if slots else {"terms": []}
+    # 4. Open-world semantic taxonomy routing terms (suppressed when quarantined or zero-substance)
+    noul_gate = 0.82 if prio_score < 0.48 else 0.58
+    decoded_terms = compiler.decode(result, slots, min_confidence=0.55, noul_threshold=noul_gate) if slots else {"terms": []}
     candidate_terms = [
         {
             "term_id": t["term_id"],
@@ -381,8 +495,8 @@ def triage_form_submission(
         if t.get("accepted")
     ][:5]
 
-    # Augment context from page_url slug if no explicit term exceeded threshold on short inquiries
-    if not candidate_terms and page_url:
+    # Augment context from product page_url ONLY on clean, substantive project leads
+    if not candidate_terms and page_url and verdict == "clean" and intent == "project_lead" and prio_score >= 0.55:
         low_path = page_url.lower()
         for hint_slug, hint_name in (
             ("osk", "ОСК"),
@@ -471,6 +585,26 @@ def format_triage_subject_prefix(ai_triage: dict[str, Any] | None) -> str:
     return f"{prefix} " if prefix else ""
 
 
+def _infer_spam_subtype_for_gold(anon_state: dict[str, Any], triage: dict[str, Any]) -> str:
+    body = f"{anon_state.get('lead', '')} {anon_state.get('text', '')}".strip()
+    low = body.lower()
+    if any(st in low for st in _TOXIC_STEMS):
+        return "toxic_abuse"
+    if any(st in low for st in _SPAM_PROMO_STEMS) or "[url:" in low:
+        return "commercial_promo"
+    if _is_explicit_test_flood(anon_state.get("text") or ""):
+        return "flood_gibberish"
+    probs = triage.get("spam_probabilities") or {}
+    non_legit = {k: float(v) for k, v in probs.items() if k in SPAM_CRITERIA and k != "legitimate"}
+    if non_legit:
+        best_cls = max(non_legit, key=non_legit.get)
+        if non_legit[best_cls] >= 0.04:
+            return best_cls
+    if len(body) < 100 and float(triage.get("priority_score") or 0.0) <= 0.60:
+        return "flood_gibberish"
+    return "commercial_promo"
+
+
 def record_form_triage_gold(submission, *, is_spam_gold: bool, spam_class_gold: str | None = None) -> Any:
     """Persist a strictly Zero-PII Active-Learning record into `AIDecisionTrace` when an editor labels a form."""
     from django.apps import apps
@@ -491,12 +625,11 @@ def record_form_triage_gold(submission, *, is_spam_gold: bool, spam_class_gold: 
         field_specs=fields,
         page_url=getattr(submission, "page_url", "") or "",
     )
-    questions = triage.get("questions_snapshot")
-    if not questions:
-        q_objs, _ = compile_form_triage_questions(_resolve_form_routing_roots(form_def) if form_def else None)
-        questions = {k: q.as_payload() for k, q in q_objs.items()}
+    roots, is_explicit = _resolve_form_routing_roots(form_def) if form_def else ([], False)
+    fresh_q_objs, _ = compile_form_triage_questions(roots, explicit_root=is_explicit)
+    questions = {k: q.as_payload() for k, q in fresh_q_objs.items()}
 
-    target_cls = spam_class_gold or ("commercial_promo" if is_spam_gold else "legitimate")
+    target_cls = spam_class_gold or (_infer_spam_subtype_for_gold(anon_state, triage) if is_spam_gold else "legitimate")
     gold_probs = {k: (0.97 if k == target_cls else 0.01) for k in SPAM_CRITERIA}
     gold_answers: dict[str, Any] = {
         SPAM_QUESTION_KEY: {
@@ -506,7 +639,17 @@ def record_form_triage_gold(submission, *, is_spam_gold: bool, spam_class_gold: 
             "probabilities": gold_probs,
         }
     }
-    if not is_spam_gold and triage.get("intent") in INTENT_CRITERIA:
+    if is_spam_gold:
+        gold_answers[PRIORITY_QUESTION_KEY] = {
+            "type": "score",
+            "score": 0.05,
+            "confidence": 0.96,
+            "probabilities": {"0": 0.96, "1": 0.03, "2": 0.01},
+        }
+        for qk, qpayload in questions.items():
+            if qk.startswith("t") and qpayload.get("type") == "noul":
+                gold_answers[qk] = {"type": "noul", "noul": 0.02, "confidence": 0.98}
+    elif triage.get("intent") in INTENT_CRITERIA:
         ic = str(triage["intent"])
         gold_answers[INTENT_QUESTION_KEY] = {
             "type": "choice",

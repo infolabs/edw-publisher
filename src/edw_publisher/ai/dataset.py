@@ -371,16 +371,24 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
             "target_layout": target_layout,
         })
 
-    # Export Zero-PII form_triage Active-Learning gold traces
+    # Export Zero-PII form_triage Active-Learning gold traces (`choice`, `noul`, and `score`)
+    from .form_triage import SPAM_QUESTION_KEY, _infer_spam_subtype_for_gold
+
     for tr in form_triage_traces:
         q_targets_ft: dict[str, dict[str, Any]] = {}
         pos_ft: list[dict[str, Any]] = []
         gold_ans = getattr(tr, "gold_answers", None) or {}
+        anon_st = getattr(tr, "anonymized_state", None) or {}
+        q_map = dict(tr.questions or {})
+
         for qkey, ga in gold_ans.items():
-            qdef = (tr.questions or {}).get(qkey) or {}
-            if ga.get("type") == "choice" and isinstance(qdef.get("criteria"), dict):
+            qdef = q_map.get(qkey) or {}
+            gtype = ga.get("type") or qdef.get("type")
+            if gtype == "choice" and isinstance(qdef.get("criteria"), dict):
                 opts = list(qdef["criteria"].keys())
                 ch = ga.get("choice")
+                if qkey == SPAM_QUESTION_KEY and ch and ch != "legitimate":
+                    ch = _infer_spam_subtype_for_gold(anon_st, {})
                 if ch in opts:
                     w_idx = opts.index(ch)
                     rem = 0.03 / max(1, len(opts) - 1)
@@ -389,13 +397,38 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
                         "options": opts,
                         "target": [0.97 if i == w_idx else rem for i in range(len(opts))],
                         "label": w_idx,
-                        "weight": 1.6,
+                        "weight": 1.8,
                     }
                     pos_ft.append({"question": qkey, "kind": "choice", "option": ch, "slug": ch})
+            elif gtype == "noul" and ga.get("noul") is not None:
+                p_yes = min(0.99, max(0.01, float(ga["noul"])))
+                is_pos_n = p_yes >= 0.5
+                q_targets_ft[qkey] = {
+                    "type": "noul",
+                    "target": [round(1.0 - p_yes, 4), round(p_yes, 4)],
+                    "label": 1 if is_pos_n else 0,
+                    "weight": 1.5,
+                }
+                if is_pos_n:
+                    pos_ft.append({"question": qkey, "kind": "noul", "slug": qkey})
+            elif gtype == "score" and isinstance(qdef.get("criteria"), list):
+                k_lv = len(qdef["criteria"])
+                probs_map = ga.get("probabilities") or {}
+                if k_lv >= 2 and probs_map:
+                    raw_d = [max(1e-4, float(probs_map.get(str(i), 0.0))) for i in range(k_lv)]
+                    ns = sum(raw_d) or 1.0
+                    dist_s = [round(v / ns, 4) for v in raw_d]
+                    q_targets_ft[qkey] = {
+                        "type": "score",
+                        "target": dist_s,
+                        "label": int(max(range(len(dist_s)), key=dist_s.__getitem__)),
+                        "weight": 1.2,
+                    }
         if q_targets_ft:
             records.append({
                 "trace_id": tr.pk,
                 "entity_id": 9_500_000 + int(tr.pk),
+                "track": "form_triage_contrastive",
                 "status": "gold_form_triage",
                 "term_tree_version": tr.term_tree_version,
                 "label_source": "gold:form_triage",
@@ -403,8 +436,8 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
                 "student_backend": tr.student_backend,
                 "agreement": tr.agreement,
                 "mean_kl": None,
-                "anchor": getattr(tr, "anonymized_state", None) or {},
-                "questions": tr.questions,
+                "anchor": anon_st,
+                "questions": q_map,
                 "question_targets": q_targets_ft,
                 "positives": pos_ft,
                 "hard_negatives": [],
