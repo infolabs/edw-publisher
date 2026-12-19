@@ -3,7 +3,20 @@
    Native Dark & Light Theme Support
    ========================================================================== */
 
-/* 1. Compact Horizontal DateTime Controls (fixes 5-line SplitDateTime sprawl) */
+/* 1. Compact Horizontal DateTime & Full-Width Text Controls */
+.aligned .form-row {
+  padding: 7px 12px;
+}
+
+.aligned .form-row:not(.form-multiline):not(.field-data):not(.field-working_terms):not(.field-edw_attributes) > div.flex-container > input.vTextField,
+.aligned .form-row:not(.form-multiline):not(.field-data):not(.field-working_terms):not(.field-edw_attributes) > div.flex-container > input.vURLField,
+.aligned .form-row:not(.form-multiline):not(.field-data):not(.field-working_terms):not(.field-edw_attributes) > div.flex-container > textarea.vLargeTextField {
+  width: 100% !important;
+  max-width: 100% !important;
+  flex: 1 1 360px;
+  box-sizing: border-box;
+}
+
 .aligned .form-row:not(.form-multiline) > fieldset {
   display: flex;
   flex-wrap: wrap;

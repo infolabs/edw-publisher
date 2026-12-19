@@ -6,9 +6,10 @@ from urllib.parse import urlencode
 
 from django import forms
 from django.apps import apps
+from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models as django_models, transaction
 from django.db.models import Case, IntegerField, Max, Q, Value, When
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404
@@ -126,6 +127,14 @@ class PublicationBulkTransitionMixin:
         )
 
 
+_PUB_ASSET_VERSION = "v=3"
+
+
+def _pub_static_v(rel_path: str) -> str:
+    base = (getattr(settings, "STATIC_URL", None) or "/static/").rstrip("/")
+    return f"{base}/{rel_path.lstrip('/')}?{_PUB_ASSET_VERSION}"
+
+
 def _block_type_choices():
     return [(key, f"{label} ({key})") for key, label in block_registry.choices()]
 
@@ -136,9 +145,12 @@ class ContentBlockAdminForm(forms.ModelForm):
     class Meta:
         fields = ("position", "block_type", "data", "skip_routing")
 
-    class Media:
-        css = {"all": ("edw_publisher/admin/block_editor.css",)}
-        js = ("edw_publisher/admin/block_editor.js",)
+    @property
+    def media(self):
+        return super().media + forms.Media(
+            css={"all": (_pub_static_v("edw_publisher/admin/block_editor.css"),)},
+            js=(_pub_static_v("edw_publisher/admin/block_editor.js"),),
+        )
 
 
 def make_block_inline(block_model):
@@ -151,16 +163,28 @@ def make_block_inline(block_model):
         classes = ("collapse",)
         fields = (("block_type", "position", "skip_routing"), "data")
 
-        class Media:
-            css = {"all": ("edw_publisher/admin/block_editor.css",)}
-            js = ("edw_publisher/admin/block_editor.js",)
+        @property
+        def media(self):
+            return super().media + forms.Media(
+                css={"all": (_pub_static_v("edw_publisher/admin/block_editor.css"),)},
+                js=(_pub_static_v("edw_publisher/admin/block_editor.js"),),
+            )
 
     return ContentBlockInline
 
 
 class _PublisherAdminLayoutMixin:
-    class Media:
-        css = {"all": ("edw_publisher/admin/block_editor.css",)}
+    formfield_overrides = {
+        django_models.TextField: {
+            "widget": admin.widgets.AdminTextareaWidget(attrs={"rows": 3}),
+        },
+    }
+
+    @property
+    def media(self):
+        return super().media + forms.Media(
+            css={"all": (_pub_static_v("edw_publisher/admin/block_editor.css"),)},
+        )
 
 
 class BaseTermAdmin(ModernTermAdmin):
