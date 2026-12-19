@@ -268,7 +268,7 @@ Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_
 }
 ```
 
-Set `EDW_MCP_PROFILE` to `full` (`45` tools), `webmaster` (`36` tools), `journalist` (`14` tools), or `analyst` (`14` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
+Set `EDW_MCP_PROFILE` to `full` (`46` tools), `webmaster` (`37` tools), `journalist` (`15` tools), or `analyst` (`15` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
 
 By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and `publisher_transition_state` to keep AI-authored edits in `draft` / `on_editing` / `on_approval` states until a human editor approves them, unless `SiteSettings.mcp_publish_policy` is switched to `allow_publish` in Django Admin.
 
@@ -276,12 +276,14 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
 
 ## 7. Running Optional Background Workers
 
-- **Outbound System-One GPU Pull-Worker** (runs on an internal inference node with zero inbound ports):
+- **Outbound System-One Pull-Worker** (runs on an internal inference node with zero inbound ports, either in-process via ONNX Runtime on CPU or against a local HTTP sidecar):
   ```bash
-  EDW_PUBLISHER_PORTAL_URL=https://portal.example.org \
-  EDW_PUBLISHER_WORKER_TOKEN_FILE=/run/secrets/ai_worker_token \
-  LAYA_URL=http://127.0.0.1:8911 \
-  edw-publisher-ai-worker --interval 2.0
+  EDW_PUBLISHER_SITE_URL=https://portal.example.org \
+  AI_WORKER_TOKEN="$(cat /run/secrets/ai_worker_token)" \
+  edw-publisher-ai-worker \
+    --onnx-ckpt /var/lib/laya/ckpt-stage-c-s1 \
+    --onnx-path /var/lib/laya/stage-c-s1-onnx/laya_stage_c_fp32.onnx \
+    --poll-seconds 0.7
   ```
 - **Transactional Social Crossposting Outbox (`VK / MAX`)**:
   ```bash
