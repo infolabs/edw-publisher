@@ -1825,6 +1825,33 @@
     const h3 = inlineEl.querySelector(':scope > h3');
     let summarySpan = null;
     if (h3 && !h3.querySelector('.edwbe-inline-move')) {
+      const collapseBtn = el('button', {
+        type: 'button',
+        className: 'edwbe-card-collapse-btn',
+        title: 'Свернуть / развернуть карточку блока',
+        'aria-expanded': 'true',
+      }, '▾');
+      function toggleCardCollapse(forceCollapsed) {
+        const nextCollapsed = typeof forceCollapsed === 'boolean'
+          ? forceCollapsed
+          : !inlineEl.classList.contains('is-block-collapsed');
+        inlineEl.classList.toggle('is-block-collapsed', nextCollapsed);
+        collapseBtn.textContent = nextCollapsed ? '▸' : '▾';
+        collapseBtn.setAttribute('aria-expanded', nextCollapsed ? 'false' : 'true');
+      }
+      inlineEl._edwbeSetCollapsed = toggleCardCollapse;
+      collapseBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleCardCollapse();
+      });
+      h3.classList.add('edwbe-collapsible-h3');
+      h3.addEventListener('click', (ev) => {
+        if (ev.target.closest('button, input, label, a, .delete')) return;
+        toggleCardCollapse();
+      });
+      h3.insertBefore(collapseBtn, h3.firstChild);
+
       summarySpan = el('span', { className: 'edwbe-inline-summary' });
       const moveBox = el('span', { className: 'edwbe-inline-move' }, [
         el('button', {
@@ -2453,6 +2480,88 @@
     });
   }
 
+  function initCollapsibleAdminSections() {
+    // 1. Ensure any native collapsed `<details>` containing validation errors opens automatically
+    document.querySelectorAll('fieldset.module > details').forEach((det) => {
+      if (det.querySelector('.errors, .errorlist')) {
+        det.open = true;
+      }
+    });
+
+    // 2. Make all non-`<details>` top-level blue section bars (`h2.fieldset-heading`, `h2.inline-heading`) collapsible on click (open by default)
+    document.querySelectorAll('fieldset.module').forEach((fs) => {
+      if (fs.closest('.inline-related')) return;
+      const h2 = fs.querySelector(':scope > h2.fieldset-heading, :scope > h2.inline-heading');
+      if (!h2 || h2.dataset.edwpubCollapsible === '1') return;
+      h2.dataset.edwpubCollapsible = '1';
+      h2.classList.add('edwpub-collapsible-heading');
+      h2.setAttribute('role', 'button');
+      h2.setAttribute('tabindex', '0');
+      h2.setAttribute('aria-expanded', 'true');
+
+      const caret = el('span', { className: 'edwpub-sec-caret', 'aria-hidden': 'true' }, '▾');
+      h2.insertBefore(caret, h2.firstChild);
+
+      function toggleSection() {
+        const collapsed = fs.classList.toggle('edwpub-sec-collapsed');
+        caret.textContent = collapsed ? '▸' : '▾';
+        h2.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      }
+
+      h2.addEventListener('click', (ev) => {
+        if (ev.target.closest('button, a, input, .edwpub-blocks-bulk-tools')) return;
+        toggleSection();
+      });
+      h2.addEventListener('keydown', (ev) => {
+        if (ev.target !== h2) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleSection();
+        }
+      });
+    });
+
+    // 3. Add bulk "Свернуть карточки / Развернуть карточки" buttons on the ContentBlocks section header
+    const blocksHeading = document.getElementById('content_blocks-heading');
+    if (blocksHeading && !blocksHeading.querySelector('.edwpub-blocks-bulk-tools')) {
+      const setAllCards = (collapsed) => {
+        const fs = blocksHeading.closest('fieldset.module');
+        if (!collapsed && fs && fs.classList.contains('edwpub-sec-collapsed')) {
+          fs.classList.remove('edwpub-sec-collapsed');
+          const caret = blocksHeading.querySelector('.edwpub-sec-caret');
+          if (caret) caret.textContent = '▾';
+          blocksHeading.setAttribute('aria-expanded', 'true');
+        }
+        document.querySelectorAll('#content_blocks-group .inline-related').forEach((row) => {
+          if (isTemplateRow(row)) return;
+          if (typeof row._edwbeSetCollapsed === 'function') {
+            row._edwbeSetCollapsed(collapsed);
+          }
+        });
+      };
+
+      const btnCollapseCards = el('button', {
+        type: 'button',
+        className: 'edwpub-head-mini-btn',
+        title: 'Свернуть все карточки блоков контента до одной строки',
+        onClick: (ev) => { ev.preventDefault(); ev.stopPropagation(); setAllCards(true); },
+      }, 'Свернуть карточки');
+
+      const btnExpandCards = el('button', {
+        type: 'button',
+        className: 'edwpub-head-mini-btn',
+        title: 'Развернуть все карточки блоков контента',
+        onClick: (ev) => { ev.preventDefault(); ev.stopPropagation(); setAllCards(false); },
+      }, 'Развернуть карточки');
+
+      const bulkTools = el('span', { className: 'edwpub-blocks-bulk-tools' }, [
+        btnCollapseCards,
+        btnExpandCards,
+      ]);
+      blocksHeading.appendChild(bulkTools);
+    }
+  }
+
   function initAllBlockInlines() {
     const rows = document.querySelectorAll('.inline-related');
     rows.forEach((row) => {
@@ -2460,6 +2569,7 @@
         mountInlineRow(row, { isNewlyAdded: false });
       }
     });
+    initCollapsibleAdminSections();
     initLiveS1Autotagger();
     initSmartEntityRefDrawer();
     initFsmTopbarGuard();

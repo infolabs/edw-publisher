@@ -1234,3 +1234,76 @@
   padding: 6px 8px;
   border-bottom: 1px solid var(--hairline-color, #334155);
 }
+
+/* ==========================================================================
+   5. Collapsible Primary Fieldsets & Individual ContentBlock Cards
+   ========================================================================== */
+
+.edwpub-collapsible-heading {
+  display: flex !important;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.edwpub-collapsible-heading:hover {
+  filter: brightness(1.08);
+}
+
+.edwpub-sec-caret {
+  display: inline-block;
+  width: 12px;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.92;
+  flex-shrink: 0;
+}
+
+fieldset.module.edwpub-sec-collapsed > :not(h2) {
+  display: none !important;
+}
+
+.edwpub-blocks-bulk-tools {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.edwpub-head-mini-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(15, 23, 42, 0.28);
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.edwpub-head-mini-btn:hover {
+  background: rgba(15, 23, 42, 0.5);
+  border-color: rgba(255, 255, 255, 0.7);
+}
+
+.edwbe-collapsible-h3 {
+  cursor: pointer;
+  user-select: none;
+}
+
+.edwbe-card-collapse-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 5px 0 0;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.inline-related.is-block-collapsed > fieldset {
+  display: none !important;
+}
