@@ -195,7 +195,7 @@ def block_editor_context(request: HttpRequest) -> JsonResponse:
         pass
 
     forms_list: list[dict[str, Any]] = []
-    FormDef = _model("FORM_MODEL")
+    FormDef = _model("FORM_DEFINITION_MODEL")
     if FormDef is not None:
         for fd in FormDef.objects.order_by("-is_active", "title", "id")[:100]:
             forms_list.append({
