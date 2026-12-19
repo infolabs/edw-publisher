@@ -288,6 +288,7 @@ class PullWorkerBackend(DecisionBackend):
         )
         deadline = time.monotonic() + max(0.3, wait_timeout)
         try:
+            done_row: dict[str, Any] | None = None
             with Timer() as t:
                 while time.monotonic() < deadline:
                     row = (
@@ -299,26 +300,29 @@ class PullWorkerBackend(DecisionBackend):
                         raise RuntimeError(f"AIJob #{job.pk} удалена до получения ответа")
                     st = row["state"]
                     if st == "done":
-                        rd = (row.get("result") or {}).get("raw_decision") or {}
-                        ans_map = {
-                            k: Answer.from_payload(v)
-                            for k, v in (rd.get("answers") or {}).items()
-                        }
-                        return DecisionResult(
-                            backend=str(rd.get("backend") or row.get("backend") or self.key),
-                            model=str(rd.get("model") or conf.ai("laya_model") or ""),
-                            latency_ms=t.ms,
-                            raw={
-                                "worker": row.get("taken_by") or "",
-                                "infer_ms": rd.get("latency_ms"),
-                                "job_id": job.pk,
-                            },
-                            answers=ans_map,
-                        )
+                        done_row = row
+                        break
                     if st == "failed":
                         raise RuntimeError(f"pull-worker ошибка: {row.get('error') or 'unknown'}")
                     time.sleep(0.08)
-            raise TimeoutError(f"pull-worker не ответил за {wait_timeout:.1f} с")
+            if done_row is None:
+                raise TimeoutError(f"pull-worker не ответил за {wait_timeout:.1f} с")
+            rd = (done_row.get("result") or {}).get("raw_decision") or {}
+            ans_map = {
+                k: Answer.from_payload(v)
+                for k, v in (rd.get("answers") or {}).items()
+            }
+            return DecisionResult(
+                backend=str(rd.get("backend") or done_row.get("backend") or self.key),
+                model=str(rd.get("model") or conf.ai("laya_model") or ""),
+                latency_ms=t.ms,
+                raw={
+                    "worker": done_row.get("taken_by") or "",
+                    "infer_ms": rd.get("latency_ms"),
+                    "job_id": job.pk,
+                },
+                answers=ans_map,
+            )
         finally:
             if transient:
                 Job.objects.filter(pk=job.pk).delete()
