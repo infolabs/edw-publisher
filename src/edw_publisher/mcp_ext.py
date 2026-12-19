@@ -1352,6 +1352,11 @@ def register_extension(server, client) -> None:
                 "require_consent": {"type": "boolean"},
                 "consent_label": {"type": "string"},
                 "require_pow": {"type": "boolean"},
+                "ai_triage_enabled": {"type": "boolean", "description": "Включить локальный S1 ИИ-антиспам и семантическую маршрутизацию."},
+                "ai_spam_quarantine_threshold": {"type": "number", "description": "Порог S1-карантина 0..1 (по умолчанию 0.80 — без отправки SMTP/Webhook)."},
+                "ai_spam_suspect_threshold": {"type": "number", "description": "Порог пометки [ПРОВЕРИТЬ S1] 0..1 (по умолчанию 0.50)."},
+                "ai_routing_term_root": {"type": "string", "description": "Слаги корневых веток Term для маршрутизации заявок через запятую."},
+                "routing_rules": {"type": "object", "description": "Карта переадресации slug/intent -> e-mail с откатом на mail_to."},
                 "fields": {
                     "type": "array",
                     "items": {

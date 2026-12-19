@@ -25,9 +25,9 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
    - Search existing Filer assets first via `publisher_search_media` (`kind="image" | "video" | "file"`).
    - Upload new raster images via `publisher_attach_media` (server auto-converts heavy PNG/JPEG `> 200 KB` to crisp WebP). For non-square portraits, pass normalized face coordinates `focal_x` / `focal_y` (`0.0..1.0`) — you can also tune `focal_x` / `focal_y` on an existing `file_id` without re-uploading bytes.
    - For self-hosted HTML5 demos/reels, upload `.mp4`/`.webm` (`kind="video"`, ideally H.264 `+faststart`) + a WebP poster (`poster_file_id`) and bind them to a `video` block (`aspect="9:16"` for vertical mobile/messenger reels or `"16:9"` for widescreen, plus `chapters: [{"time": "00:00", "title": "..."}]`).
-6. **Semantic Graph Linking & Zero-PII Invariant**:
+6. **Semantic Graph Linking, S1 Form Triage & Zero-PII Invariant**:
    - Use `publisher_semantic_gardener` (`apply=false` to audit, `apply=true` on a target page/article/CV to inject `<a data-entity-ref="ID">` links safely outside headings/anchors and check cross-page numeric/fact drift). Linked entities automatically degrade to plain text without `404` if ever unpublished.
-   - Never attempt to read raw `FormSubmission` contact payloads, personal phone numbers, or emails. Use `publisher_manage_form` for aggregated delivery/spam counters only.
+   - Never attempt to read raw `FormSubmission` contact payloads, personal phone numbers, or emails. Use `publisher_manage_form` to configure two-threshold local `S1` form anti-spam (`ai_triage_enabled`, `ai_spam_quarantine_threshold`, `ai_spam_suspect_threshold`), departmental/product `routing_rules` (`slug/intent -> email`), and inspect Zero-PII aggregates (`s1_quarantined`, `s1_suspect`, `by_intent`, `by_routed_term`).
 
 ---
 

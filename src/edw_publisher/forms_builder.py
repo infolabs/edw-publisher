@@ -307,13 +307,21 @@ def validate_dynamic_fields(form_def, post_data) -> tuple[dict[str, Any], dict[s
     return cleaned, labels, errors
 
 
-def deliver_submission(form_def, cleaned: dict[str, Any], labels: dict[str, str], page_url: str) -> tuple[bool, bool, str]:
+def deliver_submission(
+    form_def,
+    cleaned: dict[str, Any],
+    labels: dict[str, str],
+    page_url: str,
+    ai_triage: dict[str, Any] | None = None,
+) -> tuple[bool, bool, str]:
+    from .ai.form_triage import format_triage_subject_prefix, resolve_routed_recipients
+
     delivered_email = False
     delivered_webhook = False
     errors: list[str] = []
 
     if form_def.send_email:
-        recipients = form_def.recipient_list()
+        recipients, matched_rules = resolve_routed_recipients(form_def, ai_triage)
         if recipients:
             backend = str(getattr(settings, "EMAIL_BACKEND", "") or "")
             if backend.endswith((".console.EmailBackend", ".dummy.EmailBackend")):
@@ -322,12 +330,24 @@ def deliver_submission(form_def, cleaned: dict[str, Any], labels: dict[str, str]
                 lines = [f"Форма: {form_def.title} ({form_def.slug})"]
                 if page_url:
                     lines.append(f"Страница: {page_url}")
+                if ai_triage and ai_triage.get("enabled"):
+                    term_str = ", ".join(t["name"] for t in (ai_triage.get("routed_terms") or []) if t.get("name")) or "—"
+                    triage_line = (
+                        f"S1-триаж: {ai_triage.get('intent_label', '—')} | "
+                        f"Направление: {term_str} | "
+                        f"Приоритет: {ai_triage.get('priority', 'normal')} | "
+                        f"Спам-вероятность: {int(round(float(ai_triage.get('combined_spam_probability') or 0) * 100))}%"
+                    )
+                    if matched_rules:
+                        triage_line += f" (маршрут: {', '.join(matched_rules)})"
+                    lines.append(triage_line)
                 lines.append("")
                 for k, v in cleaned.items():
                     lbl = labels.get(k) or k
                     disp = "Да" if v is True else ("Нет" if v is False else str(v))
                     lines.append(f"{lbl}: {disp}")
-                subject = (form_def.mail_subject or f"Заявка с сайта: {form_def.title}").strip()
+                base_subject = (form_def.mail_subject or f"Заявка с сайта: {form_def.title}").strip()
+                subject = f"{format_triage_subject_prefix(ai_triage)}{base_subject}"[:250]
                 try:
                     send_mail(
                         subject,
@@ -341,6 +361,16 @@ def deliver_submission(form_def, cleaned: dict[str, Any], labels: dict[str, str]
                     errors.append(f"email: {exc}")
 
     if form_def.webhook_url:
+        hook_triage = None
+        if ai_triage and ai_triage.get("enabled"):
+            hook_triage = {
+                "verdict": ai_triage.get("verdict"),
+                "intent": ai_triage.get("intent"),
+                "intent_label": ai_triage.get("intent_label"),
+                "priority": ai_triage.get("priority"),
+                "routed_terms": ai_triage.get("routed_terms") or [],
+                "spam_probability": ai_triage.get("combined_spam_probability"),
+            }
         try:
             resp = httpx.post(
                 form_def.webhook_url,
@@ -349,6 +379,7 @@ def deliver_submission(form_def, cleaned: dict[str, Any], labels: dict[str, str]
                     "title": form_def.title,
                     "page_url": page_url,
                     "data": cleaned,
+                    "ai_triage": hook_triage,
                 },
                 timeout=6.0,
             )
@@ -518,9 +549,9 @@ def process_form_submission(form_def, request) -> SubmissionOutcome:
         )
 
     SubmissionModel = get_form_submission_model()
-    is_quarantined = spam_score >= quarantine_threshold
+    is_heuristic_quarantined = spam_score >= quarantine_threshold
 
-    if is_quarantined:
+    if is_heuristic_quarantined:
         sub_id = None
         if SubmissionModel is not None and form_def.log_submissions:
             sub = SubmissionModel.objects.create(
@@ -544,7 +575,51 @@ def process_form_submission(form_def, request) -> SubmissionOutcome:
             fresh_challenge=issue_form_challenge(form_def.slug),
         )
 
-    # Legitimate submission: log -> deliver -> optionally purge after confirmed delivery
+    # 7. Stage C — Local System-One (S1) semantic anti-spam & topic/intent triage (Zero-PII)
+    from .ai.form_triage import triage_form_submission
+
+    ai_triage = triage_form_submission(
+        form_def,
+        cleaned,
+        field_specs=fields,
+        page_url=page_url,
+        heuristic_spam_score=spam_score,
+    )
+    if ai_triage.get("verdict") == "quarantine":
+        s1_pct = int(round(float(ai_triage.get("combined_spam_probability") or 0.8) * 100))
+        s1_cls = str(ai_triage.get("spam_class") or "commercial_promo")
+        spam_reasons.append(f"s1_quarantine:{s1_cls}:{s1_pct}")
+        spam_score = max(spam_score, s1_pct)
+        sub_id = None
+        if SubmissionModel is not None and form_def.log_submissions:
+            q_status = getattr(SubmissionModel, "STATUS_SPAM_QUARANTINE", SubmissionModel.STATUS_SPAM)
+            sub = SubmissionModel.objects.create(
+                form_definition=form_def,
+                status=q_status,
+                data=cleaned,
+                field_labels=labels,
+                page_url=page_url,
+                spam_score=min(spam_score, 999),
+                spam_reasons=spam_reasons,
+                ai_triage=ai_triage,
+                sender_hash=ip_hash,
+            )
+            sub_id = sub.pk
+        return SubmissionOutcome(
+            ok=True,
+            status_code=200,
+            message=form_def.success_message,
+            quarantined=True,
+            submission_id=sub_id,
+            fresh_challenge=issue_form_challenge(form_def.slug),
+        )
+
+    if ai_triage.get("verdict") == "suspect":
+        s1_pct = int(round(float(ai_triage.get("combined_spam_probability") or 0.5) * 100))
+        spam_reasons.append(f"s1_suspect:{ai_triage.get('spam_class')}:{s1_pct}")
+        spam_score = max(spam_score, s1_pct)
+
+    # Legitimate (or suspect gray-zone) submission: log -> deliver -> optionally purge after confirmed delivery
     sub_obj = None
     if SubmissionModel is not None and form_def.log_submissions:
         sub_obj = SubmissionModel.objects.create(
@@ -555,10 +630,13 @@ def process_form_submission(form_def, request) -> SubmissionOutcome:
             page_url=page_url,
             spam_score=min(spam_score, 999),
             spam_reasons=spam_reasons,
+            ai_triage=ai_triage,
             sender_hash=ip_hash,
         )
 
-    delivered_email, delivered_webhook, delivery_err = deliver_submission(form_def, cleaned, labels, page_url)
+    delivered_email, delivered_webhook, delivery_err = deliver_submission(
+        form_def, cleaned, labels, page_url, ai_triage=ai_triage
+    )
     any_delivered = delivered_email or delivered_webhook
     purged = False
 

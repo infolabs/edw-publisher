@@ -164,16 +164,19 @@ class BaseAIJob(models.Model, metaclass=deferred.ForeignKeyBuilder):
 
 
 class BaseAIDecisionTrace(models.Model, metaclass=deferred.ForeignKeyBuilder):
-    """Teacher · shadow student · human gold for distillation datasets."""
+    """Teacher · shadow student · human gold for distillation datasets (publications & Zero-PII form triage)."""
 
-    entity = deferred.ForeignKey("BaseEntity", on_delete=models.CASCADE, related_name="ai_traces")
+    entity = deferred.ForeignKey("BaseEntity", null=True, blank=True, on_delete=models.CASCADE, related_name="ai_traces")
+    trace_kind = models.CharField("Тип трассы", max_length=24, default="publication", db_index=True)
     term_tree_version = models.CharField(max_length=64)
+    anonymized_state = models.JSONField("Обезличенный контекст (Zero-PII)", default=dict, blank=True)
     questions = models.JSONField(default=dict)
     teacher_backend = models.CharField(max_length=30, blank=True)
     teacher_answers = models.JSONField(default=dict, blank=True)
     student_backend = models.CharField(max_length=30, blank=True)
     student_answers = models.JSONField(default=dict, blank=True)
     gold_terms = models.JSONField(default=list, blank=True)
+    gold_answers = models.JSONField("Эталонные ответы редактора (Gold)", default=dict, blank=True)
     gold_layout = models.CharField(max_length=64, blank=True)
     agreement = models.FloatField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
@@ -331,6 +334,31 @@ class BaseFormDefinition(models.Model):
         default="Согласен(на) на обработку контактных данных для обратной связи",
     )
     require_pow = models.BooleanField("Фоновая защита Proof-of-Work", default=True)
+    # Stage C — Local System-One (S1) semantic anti-spam & routing
+    ai_triage_enabled = models.BooleanField("Локальный S1 ИИ-антиспам и маршрутизация", default=True)
+    ai_spam_quarantine_threshold = models.FloatField(
+        "Порог S1-карантина (0..1)",
+        default=0.80,
+        help_text="При вероятности спама >= порога заявка помещается в карантин журнала без отправки на почту и webhook.",
+    )
+    ai_spam_suspect_threshold = models.FloatField(
+        "Порог пометки [ПРОВЕРИТЬ S1] (0..1)",
+        default=0.50,
+        help_text="Серая зона: письмо отправляется с префиксом [ПРОВЕРИТЬ S1] в теме.",
+    )
+    ai_routing_term_root = models.CharField(
+        "Ветки терминов EDW для S1-маршрутизации",
+        max_length=200,
+        blank=True,
+        default="",
+        help_text="Слаги корневых веток Term через запятую (по умолчанию AI.tag_roots портала).",
+    )
+    routing_rules = models.JSONField(
+        "Правила email-маршрутизации (slug/intent → e-mail)",
+        default=dict,
+        blank=True,
+        help_text='Необязательная карта {"osk": "osk@domain.ru", "news_tip": "news@domain.ru"} с откатом на mail_to.',
+    )
     legacy_id = models.IntegerField("Старый ID (Alder)", null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -423,20 +451,23 @@ class BaseFormSubmission(models.Model):
     STATUS_PROCESSED = "processed"
     STATUS_DELIVERED = "delivered"
     STATUS_SPAM = "spam"
+    STATUS_SPAM_QUARANTINE = "spam_quarantine"
 
     STATUS_CHOICES = (
         (STATUS_NEW, "Новая"),
         (STATUS_PROCESSED, "Обработана"),
         (STATUS_DELIVERED, "Доставлена"),
-        (STATUS_SPAM, "Спам (карантин)"),
+        (STATUS_SPAM, "Спам (эвристики)"),
+        (STATUS_SPAM_QUARANTINE, "Карантин S1 (спам)"),
     )
 
-    status = models.CharField("Статус", max_length=16, choices=STATUS_CHOICES, default=STATUS_NEW, db_index=True)
+    status = models.CharField("Статус", max_length=20, choices=STATUS_CHOICES, default=STATUS_NEW, db_index=True)
     data = models.JSONField("Данные заявки", default=dict)
     field_labels = models.JSONField("Подписи полей", default=dict, blank=True)
     page_url = models.CharField("Страница отправки", max_length=500, blank=True)
     spam_score = models.PositiveSmallIntegerField("Спам-скор", default=0)
     spam_reasons = models.JSONField("Сработавшие эвристики", default=list, blank=True)
+    ai_triage = models.JSONField("Результат S1-триажа и маршрутизации (Zero-PII)", default=dict, blank=True)
     sender_hash = models.CharField("Хэш отправителя", max_length=64, blank=True, db_index=True)
     delivered_email = models.BooleanField("Отправлено по e-mail", default=False)
     delivered_webhook = models.BooleanField("Отправлено по webhook", default=False)

@@ -998,26 +998,56 @@ def search_media(request: HttpRequest) -> JsonResponse:
 
 
 def _serialize_form_zero_pii(fdef, SubModel) -> dict[str, Any]:
-    stats = {
+    stats: dict[str, Any] = {
         "total": 0,
         "new": 0,
         "processed": 0,
         "delivered": 0,
         "spam_quarantined": 0,
+        "s1_quarantined": 0,
+        "s1_suspect": 0,
         "delivery_errors": 0,
+        "by_intent": {},
+        "by_routed_term": {},
     }
     if SubModel is not None:
         for row in SubModel.objects.filter(form_definition_id=fdef.pk).values("status").annotate(c=Count("id")):
             st = row["status"]
             cnt = int(row["c"])
             stats["total"] += cnt
-            if st == "spam":
+            if st in ("spam", "spam_quarantine"):
                 stats["spam_quarantined"] += cnt
+                if st == "spam_quarantine":
+                    stats["s1_quarantined"] += cnt
             elif st in stats:
                 stats[st] += cnt
         stats["delivery_errors"] = SubModel.objects.filter(
             form_definition_id=fdef.pk
-        ).exclude(status="spam").exclude(delivery_error="").count()
+        ).exclude(status__in=("spam", "spam_quarantine")).exclude(delivery_error="").count()
+
+        # Aggregate strictly Zero-PII S1 triage buckets (never touching `data`)
+        if hasattr(SubModel, "ai_triage"):
+            intent_counts: dict[str, int] = {}
+            term_counts: dict[str, int] = {}
+            for tr in (
+                SubModel.objects.filter(form_definition_id=fdef.pk)
+                .order_by("-created_at")
+                .values_list("ai_triage", flat=True)[:500]
+            ):
+                if not isinstance(tr, dict) or not tr.get("enabled"):
+                    continue
+                if tr.get("verdict") == "suspect":
+                    stats["s1_suspect"] += 1
+                if tr.get("verdict") != "quarantine":
+                    ik = str(tr.get("intent") or "")
+                    if ik:
+                        intent_counts[ik] = intent_counts.get(ik, 0) + 1
+                    for rt in (tr.get("routed_terms") or []):
+                        ts = str((rt or {}).get("slug") or "")
+                        if ts:
+                            term_counts[ts] = term_counts.get(ts, 0) + 1
+            stats["by_intent"] = intent_counts
+            stats["by_routed_term"] = term_counts
 
     fields = [
         {
@@ -1055,6 +1085,11 @@ def _serialize_form_zero_pii(fdef, SubModel) -> dict[str, Any]:
         "require_consent": fdef.require_consent,
         "consent_label": fdef.consent_label,
         "require_pow": fdef.require_pow,
+        "ai_triage_enabled": getattr(fdef, "ai_triage_enabled", True),
+        "ai_spam_quarantine_threshold": getattr(fdef, "ai_spam_quarantine_threshold", 0.80),
+        "ai_spam_suspect_threshold": getattr(fdef, "ai_spam_suspect_threshold", 0.50),
+        "ai_routing_term_root": getattr(fdef, "ai_routing_term_root", ""),
+        "routing_rules": getattr(fdef, "routing_rules", {}),
         "fields": fields,
         "submission_stats_zero_pii": stats,
     }
@@ -1119,8 +1154,10 @@ def upsert_form(request: HttpRequest) -> JsonResponse:
                 "title", "description", "submit_label", "success_message", "error_message",
                 "log_submissions", "send_email", "mail_to", "mail_subject", "webhook_url",
                 "purge_after_delivery", "require_consent", "consent_label", "require_pow",
+                "ai_triage_enabled", "ai_spam_quarantine_threshold", "ai_spam_suspect_threshold",
+                "ai_routing_term_root", "routing_rules",
             ):
-                if fname in body:
+                if fname in body and hasattr(fdef, fname):
                     setattr(fdef, fname, body[fname])
 
             if "is_active" in body:

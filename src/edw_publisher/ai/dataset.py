@@ -94,8 +94,8 @@ def shadow_summary() -> dict[str, Any]:
     layout_hits = 0
     layout_compared = 0
 
-    entity_ids = list({t.entity_id for t in traces})
-    bmap = load_blocks(entity_ids, live_only=False)
+    entity_ids = list({t.entity_id for t in traces if t.entity_id})
+    bmap = load_blocks(entity_ids, live_only=False) if entity_ids else {}
 
     for tr in traces:
         if tr.gold_at:
@@ -160,10 +160,15 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
     _questions, slots = compiler.compile_questions(roots)
     min_conf = float(conf.ai("min_confidence") or 0.55)
 
-    # Latest trace per entity
+    # Latest trace per entity + all Zero-PII form_triage Active-Learning gold traces
     seen_entities: set[int] = set()
     latest_traces = []
+    form_triage_traces = []
     for tr in Trace.objects.all().order_by("-created_at"):
+        if getattr(tr, "trace_kind", "publication") == "form_triage" or tr.entity_id is None:
+            if getattr(tr, "gold_answers", None) and len(form_triage_traces) < limit:
+                form_triage_traces.append(tr)
+            continue
         if tr.entity_id in seen_entities:
             continue
         if only_paired_or_gold and not (tr.gold_terms or (tr.teacher_answers and tr.student_answers)):
@@ -366,9 +371,50 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
             "target_layout": target_layout,
         })
 
+    # Export Zero-PII form_triage Active-Learning gold traces
+    for tr in form_triage_traces:
+        q_targets_ft: dict[str, dict[str, Any]] = {}
+        pos_ft: list[dict[str, Any]] = []
+        gold_ans = getattr(tr, "gold_answers", None) or {}
+        for qkey, ga in gold_ans.items():
+            qdef = (tr.questions or {}).get(qkey) or {}
+            if ga.get("type") == "choice" and isinstance(qdef.get("criteria"), dict):
+                opts = list(qdef["criteria"].keys())
+                ch = ga.get("choice")
+                if ch in opts:
+                    w_idx = opts.index(ch)
+                    rem = 0.03 / max(1, len(opts) - 1)
+                    q_targets_ft[qkey] = {
+                        "type": "choice",
+                        "options": opts,
+                        "target": [0.97 if i == w_idx else rem for i in range(len(opts))],
+                        "label": w_idx,
+                        "weight": 1.6,
+                    }
+                    pos_ft.append({"question": qkey, "kind": "choice", "option": ch, "slug": ch})
+        if q_targets_ft:
+            records.append({
+                "trace_id": tr.pk,
+                "entity_id": 9_500_000 + int(tr.pk),
+                "status": "gold_form_triage",
+                "term_tree_version": tr.term_tree_version,
+                "label_source": "gold:form_triage",
+                "teacher_backend": "human_editor",
+                "student_backend": tr.student_backend,
+                "agreement": tr.agreement,
+                "mean_kl": None,
+                "anchor": getattr(tr, "anonymized_state", None) or {},
+                "questions": tr.questions,
+                "question_targets": q_targets_ft,
+                "positives": pos_ft,
+                "hard_negatives": [],
+                "target_layout": "form",
+            })
+
     jsonl = "\n".join(json.dumps(r, ensure_ascii=False) for r in records)
     summary = shadow_summary()
     summary["exported_records"] = len(records)
+    summary["form_triage_gold_traces"] = len(form_triage_traces)
     summary["total_hard_negatives"] = sum(len(r["hard_negatives"]) for r in records)
     return {
         "summary": summary,

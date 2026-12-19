@@ -1270,6 +1270,15 @@ class BaseFormDefinitionAdmin(admin.ModelAdmin):
                 "created_at", "updated_at",
             ),
         }),
+        ("Локальный S1 ИИ-антиспам и семантическая маршрутизация", {
+            "fields": (
+                "ai_triage_enabled",
+                "ai_spam_quarantine_threshold",
+                "ai_spam_suspect_threshold",
+                "ai_routing_term_root",
+                "routing_rules",
+            ),
+        }),
     )
 
     @admin.display(description="Заявок (чистых / спам)")
@@ -1277,7 +1286,7 @@ class BaseFormDefinitionAdmin(admin.ModelAdmin):
         if not hasattr(obj, "submissions"):
             return "—"
         total = obj.submissions.count()
-        spam = obj.submissions.filter(status="spam").count()
+        spam = obj.submissions.filter(status__in=("spam", "spam_quarantine")).count()
         return f"{total - spam} / {spam}"
 
     def get_inlines(self, request, obj=None):
@@ -1292,17 +1301,25 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
     date_hierarchy = "created_at"
     list_display = (
         "form_definition", "created_at", "id", "status_badge_col",
-        "formatted_data_col", "delivery_col", "spam_score",
+        "ai_triage_col", "formatted_data_col", "delivery_col", "spam_score",
     )
     list_display_links = ("form_definition", "created_at", "id")
     list_filter = ("form_definition", "status", "delivered_email", "created_at")
     search_fields = ("=id", "page_url", "data")
     readonly_fields = (
         "form_definition", "created_at", "page_url", "formatted_data_col",
-        "data", "field_labels", "spam_score", "spam_reasons",
+        "ai_triage", "data", "field_labels", "spam_score", "spam_reasons",
         "sender_hash", "delivered_email", "delivered_webhook", "delivery_error",
     )
-    actions = ("resend_delivery", "export_selected_csv", "mark_processed", "mark_as_spam", "restore_from_spam")
+    actions = (
+        "rehabilitate_deliver_and_train_s1",
+        "quarantine_spam_and_train_s1",
+        "resend_delivery",
+        "export_selected_csv",
+        "mark_processed",
+        "mark_as_spam",
+        "restore_from_spam",
+    )
 
     @admin.display(description="Статус")
     def status_badge_col(self, obj):
@@ -1311,6 +1328,7 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
             "delivered": ("#dcfce7", "#166534"),
             "processed": ("#f1f5f9", "#334155"),
             "spam": ("#fee2e2", "#991b1b"),
+            "spam_quarantine": ("#fef3c7", "#b45309"),
         }
         bg, fg = palette.get(obj.status, ("#f1f5f9", "#334155"))
         return format_html(
@@ -1318,6 +1336,24 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
             bg,
             fg,
             obj.get_status_display(),
+        )
+
+    @admin.display(description="S1-триаж / маршрут")
+    def ai_triage_col(self, obj):
+        tr = getattr(obj, "ai_triage", None) or {}
+        if not tr or not tr.get("enabled"):
+            return "—"
+        intent_lbl = tr.get("intent_label") or tr.get("intent") or "—"
+        terms = ", ".join(t.get("name", "") for t in (tr.get("routed_terms") or [])[:2] if t.get("name"))
+        prio = tr.get("priority") or "normal"
+        spam_pct = int(round(float(tr.get("combined_spam_probability") or 0) * 100))
+        route_txt = f"{intent_lbl}" + (f" · {terms}" if terms else "")
+        return format_html(
+            '<div style="font-size:12px;line-height:1.35;"><strong>{}</strong><br>'
+            '<span style="color:#64748b;">приоритет: {} · спам S1: {}%</span></div>',
+            route_txt,
+            prio,
+            spam_pct,
         )
 
     @admin.display(description="Данные")
@@ -1333,8 +1369,8 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
 
     @admin.display(description="Доставка")
     def delivery_col(self, obj):
-        if obj.status == "spam":
-            return "Карантин"
+        if obj.status in ("spam", "spam_quarantine"):
+            return "Карантин S1" if obj.status == "spam_quarantine" else "Карантин"
         flags = []
         if obj.delivered_email:
             flags.append("E-mail ✓")
@@ -1411,13 +1447,14 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
         err_cnt = 0
         last_err = ""
         for sub in queryset.select_related("form_definition"):
-            if not sub.form_definition_id or sub.status == "spam":
+            if not sub.form_definition_id or sub.status in ("spam", "spam_quarantine"):
                 continue
             ok_mail, ok_hook, err = deliver_submission(
                 sub.form_definition,
                 sub.data or {},
                 sub.field_labels or {},
                 sub.page_url or "",
+                ai_triage=getattr(sub, "ai_triage", None),
             )
             sub.delivered_email = sub.delivered_email or ok_mail
             sub.delivered_webhook = sub.delivered_webhook or ok_hook
@@ -1442,6 +1479,63 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
     @admin.action(description="Отметить как обработанные")
     def mark_processed(self, request, queryset):
         queryset.update(status="processed")
+
+    @admin.action(description="Не спам: доставить письмо и обучить S1 (Active Learning)")
+    def rehabilitate_deliver_and_train_s1(self, request, queryset):
+        from .ai.form_triage import record_form_triage_gold
+        from .forms_builder import deliver_submission
+
+        restored = 0
+        delivered = 0
+        for sub in queryset.select_related("form_definition"):
+            record_form_triage_gold(sub, is_spam_gold=False)
+            triage = dict(getattr(sub, "ai_triage", None) or {})
+            if triage:
+                triage["verdict"] = "clean"
+                triage["human_reviewed"] = "legitimate"
+                sub.ai_triage = triage
+            sub.status = "new"
+            if sub.form_definition_id and not (sub.delivered_email or sub.delivered_webhook):
+                ok_mail, ok_hook, err = deliver_submission(
+                    sub.form_definition,
+                    sub.data or {},
+                    sub.field_labels or {},
+                    sub.page_url or "",
+                    ai_triage=triage or None,
+                )
+                sub.delivered_email = sub.delivered_email or ok_mail
+                sub.delivered_webhook = sub.delivered_webhook or ok_hook
+                sub.delivery_error = err
+                if (ok_mail or ok_hook) and not err:
+                    sub.status = "delivered"
+                    delivered += 1
+            sub.save(update_fields=["status", "ai_triage", "delivered_email", "delivered_webhook", "delivery_error"])
+            restored += 1
+        self.message_user(
+            request,
+            f"Реабилитировано заявок: {restored} (доставлено: {delivered}, записаны обезличенные примеры для дообучения S1).",
+            level=messages.SUCCESS,
+        )
+
+    @admin.action(description="В спам-карантин S1 и обучить модель (Active Learning)")
+    def quarantine_spam_and_train_s1(self, request, queryset):
+        from .ai.form_triage import record_form_triage_gold
+
+        cnt = 0
+        for sub in queryset.select_related("form_definition"):
+            record_form_triage_gold(sub, is_spam_gold=True)
+            triage = dict(getattr(sub, "ai_triage", None) or {})
+            triage["verdict"] = "quarantine"
+            triage["human_reviewed"] = "spam"
+            sub.ai_triage = triage
+            sub.status = "spam_quarantine"
+            sub.save(update_fields=["status", "ai_triage"])
+            cnt += 1
+        self.message_user(
+            request,
+            f"Перемещено в S1-карантин: {cnt} (записаны обезличенные примеры спама в AIDecisionTrace).",
+            level=messages.INFO,
+        )
 
     @admin.action(description="Пометить как спам (в карантин)")
     def mark_as_spam(self, request, queryset):
