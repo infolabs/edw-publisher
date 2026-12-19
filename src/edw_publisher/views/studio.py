@@ -363,10 +363,12 @@ def block_insert(request: HttpRequest) -> JsonResponse:
         kind, obj = _resolve_target_entity(body)
         if kind in ("page", "person") and not roles.has_role(request.user, roles.EDITOR):
             return _json_error("Для редактирования страниц и профилей требуется роль editor.", status=403)
-        btype = str(body.get("block_type") or "").strip()
+        nested_blk = body.get("block") if isinstance(body.get("block"), dict) else {}
+        btype = str(body.get("block_type") or nested_blk.get("block_type") or "").strip()
         if not btype:
             return _json_error("Укажите 'block_type' вставляемого блока.", status=400)
-        clean_data = block_registry.validate(btype, body.get("data") or {})
+        raw_data = body.get("data") if body.get("data") is not None else (nested_blk.get("data") or {})
+        clean_data = block_registry.validate(btype, raw_data)
 
         def _mutate(blocks: list[dict[str, Any]]):
             raw_pos = body.get("position")
