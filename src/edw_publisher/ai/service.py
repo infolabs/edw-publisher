@@ -50,10 +50,13 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
     shape = structural.shape_slugs([b for b in blocks], getattr(entity, "lead", ""))
     shape_ids = structural.shape_term_ids(shape)
     state = build_state(entity, blocks)
+    backends.set_current_entity_id(entity.pk)
     try:
         decoded = analyze_text(state, chain=chain)
     except RuntimeError as exc:
         decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
+    finally:
+        backends.set_current_entity_id(None)
     accepted = [s["term_id"] for s in decoded["terms"] if s["accepted"]]
     layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), limit=3)
     report = {

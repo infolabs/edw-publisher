@@ -5,7 +5,7 @@
 from django.urls import path, re_path
 
 from .crosspost import webhooks as crosspost_webhooks
-from .views import ai, api, forms as forms_views, polls, public, studio
+from .views import ai, api, approvals as approvals_views, forms as forms_views, gardener as gardener_views, polls, public, studio
 
 app_name = "edw_publisher"
 
@@ -17,6 +17,7 @@ urlpatterns = [
     path("sitemap-<section>.xml", public.sitemap_section, name="sitemap-section"),
     path("preview/<str:token>.md", public.preview, {"as_markdown": True}, name="preview-md"),
     path("preview/<str:token>/", public.preview, name="preview"),
+    path("editorial/review/<str:token>/", approvals_views.editorial_review, name="editorial-review"),
     path("feedback/", public.feedback, name="feedback"),
     path("forms/<slug:slug>/render/", forms_views.form_render, name="form-render"),
     path("forms/<slug:slug>/submit/", forms_views.form_submit, name="form-submit"),
@@ -70,5 +71,8 @@ urlpatterns = [
     path("api/publisher/mcp/studio/", studio.studio_workspace, name="mcp-studio-workspace"),
     path("api/publisher/mcp/navigation/", studio.manage_navigation, name="mcp-navigation"),
     path("api/publisher/mcp/site-health/", studio.site_health_audit, name="mcp-site-health"),
+    # Stage 3 Event-Driven Approvals & Semantic Graph Gardener endpoints.
+    path("api/publisher/mcp/approvals/", approvals_views.mcp_approvals, name="mcp-approvals"),
+    path("api/publisher/mcp/gardener/", gardener_views.mcp_gardener, name="mcp-gardener"),
     re_path(r"^(?P<path>.*)$", public.router, name="router"),
 ]

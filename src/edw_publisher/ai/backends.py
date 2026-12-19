@@ -5,14 +5,26 @@ import logging
 import os
 import re
 import threading
+import time
 from typing import Any, Callable
 
 import httpx
+from django.apps import apps
+from django.core.cache import cache
 
 from .. import conf
 from .protocol import Answer, DecisionBackend, DecisionResult, Question, Timer
 
 log = logging.getLogger(__name__)
+_DECIDE_CTX = threading.local()
+
+
+def set_current_entity_id(entity_id: int | None) -> None:
+    _DECIDE_CTX.entity_id = entity_id
+
+
+def get_current_entity_id() -> int | None:
+    return getattr(_DECIDE_CTX, "entity_id", None)
 
 
 class LayaHttpBackend(DecisionBackend):
@@ -231,8 +243,91 @@ class StubBackend(DecisionBackend):
         return DecisionResult(backend=self.key, model="keyword-stub", latency_ms=t.ms, answers=answers)
 
 
+class PullWorkerBackend(DecisionBackend):
+    """Zero-inbound-port bridge to an active outbound System-One pull-worker (`edw-publisher-ai-worker`).
+
+    Activated automatically when ``AI.worker_token`` is set and a live worker has polled
+    ``GET /api/publisher/ai/jobs/next/`` within ``AI.pull_worker_heartbeat_ttl`` seconds.
+    """
+
+    key = "pull_worker"
+    HEARTBEAT_KEY = "edwpub:ai:worker_heartbeat"
+
+    def available(self) -> bool:
+        if not conf.ai("worker_token") or not conf.get("AI_JOB_MODEL"):
+            return False
+        hb = cache.get(self.HEARTBEAT_KEY)
+        if not isinstance(hb, dict):
+            return False
+        ttl = float(conf.ai("pull_worker_heartbeat_ttl") or 20.0)
+        return (time.time() - float(hb.get("ts") or 0.0)) <= ttl
+
+    def decide(self, state, questions):
+        from edw.models.entity import EntityModel
+
+        job_model_name = conf.get("AI_JOB_MODEL")
+        if not job_model_name:
+            raise RuntimeError("AI_JOB_MODEL не настроен")
+        Job = apps.get_model(job_model_name)
+
+        ctx_eid = get_current_entity_id()
+        transient = ctx_eid is None
+        anchor_id = ctx_eid or EntityModel.objects.order_by("id").values_list("pk", flat=True).first()
+        if not anchor_id:
+            raise RuntimeError("В БД нет ни одной сущности Entity для привязки AIJob")
+
+        wait_timeout = float(conf.ai("pull_worker_wait_timeout") or 4.5)
+        job = Job.objects.create(
+            entity_id=int(anchor_id),
+            kind="sync_decide",
+            state="queued",
+            payload={
+                "state": state,
+                "questions": {k: q.as_payload() for k, q in questions.items()},
+            },
+        )
+        deadline = time.monotonic() + max(0.3, wait_timeout)
+        try:
+            with Timer() as t:
+                while time.monotonic() < deadline:
+                    row = (
+                        Job.objects.filter(pk=job.pk)
+                        .values("state", "result", "backend", "error", "taken_by")
+                        .first()
+                    )
+                    if row is None:
+                        raise RuntimeError(f"AIJob #{job.pk} удалена до получения ответа")
+                    st = row["state"]
+                    if st == "done":
+                        rd = (row.get("result") or {}).get("raw_decision") or {}
+                        ans_map = {
+                            k: Answer.from_payload(v)
+                            for k, v in (rd.get("answers") or {}).items()
+                        }
+                        return DecisionResult(
+                            backend=str(rd.get("backend") or row.get("backend") or self.key),
+                            model=str(rd.get("model") or conf.ai("laya_model") or ""),
+                            latency_ms=t.ms,
+                            raw={
+                                "worker": row.get("taken_by") or "",
+                                "infer_ms": rd.get("latency_ms"),
+                                "job_id": job.pk,
+                            },
+                            answers=ans_map,
+                        )
+                    if st == "failed":
+                        raise RuntimeError(f"pull-worker ошибка: {row.get('error') or 'unknown'}")
+                    time.sleep(0.08)
+            raise TimeoutError(f"pull-worker не ответил за {wait_timeout:.1f} с")
+        finally:
+            if transient:
+                Job.objects.filter(pk=job.pk).delete()
+            else:
+                Job.objects.filter(pk=job.pk, state="queued").delete()
+
+
 BACKENDS: dict[str, type[DecisionBackend]] = {
-    cls.key: cls for cls in (LayaHttpBackend, LayaOnnxBackend, JevBackend, StubBackend)
+    cls.key: cls for cls in (LayaHttpBackend, LayaOnnxBackend, PullWorkerBackend, JevBackend, StubBackend)
 }
 
 

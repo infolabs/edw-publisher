@@ -56,8 +56,10 @@ DEFAULTS: dict[str, Any] = {
     # AI (System One / System Two).
     "AI": {
         "enabled": True,
-        # Ordered fallback chain of System-One backends: laya_http | laya_onnx | jev | stub
-        "decision_chain": ["laya_http", "stub"],
+        # Ordered fallback chain of System-One backends: laya_http | laya_onnx | pull_worker | jev | stub
+        "decision_chain": ["laya_http", "pull_worker", "stub"],
+        "pull_worker_wait_timeout": 4.5,
+        "pull_worker_heartbeat_ttl": 20,
         "laya_url": "http://127.0.0.1:8911",
         "laya_model": "convaiinnovations/laya-multilingual",
         "laya_timeout": 30.0,
@@ -107,6 +109,29 @@ DEFAULTS: dict[str, Any] = {
     },
     # Editorial policy for MCP agents: draft_only | allow_publish
     "MCP_PUBLISH_POLICY": "draft_only",
+    # Stage 3: Event-driven one-tap editorial approval cards (Webhook / Telegram / MAX / DSH).
+    "APPROVALS": {
+        "enabled": True,
+        "auto_notify_on_stage": True,
+        "salt": "edw-publisher-approval-v1",
+        "max_age_seconds": 7 * 24 * 3600,
+        "require_staff_session": False,
+        "webhook_url": "",
+        "webhook_secret": "",
+        "dry_run": False,
+        "telegram": {
+            "enabled": False,
+            "bot_token": "",
+            "chat_id": "",
+            "api_base": "https://api.telegram.org",
+        },
+        "max": {
+            "enabled": False,
+            "access_token": "",
+            "chat_id": "",
+            "base_url": "https://platform-api2.max.ru",
+        },
+    },
     # Telemetry.
     "TELEMETRY": {
         "enabled": True,

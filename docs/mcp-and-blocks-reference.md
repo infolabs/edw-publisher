@@ -1,4 +1,4 @@
-# `edw-publisher` Reference: 24 `ContentBlock` Schemas & 32 `publisher_*` MCP Tools
+# `edw-publisher` Reference: 24 `ContentBlock` Schemas & 34 `publisher_*` MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 
@@ -79,6 +79,19 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **32 domain tools*
 | 30 | `publisher_visual_snapshot` | Multimodal QA (Stage 2) | Renders live pages, drafts, or `staged` revisions via signed `/preview/` in headless Chromium at Desktop (`1440×900`) & Mobile (`430×932` iPhone 15 Pro Max) viewports, returning WebP `ImageContent` screenshots + `scrollWidth` overflow checks + deterministic `preflight` diagnostics. |
 | 31 | `publisher_manage_navigation` | Navigation Tree (Stage 2) | Reads the full `Page` hierarchy (`action='tree'`) or mutates global menu structure (`reorder`, `update` `menu_title`/`in_navigation`/`in_sitemaps`, and `reparent` with automatic URL cascade, 301 `legacy_url` preservation, and `Publication.section_path` sync, gated by `allow_publish`). |
 | 32 | `publisher_site_health_audit` | Graft Health (Stage 2) | Single-call (~500 tokens) portal-wide database sweep aggregating `0..100` `health_score`, average GEO score & low-GEO entities, empty/inactive embedded `DataMart`s, missing/oversized Filer assets & portraits, Zero-PII form delivery errors, and pending `staged` revisions. |
+| 33 | `publisher_manage_approvals` | Event Approvals (Stage 3) | Lists pending/rejected `staged` revisions with cryptographically signed 1-tap `/editorial/review/<token>/` URLs (`action='list'`), dispatches HMAC-signed Webhook / Telegram / MAX approval cards (`action='notify'`), or applies `approve` / `reject` decisions (`action='decide'`). |
+| 34 | `publisher_semantic_gardener` | Graph Gardener (Stage 3) | Audits unlinked plain-text mentions of live `Person` / `Page` / `Publication` entities, stale `data-entity-ref` attributes, and cross-page numeric/fact drift (`apply=false`), or injects `<a data-entity-ref='ID'>` links governed by `ContentRevision` (`apply=true`). |
+
+### Role-Scoped MCP Tool Profiles (`EDW_MCP_PROFILE`)
+
+Set `EDW_MCP_PROFILE` (or `--profile`) on `python -m edw_mcp.server` to trim input schema token overhead and enforce role boundaries at the JSON-RPC `tools/list` and `tools/call` layer:
+
+| Profile | Exposed Tools | Intended Persona |
+|---|---|---|
+| `full` *(default)* | **`45`** (`11 edw_*` + `34 publisher_*`) | Senior AI webmaster / full-stack portal administrator |
+| `webmaster` | **`36`** (`4 edw_*` + `32 publisher_*`) | Page Studio, layout, media, navigation & SEO/GEO specialist |
+| `journalist` | **`14`** (`1 edw_*` + `13 publisher_*`) | Newsroom reporter / copywriter bot (`~70%` fewer schema tokens) |
+| `analyst` | **`14`** (`7 edw_*` + `7 publisher_*`, **strict read-only**) | Editorial BI, cohort analytics, GEO & portal health auditor |
 
 Every detail, upsert, block-surgery, and `publisher_preflight_check` response also includes a deterministic **`public_reachability`** diagnostic block (`is_publicly_reachable`, `anonymous_http_status: 200 | 404`, `reasons`, `has_pending_staged_revision`, `directory_visible`, and `recommended_share_url`) so AI agents never hand an unpublished `404` URL to human reviewers without explanation.
 

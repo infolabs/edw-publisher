@@ -402,11 +402,13 @@ def register_extension(server, client) -> None:
         pub = payload["publication"]
         if payload.get("staged") and payload.get("revision"):
             rev = payload["revision"]
+            review_line = f"- Приёмка в 1 клик (Approve / Reject): {rev['approval_review_url']}\n" if rev.get("approval_review_url") else ""
             body = (
                 f"Сохранена теневая ревизия `#{rev['id']}` (Rev `#{rev['revision_number']}`, `staged`) "
                 f"для живой публикации `#{pub['id']}` — **{pub['title']}** (`policy=draft_only`)\n"
                 f"- Подписанный предпросмотр ревизии (HTML): {rev['preview_url']}\n"
                 f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}\n"
+                f"{review_line}"
                 f"- Изменения: `{rev.get('diff_summary')}`"
             )
             return _wrap(body, payload, raw, rest_calls=6)
@@ -520,11 +522,13 @@ def register_extension(server, client) -> None:
         page = payload["page"]
         if payload.get("staged") and payload.get("revision"):
             rev = payload["revision"]
+            review_line = f"- Приёмка в 1 клик (Approve / Reject): {rev['approval_review_url']}\n" if rev.get("approval_review_url") else ""
             body = (
                 f"Сохранена теневая ревизия `#{rev['id']}` (Rev `#{rev['revision_number']}`, `staged`) "
                 f"для опубликованной страницы `#{page['id']}` **{page['title']}** (`{page['path']}`, `policy=draft_only`)\n"
                 f"- Подписанный предпросмотр ревизии (HTML): {rev['preview_url']}\n"
                 f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}\n"
+                f"{review_line}"
                 f"- Изменения: `{rev.get('diff_summary')}`"
             )
             return _wrap(body, payload, raw, rest_calls=4)
@@ -859,11 +863,13 @@ def register_extension(server, client) -> None:
         p = payload["person"]
         if payload.get("staged") and payload.get("revision"):
             rev = payload["revision"]
+            review_line = f"- Приёмка в 1 клик (Approve / Reject): {rev['approval_review_url']}\n" if rev.get("approval_review_url") else ""
             body = (
                 f"Сохранена теневая ревизия `#{rev['id']}` (Rev `#{rev['revision_number']}`, `staged`) "
                 f"для профиля `#{p['id']}` — **{p['name']}** (`slug={p['slug']}`, `policy=draft_only`)\n"
                 f"- Подписанный предпросмотр ревизии CV: {rev['preview_url']}\n"
                 f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}\n"
+                f"{review_line}"
                 f"- Изменения: `{rev.get('diff_summary')}`"
             )
             return _wrap(body, payload, raw, rest_calls=5)
@@ -921,9 +927,18 @@ def register_extension(server, client) -> None:
 
     def handle_mcp_policy(args: dict[str, Any]) -> ToolResult:
         payload, raw = client.get_json("/api/publisher/mcp/policy/")
+        active_prof = getattr(server, "profile", "full")
+        payload["mcp_profile"] = active_prof
+        s1 = payload.get("s1_pull_worker") or {}
+        s1_txt = (
+            f" · S1 pull-worker: `ONLINE ({s1.get('worker')})`"
+            if s1.get("online")
+            else " · S1 pull-worker: `offline (fallback chain active)`"
+        )
         body = (
             f"Текущая политика публикации MCP: `{payload['mcp_publish_policy']}` "
-            f"(`can_publish_directly={payload['can_publish_directly']}`, источник `{payload['source']}`)."
+            f"(`can_publish_directly={payload['can_publish_directly']}`, источник `{payload['source']}`, "
+            f"профиль тулов `{active_prof}`){s1_txt}."
         )
         return _wrap(body, payload, raw, rest_calls=1)
 
@@ -955,12 +970,14 @@ def register_extension(server, client) -> None:
         detail = payload.get("operation_detail") or {}
         if payload.get("staged") and payload.get("revision"):
             rev = payload["revision"]
+            review_line = f"\n- Приёмка в 1 клик (Approve / Reject): {rev['approval_review_url']}" if rev.get("approval_review_url") else ""
             return (
                 f"Выполнена операция `{op}` в **теневой ревизии `#{rev['id']}`** (Rev `#{rev['revision_number']}`, `staged`) "
                 f"для `{ek} #{eid}` (`policy=draft_only`)\n"
                 f"- Детали: `{detail}`\n"
                 f"- Подписанный предпросмотр ревизии (HTML): {rev['preview_url']}\n"
                 f"- Предпросмотр Markdown (.md): {rev['preview_markdown_url']}"
+                f"{review_line}"
             )
         return (
             f"Выполнена операция `{op}` на `{ek} #{eid}` "
@@ -1631,6 +1648,198 @@ def register_extension(server, client) -> None:
         input_schema={"type": "object", "properties": {}},
         handler=handle_site_health_audit,
     ))
+
+    # --- Stage 3: Event-Driven Editorial Approvals & Semantic Graph Gardener --------
+
+    def handle_manage_approvals(args: dict[str, Any]) -> ToolResult:
+        action = str(args.get("action") or ("decide" if args.get("decision") else "list")).strip().lower()
+        if action == "list":
+            payload, raw = client.get_json(
+                "/api/publisher/mcp/approvals/",
+                params={"state": args.get("state", "staged"), "limit": args.get("limit", 25)},
+            )
+            cards = payload.get("results") or []
+            lines = [f"Очередь приёмки ревизий (`state={payload.get('state_filter')}`, `count={len(cards)}`):"]
+            for c in cards:
+                ent = c.get("entity") or {}
+                urls = c.get("urls") or {}
+                lines.append(
+                    f"- `rev_id={c['revision_id']}` [`{c['state']}`] `{ent.get('kind')} #{ent.get('id')}` "
+                    f"**{ent.get('title')}** — {c.get('human_diff')}\n"
+                    f"  Превью: {urls.get('preview_url')} · 1-клик приёмка: {urls.get('review_url')}"
+                )
+            return _wrap("\n".join(lines), payload, raw, rest_calls=max(2, len(cards)))
+
+        payload, raw = _post_json(client, "/api/publisher/mcp/approvals/", {**args, "action": action})
+        if action == "notify":
+            card = payload.get("card") or {}
+            urls = card.get("urls") or {}
+            body = (
+                f"Карточка приёмки ревизии `#{card.get('revision_id')}` сформирована "
+                f"(`каналов={payload.get('channels_configured', 0)}`, `dry_run={payload.get('dry_run')}`):\n"
+                f"- Доставка: `{payload.get('deliveries')}`\n"
+                f"- Ссылка приёмки в 1 тап: {urls.get('review_url')}\n"
+                f"- Превью: {urls.get('preview_url')}"
+            )
+            return _wrap(body, payload, raw, rest_calls=3)
+
+        res = payload.get("result") or {}
+        body = (
+            f"Решение по ревизии `#{res.get('revision_id')}`: **{res.get('decision')}** → `{res.get('state')}` "
+            f"(`{res.get('entity_kind')} #{res.get('entity_id')}`, комментарий: «{res.get('comment')}»)."
+        )
+        return _wrap(body, payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_manage_approvals",
+        title="Очередь one-tap приёмки ревизий и отправка карточек в мессенджеры",
+        description=(
+            "Управляет событийной приёмкой теневых ревизий (`staged`): список ожидающих/возвращённых правок с подписанными "
+            "ссылками `/editorial/review/<token>/` (`action='list'`), отправка карточки согласования в Webhook / Telegram / MAX (`action='notify'`) "
+            "и утверждение или возврат с комментарием (`action='decide'`, `decision='approve'|'reject'`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "notify", "decide"]},
+                "state": {"type": "string", "description": "Фильтр для list: staged (по умолчанию), rejected, applied, all."},
+                "revision_id": {"type": "integer"},
+                "decision": {"type": "string", "enum": ["approve", "reject"]},
+                "comment": {"type": "string"},
+                "dry_run": {"type": "boolean"},
+                "limit": {"type": "integer"},
+            },
+        },
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+        handler=handle_manage_approvals,
+    ))
+
+    def handle_semantic_gardener(args: dict[str, Any]) -> ToolResult:
+        wants_apply = bool(args.get("apply"))
+        if wants_apply and getattr(server, "profile", "full") == "analyst":
+            return ToolResult(
+                text="Профиль EDW_MCP_PROFILE='analyst' работает строго в режиме чтения: параметр apply=true запрещён.",
+                is_error=True,
+            )
+        if wants_apply:
+            payload, raw = _post_json(client, "/api/publisher/mcp/gardener/", args)
+            if payload.get("noop"):
+                return _wrap(str(payload.get("message") or "Новых ссылок не найдено."), payload, raw, rest_calls=4)
+            return _wrap(_format_block_op_result(payload), payload, raw, rest_calls=6)
+
+        payload, raw = _post_json(client, "/api/publisher/mcp/gardener/", {**args, "apply": False})
+        lines = [
+            f"Семантический аудит графа и фактов (`проверено объектов={payload.get('scanned_entities', 0)}`, "
+            f"`словарь сущностей={payload.get('catalog_phrases_count', 0)}`):",
+            f"- Найдено неразмеченных упоминаний для `<a data-entity-ref>`: `{payload.get('total_link_suggestions', 0)}`",
+            f"- Устаревших `data-entity-ref` на снятые объекты: `{len(payload.get('stale_entity_refs') or [])}`",
+            f"- Расхождений числовых метрик между страницами: `{len(payload.get('metric_conflicts') or [])}`",
+        ]
+        for opp in (payload.get("link_opportunities") or [])[:12]:
+            hits_preview = ", ".join(
+                f"«{s['matched_text']}» → `{s['target_kind']}#{s['target_entity_id']}`"
+                for s in (opp.get("suggestions") or [])[:4]
+            )
+            lines.append(
+                f"- `{opp['entity_kind']} #{opp['entity_id']}` **{opp['entity_title']}**: {hits_preview}"
+            )
+        for mc in payload.get("metric_conflicts") or []:
+            lines.append(f"- [METRIC DRIFT] **{mc.get('label')}**: `{mc.get('observed_values')}`")
+        for sr in (payload.get("stale_entity_refs") or [])[:10]:
+            lines.append(
+                f"- [STALE REF] `{sr['entity_kind']} #{sr['entity_id']}` блок `#{sr['block_id']}` → неактивный `entity #{sr['dead_target_entity_id']}`"
+            )
+        return _wrap("\n".join(lines), payload, raw, rest_calls=max(6, int(payload.get("scanned_entities") or 1)))
+
+    server.register_tool(ToolSpec(
+        name="publisher_semantic_gardener",
+        title="Семантический садовник графа: перелинковка data-entity-ref и сверка фактов",
+        description=(
+            "Находит в текстах неразмеченные упоминания живых персон, продуктов и публикаций EDW (вне заголовков и ссылок), "
+            "проверяет целостность существующих `data-entity-ref` и расхождения числовых метрик между страницами; "
+            "при `apply=true` на целевом объекте автоматически расставляет живые ссылки `<a data-entity-ref='ID'>` с сохранением ревизии."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                **_TARGET_PROPS,
+                "apply": {"type": "boolean", "description": "Автоматически расставить первые упоминания как <a data-entity-ref> (по умолчанию false)."},
+                "max_links": {"type": "integer", "description": "Максимум новых ссылок на объект (по умолчанию 8)."},
+            },
+        },
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=handle_semantic_gardener,
+    ))
+
+    # --- Stage 3: Role-Scoped Tool Profiles (`EDW_MCP_PROFILE`) ---------------------
+    if hasattr(server, "register_profile_tools"):
+        server.register_profile_tools(
+            "journalist",
+            (
+                "publisher_list_publications",
+                "publisher_get_publication",
+                "publisher_analyze_draft",
+                "publisher_upsert_publication",
+                "publisher_attach_media",
+                "publisher_render_preview",
+                "publisher_transition_state",
+                "publisher_get_mcp_policy",
+                "publisher_patch_block",
+                "publisher_insert_block",
+                "publisher_preflight_check",
+                "publisher_search_media",
+                "publisher_manage_approvals",
+            ),
+        )
+        server.register_profile_tools(
+            "webmaster",
+            (
+                "publisher_list_publications",
+                "publisher_get_publication",
+                "publisher_analyze_draft",
+                "publisher_upsert_publication",
+                "publisher_list_pages",
+                "publisher_get_page",
+                "publisher_upsert_page",
+                "publisher_attach_media",
+                "publisher_render_preview",
+                "publisher_transition_state",
+                "publisher_geo_audit",
+                "publisher_crosspost_sync",
+                "publisher_list_persons",
+                "publisher_get_person",
+                "publisher_upsert_person",
+                "publisher_get_mcp_policy",
+                "publisher_patch_block",
+                "publisher_insert_block",
+                "publisher_move_block",
+                "publisher_delete_block",
+                "publisher_list_revisions",
+                "publisher_rollback_revision",
+                "publisher_get_design_system",
+                "publisher_preflight_check",
+                "publisher_search_media",
+                "publisher_manage_form",
+                "publisher_open_studio",
+                "publisher_visual_snapshot",
+                "publisher_manage_navigation",
+                "publisher_site_health_audit",
+                "publisher_manage_approvals",
+                "publisher_semantic_gardener",
+            ),
+        )
+        server.register_profile_tools(
+            "analyst",
+            (
+                "publisher_get_mcp_policy",
+                "publisher_geo_audit",
+                "publisher_telemetry_report",
+                "publisher_list_revisions",
+                "publisher_preflight_check",
+                "publisher_site_health_audit",
+                "publisher_semantic_gardener",
+            ),
+        )
 
     # --- Turnkey Webmaster Skill Resource & 5 Native MCP Prompts --------------------
     skill_md_path = Path(__file__).resolve().parent / "skills" / "edw-webmaster" / "SKILL.md"

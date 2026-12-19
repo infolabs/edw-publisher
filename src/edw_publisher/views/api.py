@@ -1405,6 +1405,9 @@ def upsert_person(request: HttpRequest) -> JsonResponse:
 @editorial_api(roles.JOURNALIST)
 @require_GET
 def get_mcp_policy(request: HttpRequest) -> JsonResponse:
+    import time as _time
+    from django.core.cache import cache
+
     policy = editorial.effective_mcp_publish_policy(request.user)
     person = roles.get_person(request.user)
     override = getattr(person, "mcp_publish_policy_override", "inherit") if person is not None else "inherit"
@@ -1414,10 +1417,18 @@ def get_mcp_policy(request: HttpRequest) -> JsonResponse:
         if override in ("draft_only", "allow_publish")
         else ("site_settings" if getattr(s, "mcp_publish_policy", "") in ("draft_only", "allow_publish") else "default")
     )
+    hb = cache.get("edwpub:ai:worker_heartbeat")
+    ttl = float(conf.ai("pull_worker_heartbeat_ttl") or 20.0)
+    worker_online = bool(isinstance(hb, dict) and (_time.time() - float(hb.get("ts") or 0.0)) <= ttl)
     return _json_ok({
         "mcp_publish_policy": policy,
         "can_publish_directly": policy == "allow_publish",
         "source": source,
+        "s1_pull_worker": {
+            "online": worker_online,
+            "worker": hb.get("worker") if isinstance(hb, dict) else None,
+            "decision_chain": conf.ai("decision_chain"),
+        },
     })
 
 

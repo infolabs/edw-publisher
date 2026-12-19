@@ -294,6 +294,14 @@ def stage_revision(
             snapshot=normalized_snap,
             diff_summary=diff,
         )
+    # Stage 3: Fire fail-safe outbound event notification if configured
+    try:
+        from . import approvals as approvals_mod
+
+        if approvals_mod.approvals_config().get("auto_notify_on_stage", True):
+            approvals_mod.dispatch_approval_notification(rev)
+    except Exception:
+        pass
     return rev
 
 
@@ -424,10 +432,12 @@ def revision_preview_markdown_url(revision) -> str:
 
 
 def serialize_revision(rev, request=None) -> dict[str, Any]:
+    from . import approvals as approvals_mod
     from .seo.site import absolute
 
     prev_rel = revision_preview_url(rev)
     prev_md_rel = revision_preview_markdown_url(rev)
+    rev_rel = approvals_mod.approval_review_path(rev)
     return {
         "id": rev.pk,
         "entity_id": rev.entity_id,
@@ -444,4 +454,5 @@ def serialize_revision(rev, request=None) -> dict[str, Any]:
         "applied_at": rev.applied_at.isoformat() if rev.applied_at else None,
         "preview_url": absolute(prev_rel, request) if request is not None else prev_rel,
         "preview_markdown_url": absolute(prev_md_rel, request) if request is not None else prev_md_rel,
+        "approval_review_url": absolute(rev_rel, request) if request is not None else rev_rel,
     }

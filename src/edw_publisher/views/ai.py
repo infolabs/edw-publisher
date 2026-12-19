@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import hmac
 import json
+import time
 from dataclasses import asdict
 
 from django.apps import apps
 from django.contrib.admin.views.decorators import staff_member_required
+from django.core.cache import cache
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -118,17 +120,31 @@ def _worker_ok(request) -> bool:
     return bool(token) and hmac.compare_digest(token, got)
 
 
+WORKER_HEARTBEAT_CACHE_KEY = "edwpub:ai:worker_heartbeat"
+
+
+def record_worker_heartbeat(worker_name: str) -> None:
+    ttl = int(conf.ai("pull_worker_heartbeat_ttl") or 20)
+    cache.set(
+        WORKER_HEARTBEAT_CACHE_KEY,
+        {"worker": (worker_name or "pull-worker")[:64], "ts": time.time()},
+        timeout=max(5, ttl),
+    )
+
+
 @csrf_exempt
 @require_GET
 def next_job(request):
     if not _worker_ok(request):
         return HttpResponseForbidden()
+    worker_name = request.META.get("HTTP_X_WORKER", "")[:64]
+    record_worker_heartbeat(worker_name)
     Job = _job_model()
     job = Job.objects.filter(state="queued").order_by("created_at").first()
     if job is None:
         return JsonResponse({"job": None})
     updated = Job.objects.filter(pk=job.pk, state="queued").update(
-        state="taken", taken_by=request.META.get("HTTP_X_WORKER", "")[:64], updated_at=timezone.now())
+        state="taken", taken_by=worker_name, updated_at=timezone.now())
     if not updated:
         return JsonResponse({"job": None})
     return JsonResponse({"job": {"id": job.pk, "state": job.payload["state"],
@@ -141,6 +157,7 @@ def next_job(request):
 def job_result(request, job_id):
     if not _worker_ok(request):
         return HttpResponseForbidden()
+    record_worker_heartbeat(request.META.get("HTTP_X_WORKER", "")[:64])
     job = get_object_or_404(_job_model(), pk=job_id)
     body = json.loads(request.body or "{}")
     if body.get("error"):
@@ -152,19 +169,31 @@ def job_result(request, job_id):
         latency_ms=float(body.get("latency_ms") or 0),
         answers={k: Answer.from_payload(v) for k, v in (body.get("answers") or {}).items()},
     )
-    slots = {k: compiler.TermSlot(**v) for k, v in job.payload.get("slots", {}).items()}
-    for s in slots.values():  # JSON turned int keys into strings
-        s.names = {int(k): v for k, v in s.names.items()}
-        if s.slugs:
-            s.slugs = {int(k): v for k, v in s.slugs.items()}
-    job.result = compiler.decode(result, slots)
+    raw_decision = {
+        "backend": result.backend,
+        "model": result.model,
+        "latency_ms": result.latency_ms,
+        "answers": {k: a.as_dict() for k, a in result.answers.items()},
+    }
+    raw_slots = job.payload.get("slots") or {}
+    if raw_slots:
+        slots = {k: compiler.TermSlot(**v) for k, v in raw_slots.items()}
+        for s in slots.values():  # JSON turned int keys into strings
+            s.names = {int(k): v for k, v in s.names.items()}
+            if s.slugs:
+                s.slugs = {int(k): v for k, v in s.slugs.items()}
+        decoded_res = compiler.decode(result, slots)
+        decoded_res["raw_decision"] = raw_decision
+        job.result = decoded_res
+    else:
+        job.result = {"raw_decision": raw_decision}
     job.backend = result.backend
     job.state = "done"
     job.save(update_fields=["result", "backend", "state", "updated_at"])
 
-    # Sync student predictions into AIDecisionTrace if a trace exists (or create one)
+    # Sync student predictions into AIDecisionTrace for entity-bound analysis jobs
     trace_model_name = conf.get("AI_TRACE_MODEL")
-    if trace_model_name:
+    if trace_model_name and job.kind != "sync_decide":
         Trace = apps.get_model(trace_model_name)
         student_ans = {k: a.as_dict() for k, a in result.answers.items()}
         trace = Trace.objects.filter(entity_id=job.entity_id).order_by("-created_at").first()

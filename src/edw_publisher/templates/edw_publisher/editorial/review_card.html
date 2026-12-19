@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <title>Приёмка ревизии #{{ revision.pk }} — {{ card.entity.title }}</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --accent: #5d8a2a;
+      --accent-hover: #4d7422;
+      --danger: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Open Sans", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    .topbar {
+      background: #0f171e;
+      color: #fff;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 3px solid var(--accent);
+    }
+    .topbar__brand { font-weight: 800; letter-spacing: 0.04em; font-size: 14px; text-transform: uppercase; }
+    .topbar__links { display: flex; gap: 10px; flex-wrap: wrap; }
+    .topbar__links a {
+      color: #e2e8f0;
+      text-decoration: none;
+      font-size: 13px;
+      padding: 5px 10px;
+      border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 6px;
+    }
+    .topbar__links a:hover { border-color: #8cc63f; color: #fff; }
+    .wrap { max-width: 1240px; margin: 20px auto; padding: 0 16px 36px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+      margin-bottom: 18px;
+    }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+    }
+    .badge--staged { background: #fef3c7; color: #92400e; }
+    .badge--applied { background: #dcfce7; color: #166534; }
+    .badge--rejected { background: #fee2e2; color: #991b1b; }
+    h1 { font-size: 21px; margin: 4px 0 8px; line-height: 1.3; }
+    .meta { font-size: 13.5px; color: var(--muted); margin-bottom: 14px; }
+    .diff-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 14px;
+      margin-bottom: 16px;
+    }
+    .alert {
+      padding: 12px 15px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 14.5px;
+      margin-bottom: 16px;
+    }
+    .alert--ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .alert--err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    textarea {
+      width: 100%;
+      min-height: 68px;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font: inherit;
+      font-size: 14px;
+      margin-bottom: 12px;
+      resize: vertical;
+    }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 11px 18px;
+      font: inherit;
+      font-size: 14.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn--approve { background: var(--accent); color: #fff; flex: 1 1 240px; }
+    .btn--approve:hover { background: var(--accent-hover); }
+    .btn--reject { background: #fff; color: var(--danger); border-color: #fca5a5; flex: 1 1 220px; }
+    .btn--reject:hover { background: #fef2f2; }
+    .preview-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .vp-btns { display: flex; gap: 6px; }
+    .vp-btn {
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .vp-btn.is-active { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .frame-wrap {
+      background: #cbd5e1;
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      justify-content: center;
+      overflow: hidden;
+    }
+    iframe {
+      width: 100%;
+      height: 74vh;
+      min-height: 520px;
+      border: 0;
+      border-radius: 8px;
+      background: #fff;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+      transition: max-width 0.2s ease;
+    }
+    iframe.is-mobile { max-width: 412px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__brand">EDW Publisher · Приёмка ревизии в 1 клик</div>
+    <div class="topbar__links">
+      <a href="{{ card.urls.preview_url }}" target="_blank" rel="noopener">Открыть превью</a>
+      <a href="{{ card.urls.preview_markdown_url }}" target="_blank" rel="noopener">Markdown (.md)</a>
+      <a href="{{ card.entity.public_url }}" target="_blank" rel="noopener">Боевой URL</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="card">
+      {% if flash_message %}
+        <div class="alert {% if flash_error %}alert--err{% else %}alert--ok{% endif %}">{{ flash_message }}</div>
+      {% endif %}
+
+      <div class="badges">
+        <span class="badge">{{ card.entity.kind }} #{{ card.entity.id }}</span>
+        <span class="badge">Ревизия #{{ revision.pk }} (Rev #{{ revision.revision_number }})</span>
+        <span class="badge badge--{{ revision.state }}">
+          {% if revision.state == 'staged' %}Ожидает утверждения{% elif revision.state == 'applied' %}Опубликовано ✓{% elif revision.state == 'rejected' %}Возвращено на доработку{% else %}{{ revision.state }}{% endif %}
+        </span>
+      </div>
+
+      <h1>{{ card.entity.title }}</h1>
+      <div class="meta">
+        Автор правки: <strong>{{ revision.actor_name }}</strong> ({{ revision.via }}) · Операция: <code>{{ revision.operation }}</code>
+        {% if revision.created_at %} · {{ revision.created_at|date:"d.m.Y H:i" }}{% endif %}
+      </div>
+
+      <div class="diff-box">
+        <div><strong>Сводка изменений:</strong> {{ card.human_diff }}</div>
+        {% if revision.comment %}
+          <div style="margin-top:6px;"><strong>Комментарий:</strong> {{ revision.comment }}</div>
+        {% endif %}
+      </div>
+
+      {% if revision.state == 'staged' %}
+        <form method="post">
+          {% csrf_token %}
+          <textarea name="comment" placeholder="Комментарий редактора (необязательно при публикации; при возврате агенту укажите, что поправить)…"></textarea>
+          <div class="actions">
+            <button type="submit" name="decision" value="approve" class="btn btn--approve">
+              ✓ Утвердить и опубликовать на сайте
+            </button>
+            <button type="submit" name="decision" value="reject" class="btn btn--reject">
+              ↩ Вернуть агенту на доработку
+            </button>
+          </div>
+        </form>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <div class="preview-toolbar">
+        <strong>Живой предпросмотр ревизии</strong>
+        <div class="vp-btns">
+          <button type="button" class="vp-btn is-active" onclick="setVp(false, this)">Десктоп</button>
+          <button type="button" class="vp-btn" onclick="setVp(true, this)">Смартфон (412px)</button>
+        </div>
+      </div>
+      <div class="frame-wrap">
+        <iframe id="rev-frame" src="{{ card.urls.preview_url }}" title="Предпросмотр ревизии"></iframe>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function setVp(mobile, btn) {
+      var fr = document.getElementById("rev-frame");
+      if (fr) fr.classList.toggle("is-mobile", !!mobile);
+      var all = document.querySelectorAll(".vp-btn");
+      for (var i = 0; i < all.length; i++) all[i].classList.toggle("is-active", all[i] === btn);
+    }
+  </script>
+</body>
+</html>
