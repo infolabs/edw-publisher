@@ -43,17 +43,17 @@ Custom project block types can be added at startup via `edw_publisher.blocks.reg
 
 ## 2. Governed MCP Tools (`EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`)
 
-When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **32 domain tools** (plus **2 MCP resources**: `publisher://design-system/catalog` and the interactive SEP-1865 MCP App `ui://edw-publisher/studio.html`) alongside the **11 core `edw_*` tools** (`43` tools total). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
+When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **34 domain tools**, **4 MCP resources** (`ui://edw-publisher/studio.html`, `publisher://design-system/catalog`, `publisher://skills/edw-webmaster`, `publisher://prompts/catalog`), **5 native `MCP Prompts`**, and automatic **`initialize.instructions`** system-prompt guidance alongside the **11 core `edw_*` tools** (`45` tools & `5` resources total with `ui://edw-mcp/analytics.html`). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
 
 | # | MCP Tool Name | Category | Governance & Behavior |
 |---|---|---|---|
-| 1 | `publisher_get_mcp_policy` | Governance | Returns active `mcp_publish_policy` (`draft_only` vs `allow_publish`), effective source (`site_settings` vs `settings`), and allowed states. |
+| 1 | `publisher_get_mcp_policy` | Governance | Returns active `mcp_publish_policy` (`draft_only` vs `allow_publish`), effective source (`site_settings` vs `settings`), active `mcp_profile`, and live `s1_pull_worker` heartbeat telemetry (`online`, `worker`, `decision_chain`). |
 | 2 | `publisher_list_pages` | Site Tree | Lists MPTT `Page` nodes with `url_path`, `layout`, `active` flag, and menu visibility. |
 | 3 | `publisher_get_page` | Site Tree | Fetches full `Page` payload including all typed `ContentBlock` items, `term_ids`, `geo_summary`, and `key_facts`. |
 | 4 | `publisher_upsert_page` | Site Tree | Creates or updates a `Page` and replaces `blocks` atomically (`active=True` allowed only when policy is `allow_publish`). |
 | 5 | `publisher_list_publications` | Newsroom | Filters `Publication` items by FSM `status`, `section_path`, EDW `term`, and full-text `search` with pagination. |
 | 6 | `publisher_get_publication` | Newsroom | Returns full `Publication` metadata, typed `blocks`, authors, `erid` fields, and `EditorialEvent` history. |
-| 7 | `publisher_analyze_draft` | System-One AI | Runs local System-One classification & `semantic_similar(mode="routing")` layout suggestion on draft title/lead/blocks without writing to DB. |
+| 7 | `publisher_analyze_draft` | System-One AI | Runs System-One classification (routing automatically to an online zero-inbound-port `PullWorkerBackend` GPU worker or local HTTP/ONNX sidecar, with instant fallback to `stub`) & `semantic_similar(mode="routing")` layout suggestion on draft title/lead/blocks without writing to DB. |
 | 8 | `publisher_upsert_publication` | Newsroom | Creates or updates a `Publication` (blocks, `term_ids`, `author_ids`, GEO metadata, `erid` fields) respecting `mcp_publish_policy`. |
 | 9 | `publisher_transition_state` | Newsroom FSM | Executes validated FSM transitions (`submit_for_editing`, `send_to_approval`, `publish`, `return_for_revision`, `archive`, `restore_to_draft`). Direct `publish` is blocked under `draft_only`. |
 | 10 | `publisher_render_preview` | Preview & GEO | Mints a cryptographically signed preview URL (`/preview/<token>/` and `/preview/<token>.md`) for unpublished drafts. |
@@ -105,7 +105,10 @@ Every detail, upsert, block-surgery, and `publisher_preflight_check` response al
 |---|---|---|
 | `ui://edw-publisher/studio.html` | `text/html;profile=mcp-app` | Interactive SEP-1865 **`EDW Publisher Studio`** (Desktop/Mobile live preview, block tree, `.md` + Preflight, 1-click revision approval/rollback). |
 | `publisher://design-system/catalog` | `application/json` | Live introspection of all 24 `ContentBlock` JSON schemas, composite section examples, and host CSS theme tokens. |
-| `publisher://skills/edw-webmaster` | `text/markdown` | Turnkey AI webmaster operational playbook (`skills/edw-webmaster/SKILL.md`, also discoverable at repository root `skills/edw-webmaster/SKILL.md` for Claude Code, Antigravity, Cursor, and DSH). |
+| `publisher://skills/edw-webmaster` | `text/markdown` | Turnkey AI webmaster operational playbook (`skills/edw-webmaster/SKILL.md`, bundled inside `edw_publisher/skills/edw-webmaster/SKILL.md` and at repository root `skills/edw-webmaster/SKILL.md` for Claude Code, Antigravity, Cursor, and DeepSeek Harness). |
+| `publisher://prompts/catalog` | `application/json` | Machine-readable catalog of all 5 editorial workflow playbooks with arguments and rendered templates (for MCP harnesses like DeepSeek Harness that expose `resources/read` via `@deepseek-ai/dsh-mcp-resources`). |
+
+During MCP `initialize`, `edw_publisher.mcp_ext` also registers concise role-aware **`instructions`** (`initialize.result.instructions`, `< 3 KB`), which agent harnesses such as DeepSeek Harness (`@deepseek-ai/dsh-mcp-client`) automatically inject into the model's system prompt.
 
 ### Native MCP Prompts (`prompts/list` & `prompts/get`)
 

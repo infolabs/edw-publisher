@@ -260,12 +260,15 @@ Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_
         "EDW_USER": "mcp_editor",
         "EDW_PASSWORD_FILE": "/path/to/mcp_password",
         "EDW_MCP_ALLOW_WRITES": "1",
+        "EDW_MCP_PROFILE": "full",
         "EDW_MCP_EXTENSIONS": "edw_publisher.mcp_ext"
       }
     }
   }
 }
 ```
+
+Set `EDW_MCP_PROFILE` to `full` (`45` tools), `webmaster` (`36` tools), `journalist` (`14` tools), or `analyst` (`14` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
 
 By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and `publisher_transition_state` to keep AI-authored edits in `draft` / `on_editing` / `on_approval` states until a human editor approves them, unless `SiteSettings.mcp_publish_policy` is switched to `allow_publish` in Django Admin.
 
