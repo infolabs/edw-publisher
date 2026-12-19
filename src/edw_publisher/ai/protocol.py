@@ -24,7 +24,49 @@ class Question:
         data: dict[str, Any] = {"type": self.type, "instructions": self.instructions}
         if self.criteria is not None:
             data["criteria"] = self.criteria
+            if self.type == "choice" and isinstance(self.criteria, dict):
+                data["option_order"] = list(self.criteria.keys())
         return data
+
+
+_CANON_STATE_KEYS = ("title", "subtitle", "lead", "text")
+_CANON_CHOICE_ORDERS: dict[str, tuple[str, ...]] = {
+    "spam_class": ("legitimate", "commercial_promo", "flood_gibberish", "toxic_abuse"),
+    "intent": ("project_lead", "news_tip", "appeal_support", "partnership_general"),
+}
+
+
+def canonicalize_s1_payload(state: Any, questions: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Restore deterministic insertion order after PostgreSQL `jsonb` (`(len, alpha)`) storage."""
+    if isinstance(state, dict):
+        c_state: dict[str, Any] = {}
+        for k in _CANON_STATE_KEYS:
+            if k in state:
+                c_state[k] = state[k]
+        for k, v in state.items():
+            if k not in c_state:
+                c_state[k] = v
+    else:
+        c_state = state
+
+    c_questions: dict[str, Any] = {}
+    for qkey, raw_q in (questions or {}).items():
+        if not isinstance(raw_q, dict):
+            c_questions[qkey] = raw_q
+            continue
+        q = dict(raw_q)
+        opt_order = q.pop("option_order", None)
+        crit = q.get("criteria")
+        if q.get("type") == "choice" and isinstance(crit, dict):
+            order = opt_order or _CANON_CHOICE_ORDERS.get(qkey)
+            if order:
+                reordered = {k: crit[k] for k in order if k in crit}
+                for k, v in crit.items():
+                    if k not in reordered:
+                        reordered[k] = v
+                q["criteria"] = reordered
+        c_questions[qkey] = q
+    return c_state, c_questions
 
 
 @dataclass

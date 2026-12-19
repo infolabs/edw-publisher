@@ -58,7 +58,7 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         # Ordered fallback chain of System-One backends: laya_http | laya_onnx | pull_worker | jev | stub
         "decision_chain": ["laya_http", "pull_worker", "stub"],
-        "pull_worker_wait_timeout": 4.5,
+        "pull_worker_wait_timeout": 8.0,
         "pull_worker_heartbeat_ttl": 20,
         "laya_url": "http://127.0.0.1:8911",
         "laya_model": "convaiinnovations/laya-multilingual",

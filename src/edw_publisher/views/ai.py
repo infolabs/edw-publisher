@@ -21,7 +21,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .. import conf, roles
 from ..ai import compiler, resolver, service, structural
-from ..ai.protocol import Answer, DecisionResult
+from ..ai.protocol import Answer, DecisionResult, canonicalize_s1_payload
 from ..blocks.loader import load_blocks
 
 
@@ -147,8 +147,12 @@ def next_job(request):
         state="taken", taken_by=worker_name, updated_at=timezone.now())
     if not updated:
         return JsonResponse({"job": None})
-    return JsonResponse({"job": {"id": job.pk, "state": job.payload["state"],
-                                 "questions": job.payload["questions"]}},
+    c_state, c_questions = canonicalize_s1_payload(
+        job.payload["state"],
+        job.payload["questions"],
+    )
+    return JsonResponse({"job": {"id": job.pk, "state": c_state,
+                                 "questions": c_questions}},
                         json_dumps_params={"ensure_ascii": False})
 
 

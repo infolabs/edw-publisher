@@ -32,6 +32,46 @@ def _http_json(url: str, *, method: str = "GET", headers: dict[str, str] | None 
         return json.loads(resp.read().decode("utf-8"))
 
 
+_CANON_STATE_KEYS = ("title", "subtitle", "lead", "text")
+_CANON_CHOICE_ORDERS: dict[str, tuple[str, ...]] = {
+    "spam_class": ("legitimate", "commercial_promo", "flood_gibberish", "toxic_abuse"),
+    "intent": ("project_lead", "news_tip", "appeal_support", "partnership_general"),
+}
+
+
+def _canonicalize_payload(state: Any, questions: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Undo PostgreSQL `jsonb` key sorting so `state` and `choice` options match training order."""
+    if isinstance(state, dict):
+        c_state: dict[str, Any] = {}
+        for k in _CANON_STATE_KEYS:
+            if k in state:
+                c_state[k] = state[k]
+        for k, v in state.items():
+            if k not in c_state:
+                c_state[k] = v
+    else:
+        c_state = state
+
+    c_questions: dict[str, Any] = {}
+    for qkey, raw_q in (questions or {}).items():
+        if not isinstance(raw_q, dict):
+            c_questions[qkey] = raw_q
+            continue
+        q = dict(raw_q)
+        opt_order = q.pop("option_order", None)
+        crit = q.get("criteria")
+        if q.get("type") == "choice" and isinstance(crit, dict):
+            order = opt_order or _CANON_CHOICE_ORDERS.get(qkey)
+            if order:
+                reordered = {k: crit[k] for k in order if k in crit}
+                for k, v in crit.items():
+                    if k not in reordered:
+                        reordered[k] = v
+                q["criteria"] = reordered
+        c_questions[qkey] = q
+    return c_state, c_questions
+
+
 class SidecarRunner:
     def __init__(self, laya_url: str, model: str = "convaiinnovations/laya-multilingual", timeout: float = 30.0):
         self.laya_url = laya_url.rstrip("/")
@@ -39,14 +79,15 @@ class SidecarRunner:
         self.timeout = timeout
 
     def infer(self, state: Any, questions: dict[str, Any]) -> dict[str, Any]:
+        c_state, c_questions = _canonicalize_payload(state, questions)
         t0 = time.perf_counter()
         out = _http_json(
             f"{self.laya_url}/v1/systemone",
             method="POST",
             payload={
                 "model": self.model,
-                "state": state,
-                "questions": questions,
+                "state": c_state,
+                "questions": c_questions,
                 "deadline_ms": int(self.timeout * 1000),
             },
             timeout=self.timeout + 5.0,
@@ -61,15 +102,42 @@ class SidecarRunner:
 
 
 class InProcessOnnxRunner:
-    def __init__(self, ckpt: str, onnx_path: str, model: str = "convaiinnovations/laya-multilingual"):
+    def __init__(
+        self,
+        ckpt: str,
+        onnx_path: str,
+        model: str = "convaiinnovations/laya-multilingual",
+        threads: int = 8,
+        max_len: int = 384,
+        head_max_len: int = 144,
+    ):
+        import onnxruntime as ort  # type: ignore
         from laya.onnx_agent import ONNXAgent  # type: ignore
 
         self.agent = ONNXAgent(ckpt, onnx_path=onnx_path)
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = max(1, int(threads))
+        self.agent.session = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
         self.model = model
+        self.max_len = max_len
+        self.head_max_len = head_max_len
+        # Warm up ONNX session on startup so the first live request never stalls
+        self.agent.system_one(
+            {"title": "Warmup", "subtitle": "", "lead": "", "text": "Warmup"},
+            {"w": {"type": "noul", "instructions": "Warmup?"}},
+            max_len=max_len,
+            head_max_len=head_max_len,
+        )
 
     def infer(self, state: Any, questions: dict[str, Any]) -> dict[str, Any]:
+        c_state, c_questions = _canonicalize_payload(state, questions)
         t0 = time.perf_counter()
-        res = self.agent.system_one(state, questions)
+        res = self.agent.system_one(
+            c_state,
+            c_questions,
+            max_len=self.max_len,
+            head_max_len=self.head_max_len,
+        )
         ms = round((time.perf_counter() - t0) * 1000, 1)
         answers = res.get("answers", res) if isinstance(res, dict) else {}
         return {
