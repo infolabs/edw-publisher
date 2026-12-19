@@ -78,6 +78,7 @@ _PHONE_ANY_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().\-]{6,18}\d)(?!\w)")
 _LONG_DIGITS_RE = re.compile(r"\b\d{8,20}\b")
 _PLAIN_PERSON_NAME_RE = re.compile(r"^[А-ЯЁA-Z][а-яёa-z\-]{1,30}(?:\s+[А-ЯЁA-Z][а-яёa-z\-]{1,30}){0,2}$")
 _NAME_FIELD_KEYS = frozenset({"name", "fio", "full_name", "fullname", "author", "author_name", "person", "contact_name"})
+_CONTACT_FIELD_KEYS = frozenset({"email", "e_mail", "mail", "phone", "tel", "telephone", "contact", "contacts", " callback"})
 
 # High-precision lexical guards for deterministic stub fallback & extreme spam boosts
 _SPAM_PROMO_STEMS = (
@@ -129,10 +130,10 @@ def build_anonymized_form_state(
         ftype = getattr(spec, "field_type", "text")
         label = getattr(spec, "label", fname)
 
-        if ftype in ("email", "phone", "contact"):
+        key_low = fname.lower().strip()
+        if ftype in ("email", "phone", "contact") or key_low in _CONTACT_FIELD_KEYS:
             continue
 
-        key_low = fname.lower()
         if key_low in _NAME_FIELD_KEYS:
             # Preserve spam payload if a bot stuffed URLs/promo into the Name field; mask normal human names
             if "http" not in val.lower() and "@" not in val and _PLAIN_PERSON_NAME_RE.match(val):
@@ -150,14 +151,14 @@ def build_anonymized_form_state(
         else:
             segments.append(red if ftype == "textarea" else f"{label}: {red}")
 
-    form_title = getattr(form_def, "title", "") or getattr(form_def, "slug", "form")
     lead_str = "; ".join(org_or_subject)[:400]
     body_str = "\n".join(segments)[:4000]
+    # Use a uniform form-agnostic title so Active-Learning traces on one form never create title shortcuts
     return {
-        "title": f"Форма «{form_title}»" + (f" ({page_url})" if page_url else ""),
-        "subtitle": getattr(form_def, "slug", "") or "",
+        "title": "Обращение через веб-форму сайта",
+        "subtitle": "",
         "lead": lead_str,
-        "text": body_str or lead_str or f"Пустая заявка формы {form_title}",
+        "text": body_str or lead_str or "Пустая заявка веб-формы",
     }
 
 

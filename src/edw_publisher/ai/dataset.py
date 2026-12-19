@@ -378,7 +378,9 @@ def export_training_dataset(*, limit: int = 500, only_paired_or_gold: bool = Fal
         q_targets_ft: dict[str, dict[str, Any]] = {}
         pos_ft: list[dict[str, Any]] = []
         gold_ans = getattr(tr, "gold_answers", None) or {}
-        anon_st = getattr(tr, "anonymized_state", None) or {}
+        anon_st = dict(getattr(tr, "anonymized_state", None) or {})
+        anon_st["title"] = "Обращение через веб-форму сайта"
+        anon_st["subtitle"] = ""
         q_map = dict(tr.questions or {})
 
         for qkey, ga in gold_ans.items():

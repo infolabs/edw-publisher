@@ -483,22 +483,34 @@ def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_0
     Product directions are supervised as independent open-world `noul` questions so the model
     learns crisp abstention (`routed_terms = []`) on general HR/partner inquiries, test pings, and spam.
     """
-    product_noul_specs: dict[str, str] = {
-        "osk": "ОСК. Омниканальная система коммуникаций, защищённый корпоративный мессенджер, ВКС и телефония",
-        "jinn": "ДЖИНН. Омниканальная диалоговая система, аналитика обращений граждан и граф знаний",
-        "smi": "СМИ. Веб-порталы для средств массовой информации, редакционный конвейер, фиды и кросспостинг",
-        "gosportaly": "Госпорталы. Официальные сайты министерств, ведомств и муниципалитетов",
-        "portaly-dlya-zastrojshikov": "Порталы для застройщиков. Цифровые витрины объектов недвижимости и девелоперов",
-        "ai_edw": "Агентный ИИ и семантическое ядро EDW. Локальные S1-модели, MCP-инструменты и автоматизация",
+    # Alternate between concise DB term descriptions and extended descriptions so S1 generalizes to any portal taxonomy
+    product_noul_variants: dict[str, tuple[str, str]] = {
+        "osk": (
+            "ОСК. Омниканальная система коммуникаций",
+            "ОСК. Омниканальная система коммуникаций, защищённый корпоративный мессенджер, ВКС и телефония",
+        ),
+        "jinn": (
+            "ДЖИНН. Омниканальная диалоговая система",
+            "ДЖИНН. Омниканальная диалоговая система, аналитика обращений граждан и граф знаний",
+        ),
+        "smi": (
+            "СМИ. Веб-порталы для средств массовой информации",
+            "СМИ. Платформа сетевых СМИ, редакционный конвейер, фиды и кросспостинг",
+        ),
+        "gosportaly": (
+            "Госпорталы",
+            "Госпорталы. Официальные сайты министерств, ведомств и муниципалитетов",
+        ),
+        "portaly-dlya-zastrojshikov": (
+            "Порталы для застройщиков",
+            "Порталы для застройщиков. Цифровые витрины объектов недвижимости и девелоперов",
+        ),
+        "ai_edw": (
+            "Агентный ИИ и семантическое ядро EDW",
+            "Агентный ИИ и семантическое ядро EDW. Локальные S1-модели, MCP-инструменты и автоматизация",
+        ),
     }
-    prod_noul_questions: dict[str, dict[str, Any]] = {
-        slug: {
-            "type": "noul",
-            "instructions": f"В обращении явно запрашивается продукт, решение или тематическое направление «{desc}»?",
-        }
-        for slug, desc in product_noul_specs.items()
-    }
-    prod_opts = list(product_noul_specs.keys())
+    prod_opts = list(product_noul_variants.keys())
 
     templates: list[tuple[str, str, str | None, int, list[str]]] = [
         # (spam_class, intent, product_slug, priority_idx, variants)
@@ -644,6 +656,8 @@ def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_0
                 "Тестовое сообщение! Проверяю как работает спам-фильтр на форме обратной связи, отвечать не нужно.",
                 "Проверка спам фильтра! Это тестовый спам для проверки карантина заявок.",
                 "Тест отправки заявки с сайта, просто проверяем работу кнопки и уведомлений.",
+                "Коллеги, просто проверяю доходят ли уведомления с формы на сайте, не отвечайте.",
+                "Тестируем доставку писем с веб-формы администратором, просьба игнорировать заявку.",
                 "Привет! Просто тест, проверка связи раз-два-три, ничего не нужно.",
                 "Spam test! Checking form anti-spam filter and delivery, please ignore.",
                 "тест",
@@ -756,7 +770,12 @@ def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_0
             for p_slug in supervised_prods:
                 qk = f"t_prod_{p_slug}"
                 is_hit = bool(spam_cls == "legitimate" and p_slug == prod_slug)
-                questions[qk] = prod_noul_questions[p_slug]
+                desc_pair = product_noul_variants[p_slug]
+                chosen_desc = desc_pair[round_idx % len(desc_pair)]
+                questions[qk] = {
+                    "type": "noul",
+                    "instructions": f"В обращении явно запрашивается продукт, решение или тематическое направление «{chosen_desc}»?",
+                }
                 q_targets[qk] = {
                     "type": "noul",
                     "target": [0.02, 0.98] if is_hit else [0.98, 0.02],
@@ -772,8 +791,8 @@ def _build_synthetic_form_triage_records(rng: random.Random, start_id: int = 9_0
                 "target_layout": "form",
                 "label_source": f"form_triage:{spam_cls}",
                 "anchor": {
-                    "title": f"Форма «Обратная связь» ({form_slug})",
-                    "subtitle": form_slug,
+                    "title": "Обращение через веб-форму сайта",
+                    "subtitle": "",
                     "lead": "",
                     "text": txt,
                 },
