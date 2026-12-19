@@ -1841,23 +1841,28 @@ def register_extension(server, client) -> None:
             ),
         )
 
-    # --- Turnkey Webmaster Skill Resource & 5 Native MCP Prompts --------------------
-    skill_md_path = Path(__file__).resolve().parent / "skills" / "edw-webmaster" / "SKILL.md"
-    if hasattr(server, "register_resource") and skill_md_path.is_file():
+    # --- Turnkey Webmaster Skill Resource, Prompts Catalog & Server Instructions ----
+    _skill_candidates = (
+        Path(__file__).resolve().parent / "skills" / "edw-webmaster" / "SKILL.md",
+        Path(__file__).resolve().parents[2] / "skills" / "edw-webmaster" / "SKILL.md",
+    )
+    skill_md_path = next((cand for cand in _skill_candidates if cand.is_file()), None)
+    if hasattr(server, "register_resource") and skill_md_path is not None:
         server.register_resource(ResourceSpec(
             uri="publisher://skills/edw-webmaster",
             name="Навык и регламент ИИ-вебмастера edw-publisher (SKILL.md)",
             description=(
                 "Коробочное руководство для ИИ-агентов по сборке типизированных страниц из 24 блоков, "
-                "профилей CV, видеовитрин 9:16, теневых ревизий Shadow Drafts, диагностике public_reachability (Why-404), "
+                "профилей CV, видеовитрин 9:16, теневых ревизий Shadow Drafts, one-tap приёмки /editorial/review/<token>/, "
+                "семантической перелинковки data-entity-ref, диагностике public_reachability (Why-404), "
                 "GEO 100/100 и мультимодальному Visual QA."
             ),
             mime_type="text/markdown",
-            reader=lambda: skill_md_path.read_text(encoding="utf-8"),
+            reader=lambda _p=skill_md_path: _p.read_text(encoding="utf-8"),
         ))
 
-    if hasattr(server, "register_prompt"):
-        server.register_prompt(PromptSpec(
+    playbooks: list[PromptSpec] = [
+        PromptSpec(
             name="publisher_compose_landing_page",
             title="Собрать или модернизировать продуктовую страницу (Page)",
             description="Пошаговый рецепт сборки адаптивной продуктовой или разделовой страницы из 24 типизированных блоков с проверкой GEO 100/100 и Desktop/Mobile Visual QA.",
@@ -1873,12 +1878,12 @@ def register_extension(server, client) -> None:
                 "1. Вызови `publisher_get_mcp_policy` и `publisher_get_design_system` (используй типизированные блоки `feature_cards`, `comparison_table`, `step_timeline`, `video`, `doc_links`, `datamart_embed`, `faq`, `form_embed` вместо вёрстки сеток в `rich_text`).\n"
                 f"2. Проверь текущее состояние `publisher_get_page(path='{a['target_path']}')` и доступные медиа `publisher_search_media`.\n"
                 "3. Заполни `lead`, `geo_summary` и 3–5 проверяемых `key_facts`; изменения блоков вноси точечно через `publisher_patch_block` / `publisher_insert_block` / `publisher_move_block`.\n"
-                "4. Проверь результат через `publisher_preflight_check` (`preflight_score=100/100`, `geo_score >= 95`, `errors=[]`) и `publisher_visual_snapshot` (`horizontal_overflow: false`).\n"
-                "5. Перед отчётом прочитай `public_reachability`: если страница в черновике или создана `staged`-ревизия (`draft_only`), явно объясни это и передай `recommended_share_url` (`/preview/...`)."
+                "4. При необходимости свяжи упоминания продуктов и участников через `publisher_semantic_gardener` (`apply=true`).\n"
+                "5. Проверь результат через `publisher_preflight_check` (`preflight_score=100/100`, `geo_score >= 95`, `errors=[]`) и `publisher_visual_snapshot` (`horizontal_overflow: false`).\n"
+                "6. Перед отчётом прочитай `public_reachability`: если страница в черновике или создана `staged`-ревизия (`draft_only`), явно объясни это и передай `recommended_share_url` (`/preview/...`) и `approval_review_url` (`/editorial/review/...`)."
             ),
-        ))
-
-        server.register_prompt(PromptSpec(
+        ),
+        PromptSpec(
             name="publisher_onboard_team_member_cv",
             title="Оформить карточку сотрудника и страницу CV (Person)",
             description="Рецепт создания или обновления профиля участника команды / эксперта с умным кадрированием портрета (focal_x/focal_y), фасетами компетенций, блоками CV и диагностикой Why-404.",
@@ -1896,9 +1901,8 @@ def register_extension(server, client) -> None:
                 "3. Создай/обнови метаданные через `publisher_upsert_person` (`name`, `position`, `experience_years`, `headline`, `geo_summary`, `key_facts`, `terms` включая `team` и 3–5 компетенций, `publish=true`) и наполни секции `cv_experience`, `cv_credentials`, `cv_education`.\n"
                 "4. Запусти `publisher_preflight_check` (`100/100`), `publisher_visual_snapshot` и обязательно проверь `public_reachability` (`is_publicly_reachable`, `directory_visible`, `recommended_share_url`), чтобы сразу сообщить человеку: карточка уже видна анонимно или ждёт утверждения по `preview_url`."
             ),
-        ))
-
-        server.register_prompt(PromptSpec(
+        ),
+        PromptSpec(
             name="publisher_release_news_or_case_study",
             title="Выпустить новость, статью или проектный кейс (Publication)",
             description="Рецепт подготовки публикации или кейса с S1 ИИ-предразметкой, привязкой команды проекта, проверкой ОРД/erid, GEO 100/100 и кросспостингом в VK / MAX.",
@@ -1912,13 +1916,12 @@ def register_extension(server, client) -> None:
                 f"(макет: `{a.get('layout') or 'auto'}`, раздел: `{a.get('section_path') or '/'}`).\n\n"
                 "Последовательность шагов:\n"
                 "1. Создай черновик `publisher_upsert_publication` с заполненными `subtitle`, `lead`, `geo_summary`, `key_facts`, `author_ids` (для кейсов — участники «Команды проекта») и типизированными блоками (`figure`/`video`, `metrics_kpi`, `step_timeline`, `faq`, `doc_links`).\n"
-                "2. Запусти `publisher_analyze_draft` для проверки рекомендуемых рубрик EDW и шаблона вёрстки.\n"
+                "2. Запусти `publisher_analyze_draft` (маршрутизируется в живой `S1` ONNX pull-worker при его активности) для проверки рекомендуемых рубрик EDW и шаблона вёрстки.\n"
                 "3. Выполни `publisher_preflight_check` и `publisher_visual_snapshot` (Desktop + Mobile).\n"
-                "4. Продвинь по маршруту `publisher_transition` (с учётом `mcp_publish_policy`), проверь `public_reachability` и при необходимости выполни `publisher_crosspost_sync`."
+                "4. Продвинь по маршруту `publisher_transition_state` (с учётом `mcp_publish_policy`), проверь `public_reachability` и при необходимости выполни `publisher_crosspost_sync`."
             ),
-        ))
-
-        server.register_prompt(PromptSpec(
+        ),
+        PromptSpec(
             name="publisher_surgical_page_edit",
             title="Безопасная точечная правка живой страницы (Shadow Draft / Block Surgery)",
             description="Неразрушающее редактирование одного или нескольких блоков опубликованной страницы, кейса или профиля CV с автоматической теневой ревизией в режиме draft_only.",
@@ -1933,25 +1936,69 @@ def register_extension(server, client) -> None:
                 "1. Получи текущую структуру блоков (`publisher_get_page` / `publisher_get_person` / `publisher_get_publication`) и политику `publisher_get_mcp_policy`.\n"
                 "2. НЕ перезаписывай весь массив `blocks` через `upsert` — примени `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block` или `publisher_delete_block`.\n"
                 "3. Запусти `publisher_preflight_check` (передав `revision_id`, если создана `staged`-ревизия) и `publisher_visual_snapshot`.\n"
-                "4. Сообщи статус из `public_reachability` и дай точную ссылку (`recommended_share_url`)."
+                "4. Сообщи статус из `public_reachability` и дай точную ссылку (`recommended_share_url` / `approval_review_url`)."
             ),
-        ))
-
-        server.register_prompt(PromptSpec(
+        ),
+        PromptSpec(
             name="publisher_portal_geo_and_health_sweep",
-            title="Сводный GEO и технический аудит здоровья портала",
-            description="Экономный (~500 токенов) обход всего сайта: GEO-капсулы, витрины DataMart, тяжёлые медиафайлы, портреты, формы Zero-PII и очередь staged-ревизий.",
+            title="Сводный GEO, семантический граф и технический аудит здоровья портала",
+            description="Экономный (~500 токенов) обход всего сайта: GEO-капсулы, витрины DataMart, тяжёлые медиафайлы, перелинковка data-entity-ref, сверка метрик, формы Zero-PII и очередь staged-ревизий.",
             arguments=[
                 {"name": "auto_fix", "description": "Исправлять ли найденные недочёты GEO сразу ('true'/'false')", "required": False},
             ],
             renderer=lambda a: (
-                "Задача ИИ-вебмастера: провести сводный аудит здоровья портала.\n"
-                "1. Вызови `publisher_site_health_audit` (один компактный Graft-запрос по всей БД).\n"
-                "2. Для объектов из `low_geo_entities`, `datamart_issues` и `media_issues` выполни точечный `publisher_preflight_check`.\n"
+                "Задача ИИ-вебмастера: провести сводный аудит здоровья и семантического графа портала.\n"
+                "1. Вызови `publisher_site_health_audit` (один компактный Graft-запрос по всей БД) и `publisher_semantic_gardener(apply=false)`.\n"
+                "2. Для объектов из `low_geo_entities`, `datamart_issues`, `media_issues` и `metric_conflicts` выполни точечный `publisher_preflight_check`.\n"
                 + (
-                    "3. Исправь выявленные пробелы (`geo_summary`, `key_facts`, сжатие тяжёлых растров в WebP) точечными вызовами и повторно сними `publisher_site_health_audit`."
+                    "3. Исправь выявленные пробелы (`geo_summary`, `key_facts`, перелинковка `data-entity-ref`, сжатие тяжёлых растров в WebP) точечными вызовами и повторно сними `publisher_site_health_audit`."
                     if str(a.get("auto_fix") or "").lower() in ("1", "true", "yes", "да")
                     else "3. Сформируй приоритизированный план исправлений без раскрытия ПДн (`Zero-PII`)."
                 )
             ),
+        ),
+    ]
+
+    if hasattr(server, "register_prompt"):
+        for pb in playbooks:
+            server.register_prompt(pb)
+
+    if hasattr(server, "register_resource"):
+        def _read_prompts_catalog() -> str:
+            sample_args = {
+                "publisher_compose_landing_page": {"target_path": "/sozdaem/smi/", "product_name": "Платформа сетевых СМИ"},
+                "publisher_onboard_team_member_cv": {"full_name": "Имя Фамилия", "position": "Ведущий инженер", "experience_years": "7"},
+                "publisher_release_news_or_case_study": {"title": "Кейс внедрения портала", "layout": "case_study", "section_path": "/sozdaem/osk/"},
+                "publisher_surgical_page_edit": {"target": "/sozdaem/smi/", "change_request": "Обновить блок видео или KPI"},
+                "publisher_portal_geo_and_health_sweep": {"auto_fix": "false"},
+            }
+            items = [
+                {
+                    "name": pb.name,
+                    "title": pb.title,
+                    "description": pb.description,
+                    "arguments": pb.arguments,
+                    "example_playbook": pb.renderer(sample_args.get(pb.name, {})),
+                }
+                for pb in playbooks
+            ]
+            return json.dumps({"count": len(items), "playbooks": items}, ensure_ascii=False, indent=2)
+
+        server.register_resource(ResourceSpec(
+            uri="publisher://prompts/catalog",
+            name="Каталог 5 редакционных плейбуков edw-publisher",
+            description="Готовые пошаговые рецепты сборки страниц, CV, кейсов, хирургии блоков и сводного GEO/граф-аудита (для клиентов MCP с поддержкой resources/read).",
+            mime_type="application/json",
+            reader=_read_prompts_catalog,
         ))
+
+    if hasattr(server, "append_instructions"):
+        active_prof = getattr(server, "profile", "full")
+        server.append_instructions(
+            f"EDW Publisher + Graft MCP (`EDW_MCP_PROFILE={active_prof}`): управляемый контур ИИ-вебмастера и семантической аналитики.\n"
+            "1. ПЕРВЫЙ ШАГ: перед изменением контента вызови `publisher_get_mcp_policy` (режим `allow_publish` vs `draft_only` и статус живого ONNX-воркера `s1_pull_worker`) и при сборке секций сверяйся с `publisher_get_design_system` (24 типизированных блока, включая `video` 9:16 Split Showcase с главами, `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`, `datamart_embed`, `cv_*`). Не верстай многоколоночные сетки сырым HTML внутри `rich_text`.\n"
+            "2. ХИРУРГИЯ БЛОКОВ: для правок существующих страниц/кейсов/CV всегда используй `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block` вместо перезаписи всего массива `blocks`.\n"
+            "3. КОНТРОЛЬ КАЧЕСТВА И WHY-404: после правок запускай `publisher_preflight_check` (цель `100/100`) и мультимодальный `publisher_visual_snapshot` (Desktop + Mobile WebP). Всегда проверяй поле `public_reachability`: если `is_publicly_reachable=false` (например, создана `staged`-ревизия в режиме `draft_only`), явно объясни это пользователю и передай `recommended_share_url` (`/preview/<token>/`) либо карточку one-tap приёмки `/editorial/review/<token>/` через `publisher_manage_approvals`.\n"
+            "4. СЕМАНТИЧЕСКИЙ ГРАФ И ZERO-PII: используй `publisher_semantic_gardener` для безопасной автоперелинковки упоминаний сущностей (`<a data-entity-ref='ID'>`) и поиска расхождений числовых фактов между страницами, `publisher_site_health_audit` — для сводного аудита всего портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм (`publisher_manage_form` возвращает только агрегаты).\n"
+            "5. РЕСУРСЫ MCP: подробный регламент доступен через `publisher://skills/edw-webmaster`, схемы 24 блоков — `publisher://design-system/catalog`, 5 сценарных плейбуков — `publisher://prompts/catalog`, интерактивная студия — `ui://edw-publisher/studio.html`."
+        )
