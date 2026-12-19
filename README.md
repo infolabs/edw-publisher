@@ -6,10 +6,31 @@
 
 Where traditional CMS platforms treat pages and articles as isolated HTML documents with flat tags—and force engineering teams to bolt on external search indices, BI pipelines, social crossposters, CAPTCHA trackers, and custom LLM scrapers—`edw-publisher` builds directly on the **Zero-ETL polymorphic entity, boolean MPTT taxonomy (`OR` / `XOR` / `AND` / `NOT`), and declarative `DataMart` core** of `django-edw`:
 
-1. **Typed Zero-`N+1` Content Blocks & Sandboxed Templates** — 23 validated JSON `ContentBlock` types (`nh3`-sanitized rich text, batch-resolved `data-entity-ref` links that automatically unlink unpublished targets, responsive composite sections `feature_cards` / `comparison_table` / `step_timeline` / `doc_links`, embedded `DataMart` facets, KPIs, FAQs, quotes, polls, forms, and structured CV sections) paired with file-based or sandboxed DB `LayoutTemplate` routing (`template_sandbox.py`) and signed live previews.
+1. **Typed Zero-`N+1` Content Blocks & Sandboxed Templates** — 24 validated JSON `ContentBlock` types (`nh3`-sanitized rich text, batch-resolved `data-entity-ref` links that automatically unlink unpublished targets, responsive composite sections `feature_cards` / `comparison_table` / `step_timeline` / `doc_links`, native HTML5 `video` showcase with `9:16` / `16:9` layouts and clickable chapters, embedded `DataMart` facets, KPIs, FAQs, quotes, polls, forms, and structured CV sections) paired with file-based or sandboxed DB `LayoutTemplate` routing (`template_sandbox.py`) and signed live previews.
 2. **Newsroom FSM, Expert/Team Profiles & Privacy-First Forms** — a 3-tier editorial state machine (`draft → on_editing → on_approval → published` + `archived`, `EditorialEvent` audit trail, ad-marking `erid` compliance), first-class `Person` entities (authors, speakers, AI agents, and print-ready A4 CV pages with automatic WebP square derivatives), zero-PII HMAC polls, and a built-in Form Designer protected by **WebCrypto SHA-256 Micro-Proof-of-Work** anti-spam without third-party tracking cookies by default.
 3. **First-Class GEO (Generative Engine Optimization) & Multi-Channel Syndication** — every published page, article, and person profile automatically exposes a deterministic Markdown mirror (`*.md` and `Accept: text/markdown` with `Vary: Accept`), `/llms.txt` and `/llms-full.txt` indexes, a unified `Schema.org @graph` JSON-LD payload, SSR `.dm-snapshot` + `ItemList` HTML inside React 18 DataMarts, a `0..100` GEO Readiness Auditor, RSS/Yandex News/Dzen/Google News feeds, and a transactional two-way **`Site ⇄ VK / MAX`** outbox with anti-echo webhook protection.
 4. **Local System-One AI Pre-Tagging & Governed MCP Editorial Studio** — compiles the live `django-edw` term tree into structured System-One classification tasks (`XOR → single choice`, `OR → multi-label`, `quality → score`) executable via local ONNX/HTTP sidecars or outbound pull-workers (`edw-publisher-ai-worker`, zero inbound GPU ports), records teacher-student distillation traces (`AIDecisionTrace`), routes optimal layouts via `semantic_similar(mode="routing")`, and extends `edw-mcp` with **32 `publisher_*` MCP tools** (43 tools combined with `django-edw`) plus the interactive **`EDW Publisher Studio` MCP App (`ui://edw-publisher/studio.html`)**, multimodal Desktop/Mobile WebP snapshots (`publisher_visual_snapshot`), granular single-block surgery, `ContentRevision` shadow drafts & 1-click rollback, navigation tree management, and deterministic preflight QA governed at runtime by `draft_only` / `allow_publish`.
+
+---
+
+## Live Demo: Voice-to-Production Editorial Workflow (`02:10`)
+
+[![Live AI-Native Editorial Workflow Demo](docs/assets/ai-agent-demo-showcase.webp)](https://infolabs.ru/sozdaem/smi/#live-ai-demo)
+
+> **▶ [Watch Interactive Chaptered Player on infolabs.ru (Zero-Tracker HTML5, No VPN Required)](https://infolabs.ru/sozdaem/smi/#live-ai-demo)**
+> <!-- Add external mirrors once uploaded: · **[YouTube](https://youtu.be/...)** · **[VK Video](https://vkvideo.ru/...)** -->
+
+Real documentary walkthrough showing how a product manager assigns a task by **voice message from a smartphone**, and an AI webmaster connected to `edw-publisher` via MCP searches internal CV records, builds structured blocks, coordinates portrait approval, diagnoses a `404` / publish-policy gate, and ships a live profile page:
+
+| Timecode | Episode | `edw-publisher` + MCP Contour in Action |
+|---|---|---|
+| **`00:00`** | **01 · Voice Task from Smartphone** | Assigning a new team profile publication in natural language from a mobile messenger |
+| **`00:14`** | **02 · Knowledge Search & 3 Artifacts** | Gathering source resume, structured Markdown/PDF CV, and typed `Person` fields |
+| **`00:36`** | **03 · Layout & Portrait Approval** | Assembling `cv_experience` / `Term` competencies and coordinating WebP photo cropping |
+| **`01:10`** | **04 · Live Verification & `404` Check** | Inspecting live `/komanda/` directory state and publish-policy guardrails |
+| **`01:34`** | **05 · Root-Cause Diagnosis & Publish** | Resolving visibility state and verifying the live card on the production portal |
+| **`01:49`** | **06 · Follow-Up Illustration Task** | Delegating visual asset refinement in the same governed editorial thread |
+| **`02:04`** | **07 · Production Outcome** | Live `Person` card + print-ready CV + `100/100` GEO & `Schema.org` markup |
 
 ---
 
@@ -26,7 +47,7 @@ flowchart LR
     end
 
     subgraph Pub["edw-publisher 0.1.0"]
-        BLK["23 Typed ContentBlocks\nnh3 Sanitizer · Batch Entity-Ref"]
+        BLK["24 Typed ContentBlocks\nnh3 Sanitizer · Batch Entity-Ref"]
         FSM["Editorial FSM & Revisions\nJournalist · Editor · Chief · Shadow Drafts"]
         FRM["Form Designer & Polls\nWebCrypto SHA-256 Micro-PoW"]
         AI["System-One AI & Pull-Worker\nPre-Tagging · Routing · Distillation"]
@@ -52,7 +73,7 @@ flowchart LR
 
 | Subsystem | Capabilities |
 |---|---|
-| **23 Typed `ContentBlock` Types (`edw_publisher.blocks`)** | `rich_text` (`nh3` allowlist sanitizer + trusted `iframe` host check for `rutube`, `vk_video`, `youtube`, `yandex_maps` + batch `data-entity-ref` resolver without `N+1`), `markdown`, `figure`, `gallery`, `file_attachments`, `embed`, `metrics_kpi`, `callout`, `datamart_embed` (`data_mart`, `data_mart_no_tree`, `related`, `ssr_list`), `faq`, `lead_form`, `related_incut`, `official_comment`, `expert_quote`, `poll_embed`, `form_embed`, `cv_experience`, `cv_credentials`, `cv_education`, plus responsive composite sections `feature_cards`, `comparison_table`, `step_timeline`, and `doc_links`. Legacy `django-fluent-contents` and `django-page-builder` layouts migrate cleanly via `import_legacy_alder`. |
+| **24 Typed `ContentBlock` Types (`edw_publisher.blocks`)** | `rich_text` (`nh3` allowlist sanitizer + trusted `iframe` host check for `rutube`, `vk_video`, `youtube`, `yandex_maps` + batch `data-entity-ref` resolver without `N+1`), `markdown`, `figure`, `gallery`, `file_attachments`, `embed`, `video` (native HTML5 `<video>` with `9:16` split showcase & `16:9` stacked layouts, clickable chapter timeline, and `Schema.org VideoObject` + `Clip`), `metrics_kpi`, `callout`, `datamart_embed` (`data_mart`, `data_mart_no_tree`, `related`, `ssr_list`), `faq`, `lead_form`, `related_incut`, `official_comment`, `expert_quote`, `poll_embed`, `form_embed`, `cv_experience`, `cv_credentials`, `cv_education`, plus responsive composite sections `feature_cards`, `comparison_table`, `step_timeline`, and `doc_links`. Legacy `django-fluent-contents` and `django-page-builder` layouts migrate cleanly via `import_legacy_alder`. |
 | **MPTT Page Tree & Sandboxed `LayoutTemplate`** | Hierarchical `PageMixin` (`url_path`, `in_main_menu`, `in_footer`, `is_index`) with file-based layouts or DB-editable Django templates audited by `template_sandbox.py` (blocks dangerous tags/attributes, validates syntax before save, and supports signed live preview). |
 | **Newsroom FSM & Regulatory Compliance (`PublicationMixin`)** | `django-fsm-2` workflow (`draft → on_editing → on_approval → published`, plus `archived` and `return_for_revision` with mandatory comments), 3-tier role permissions (`journalist`, `editor`, `editor_in_chief`), `EditorialEvent` immutable log, cryptographic preview tokens (`/preview/<token>/` and `/preview/<token>.md`), `origin_source` tracking, and Russian advertising-law fields (`is_advertisement`, `erid`, `advertiser_name`, `advertiser_inn`, `ad_contract_ref`). |
 | **`PersonMixin` & Print-Ready Team/Expert CVs** | Unified entity model for editorial authors, quoted experts, service AI agents (`is_ai_agent`), and public team directory cards. Includes experience counters, competency tags via EDW `Term` axes, structured CV blocks, `@media print` A4 PDF layout, and automatic `django-filer` / Pillow WebP square thumbnail normalization (`180 / 240 / 512 px`). |

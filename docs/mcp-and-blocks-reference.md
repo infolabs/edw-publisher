@@ -1,4 +1,4 @@
-# `edw-publisher` Reference: 23 `ContentBlock` Schemas & 32 `publisher_*` MCP Tools
+# `edw-publisher` Reference: 24 `ContentBlock` Schemas & 32 `publisher_*` MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 
@@ -35,6 +35,7 @@ Before rendering, `edw_publisher.blocks.loader` batch-resolves all referenced `d
 | 21 | `comparison_table` | Responsive comparison / specification matrix | `{"title": str, "caption": str, "headers": [str], "rows"*: [{"cells": [str], "highlight": bool}]}` | GFM Markdown pipe table + `has-comparison-table` |
 | 22 | `step_timeline` | Process steps / implementation roadmap | `{"title": str, "subtitle": str, "items"*: [{"step": str, "badge": str, "title"*: str, "text"*: str}]}` | Numbered Markdown timeline + `has-timeline` |
 | 23 | `doc_links` | Document, repository & certificate link card | `{"title": str, "text": str, "items"*: [{"title"*: str, "url": str, "file_id": int, "icon": str, "badge": str}]}` | Batch-resolved Filer/external links + `has-doc-links` |
+| 24 | `video` | Self-hosted HTML5 video & `9:16` / `16:9` chaptered showcase | `{"file_id": int, "video_url": str, "poster_file_id": int, "aspect": "16:9"\|"9:16"\|"4:3"\|"1:1", "layout": "auto"\|"split"\|"stacked", "anchor": str, "badge": str, "title": str, "subtitle": str, "caption": str, "duration": str, "upload_date": str, "chapters": [{"time"*: str, "title"*: str, "note": str}], "youtube_url": str, "vk_url": str, "rutube_url": str, "repo_url": str, "repo_label": str}` | Chaptered Markdown outline + `VideoObject` (`Clip` `hasPart`) + `has-video` |
 
 Custom project block types can be added at startup via `edw_publisher.blocks.registry.register(BlockType(...))`.
 
@@ -70,7 +71,7 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **32 domain tools*
 | 22 | `publisher_delete_block` | Page Studio (Stage 1) | Removes a single block by `block_id` or `position` and re-indexes remaining positions (with rollback snapshot). |
 | 23 | `publisher_list_revisions` | Revisions & Staging | Lists `ContentRevision` history (`applied`, `staged`, `superseded`, `rejected`), `diff_summary`, and signed `/preview/<rev_token>/` URLs. |
 | 24 | `publisher_rollback_revision` | Revisions & Staging | Restores an entity to any historical `revision_id` (or approves/applies a `staged` Shadow Draft under `allow_publish`). |
-| 25 | `publisher_get_design_system` | Design System | Introspects all 23 registered `BlockType` JSON schemas, composite section examples, and host theme CSS tokens (also exposed as MCP resource `publisher://design-system/catalog`). |
+| 25 | `publisher_get_design_system` | Design System | Introspects all 24 registered `BlockType` JSON schemas, composite section examples, and host theme CSS tokens (also exposed as MCP resource `publisher://design-system/catalog`). |
 | 26 | `publisher_preflight_check` | Preflight QA | Server-side deterministic render audit on live entities, drafts, or `revision_id`: checks disk images & `< 250 KB` budgets, internal links, `data-open-form` targets, `DataMart` counts, mobile fixed-width styles, `<h1>`, and `0..100` GEO score. |
 | 27 | `publisher_search_media` | Media / Filer | Searches existing `django-filer` images, logos, and documents by `query`, `folder`, and `kind`, returning `file_id`, dimensions, byte size, and URL. |
 | 28 | `publisher_manage_form` | Forms (Zero-PII) | Lists/inspects `FormDefinition` schemas with aggregated Zero-PII submission & spam counters (`action='list'\|'get'`), or creates/updates form fields (`action='upsert'`) respecting `mcp_publish_policy`. |

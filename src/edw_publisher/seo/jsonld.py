@@ -189,12 +189,75 @@ def faq_page(blocks) -> dict | None:
     return {"@type": "FAQPage", "mainEntity": items} if items else None
 
 
-def videos(blocks) -> list[dict]:
+def videos(blocks, request=None, *, page_url: str = "", default_upload_date: str = "") -> list[dict]:
+    from ..blocks.registry import format_iso_duration, parse_timecode_seconds
+
     out = []
     for b in blocks:
         if b.block_type == "embed" and b.data.get("provider") in ("rutube", "vk_video", "youtube"):
             out.append({"@type": "VideoObject", "name": b.data.get("title") or "Видео",
                         "embedUrl": b.data["url"], "description": b.data.get("caption") or b.data.get("title") or ""})
+        elif b.block_type == "video":
+            d = b.data or {}
+            files_map = getattr(b, "files", None) or {}
+            vf = files_map.get(int(d["file_id"])) if d.get("file_id") else None
+            pf = files_map.get(int(d["poster_file_id"])) if d.get("poster_file_id") else None
+            content_url = (
+                absolute(vf.url, request)
+                if (vf is not None and getattr(vf, "url", ""))
+                else (absolute(d["video_url"], request) if d.get("video_url") else "")
+            )
+            embed_url = d.get("vk_url") or d.get("rutube_url") or d.get("youtube_url") or ""
+            thumb_url = absolute(pf.url, request) if (pf is not None and getattr(pf, "url", "")) else ""
+            node: dict = {
+                "@type": "VideoObject",
+                "name": d.get("title") or (getattr(vf, "name", "") if vf else "") or "Видеодемонстрация",
+                "description": d.get("subtitle") or d.get("caption") or d.get("title") or "Видеодемонстрация",
+            }
+            if content_url:
+                node["contentUrl"] = content_url
+            if embed_url:
+                node["embedUrl"] = embed_url
+            if thumb_url:
+                node["thumbnailUrl"] = thumb_url
+            iso_dur = format_iso_duration(d.get("duration") or "")
+            if iso_dur:
+                node["duration"] = iso_dur
+            up_dt = (d.get("upload_date") or default_upload_date or "").strip()
+            if up_dt:
+                node["uploadDate"] = up_dt
+            chapters = d.get("chapters") or []
+            if chapters:
+                total_sec = None
+                if d.get("duration"):
+                    try:
+                        total_sec = parse_timecode_seconds(str(d["duration"]))
+                    except ValueError:
+                        total_sec = None
+                clips = []
+                anchor = d.get("anchor") or "video"
+                base_clip_url = page_url or content_url
+                for idx, ch in enumerate(chapters):
+                    start_s = int(ch.get("seconds") if ch.get("seconds") is not None else parse_timecode_seconds(ch["time"]))
+                    next_s = None
+                    if idx + 1 < len(chapters):
+                        nxt = chapters[idx + 1]
+                        next_s = int(nxt.get("seconds") if nxt.get("seconds") is not None else parse_timecode_seconds(nxt["time"]))
+                    elif total_sec and total_sec > start_s:
+                        next_s = total_sec
+                    clip: dict = {
+                        "@type": "Clip",
+                        "name": ch["title"],
+                        "startOffset": start_s,
+                    }
+                    if next_s is not None and next_s > start_s:
+                        clip["endOffset"] = next_s
+                    if base_clip_url:
+                        clip["url"] = f"{base_clip_url}#{anchor}&t={start_s}"
+                    clips.append(clip)
+                if clips:
+                    node["hasPart"] = clips
+            out.append(node)
     return out
 
 

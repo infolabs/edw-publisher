@@ -718,12 +718,14 @@ def attach_media(request: HttpRequest) -> JsonResponse:
         raw = base64.b64decode(b64)
     except binascii.Error:
         return _json_error("Некорректный base64 в 'content_base64'.")
-    if len(raw) > 20 * 1024 * 1024:
-        return _json_error("Размер файла превышает лимит 20 МБ.")
-
     kind = str(body.get("kind") or "").lower()
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    is_image = kind == "image" or (not kind and ext in {"jpg", "jpeg", "png", "webp", "gif"})
+    is_video = kind == "video" or (not kind and ext in {"mp4", "webm", "mov"})
+    max_bytes = (50 if is_video else 20) * 1024 * 1024
+    if len(raw) > max_bytes:
+        return _json_error(f"Размер файла превышает лимит {max_bytes // (1024 * 1024)} МБ.")
+
+    is_image = (not is_video) and (kind == "image" or (not kind and ext in {"jpg", "jpeg", "png", "webp", "gif"}))
 
     # Auto-normalize oversized / uncompressed opaque raster images (> 200 KB) to WebP
     if is_image and ext in {"png", "jpg", "jpeg", "bmp", "tiff", "tif"} and len(raw) > 200 * 1024:
@@ -934,18 +936,18 @@ def geo_audit(request: HttpRequest) -> JsonResponse:
             graph_doc = jsonld.graph(
                 jsonld.article(obj, url, authors=authors, image_url=_first_image_url(blocks),
                                about=_term_names(obj), request=request),
-                jsonld.faq_page(blocks), jsonld.videos(blocks), request=request,
+                jsonld.faq_page(blocks), jsonld.videos(blocks, request=request, page_url=url), request=request,
             )
         elif kind == "person":
             comp_names = [t.name for t in _person_competency_terms(obj)]
             graph_doc = jsonld.graph(
                 jsonld.profile_page(obj, url, blocks=blocks, competencies=comp_names, request=request),
-                jsonld.faq_page(blocks), request=request,
+                jsonld.faq_page(blocks), jsonld.videos(blocks, request=request, page_url=url), request=request,
             )
         else:
             graph_doc = jsonld.graph(
                 {"@type": "WebPage", "@id": url + "#webpage", "url": url, "name": obj.title},
-                jsonld.faq_page(blocks), jsonld.videos(blocks), request=request,
+                jsonld.faq_page(blocks), jsonld.videos(blocks, request=request, page_url=url), request=request,
             )
         md = geo.entity_markdown(obj, blocks, url)
         items.append({

@@ -1,0 +1,160 @@
+{% load publisher_tags %}{% with vf=files|file_of:data.file_id pf=files|file_of:data.poster_file_id %}
+<section class="blk blk-video py-4{% if data.layout == 'split' or data.layout != 'stacked' and data.aspect == '9:16' %} blk-video--split{% else %} blk-video--stacked{% endif %} blk-video--aspect-{{ data.aspect|default:'16:9'|cut:':' }}"{% if data.anchor %} id="{{ data.anchor }}"{% endif %} data-edw-video-block aria-label="{{ data.title|default:'Видеодемонстрация' }}">
+  <div class="container">
+    <div class="mk-video-showcase">
+      <div class="mk-video-showcase__grid">
+        <div class="mk-video-showcase__media">
+          <figure class="mk-video-frame mk-video-frame--{{ data.aspect|default:'16:9'|cut:':' }}">
+            <div class="mk-video-frame__viewport">
+              {% if vf or data.video_url %}
+                <video class="mk-video-frame__player" controls playsinline preload="none"{% if pf %}{% if data.aspect == '9:16' %} poster="{{ pf|thumb_url:'720x1280' }}"{% else %} poster="{{ pf|thumb_url:'1280x720' }}"{% endif %}{% endif %} aria-label="{{ data.title|default:'Видео' }}">
+                  <source src="{% if vf %}{{ vf.url }}{% else %}{{ data.video_url }}{% endif %}" type="{% if vf and '.webm' in vf.url|lower or '.webm' in data.video_url|lower %}video/webm{% else %}video/mp4{% endif %}">
+                  Ваш браузер не поддерживает встроенное HTML5-видео. <a href="{% if vf %}{{ vf.url }}{% else %}{{ data.video_url }}{% endif %}">Скачать видеофайл</a>.
+                </video>
+              {% elif data.vk_url %}
+                <iframe src="{{ data.vk_url }}" title="{{ data.title|default:'Видео' }}" loading="lazy" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+              {% elif data.rutube_url %}
+                <iframe src="{% embed_src data %}" title="{{ data.title|default:'Видео' }}" loading="lazy" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+              {% elif data.youtube_url %}
+                <iframe src="{{ data.youtube_url }}" title="{{ data.title|default:'Видео' }}" loading="lazy" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+              {% endif %}
+              {% if data.duration %}
+                <span class="mk-video-frame__duration" aria-label="Длительность {{ data.duration }}">
+                  <i class="fa fa-play" aria-hidden="true"></i> {{ data.duration }}
+                </span>
+              {% endif %}
+            </div>
+            {% if data.caption %}
+              <figcaption class="mk-video-frame__caption">{{ data.caption }}</figcaption>
+            {% endif %}
+          </figure>
+        </div>
+
+        {% if data.title or data.subtitle or data.chapters or data.youtube_url or data.vk_url or data.rutube_url or data.repo_url %}
+        <div class="mk-video-showcase__body">
+          {% if data.badge %}
+            <div class="mk-video-showcase__eyebrow">
+              <span class="mk-badge">{{ data.badge }}</span>
+            </div>
+          {% endif %}
+          {% if data.title %}
+            <h2 class="mk-video-showcase__title">{{ data.title }}</h2>
+          {% endif %}
+          {% if data.subtitle %}
+            <p class="mk-video-showcase__subtitle">{{ data.subtitle }}</p>
+          {% endif %}
+
+          {% if data.chapters %}
+            <div class="mk-video-chapters" aria-label="Эпизоды видеоролика">
+              <div class="mk-video-chapters__header">
+                <span>Навигация по эпизодам</span>
+                <span class="mk-video-chapters__hint">Нажмите для перемотки</span>
+              </div>
+              <ol class="mk-video-chapters__list">
+                {% for ch in data.chapters %}
+                  <li class="mk-video-chapters__item">
+                    <button type="button" class="mk-video-chapter-btn{% if forloop.first %} is-active{% endif %}" data-video-seek="{{ ch.seconds|default:0 }}" data-chapter-index="{{ forloop.counter0 }}">
+                      <span class="mk-video-chapter-btn__num">{{ forloop.counter|stringformat:"02d" }}</span>
+                      <span class="mk-video-chapter-btn__body">
+                        <span class="mk-video-chapter-btn__title">{{ ch.title }}</span>
+                        {% if ch.note %}<span class="mk-video-chapter-btn__note">{{ ch.note }}</span>{% endif %}
+                      </span>
+                      <span class="mk-video-chapter-btn__time">{{ ch.time }}</span>
+                    </button>
+                  </li>
+                {% endfor %}
+              </ol>
+            </div>
+          {% endif %}
+
+          {% if data.youtube_url or data.vk_url or data.rutube_url or data.repo_url %}
+            <div class="mk-video-showcase__links">
+              {% if data.vk_url %}
+                <a class="mk-doc-link" href="{{ data.vk_url }}" target="_blank" rel="noopener noreferrer">
+                  <i class="fa fa-play-circle" aria-hidden="true"></i>
+                  <span>VK Видео</span>
+                </a>
+              {% endif %}
+              {% if data.rutube_url %}
+                <a class="mk-doc-link" href="{{ data.rutube_url }}" target="_blank" rel="noopener noreferrer">
+                  <i class="fa fa-television" aria-hidden="true"></i>
+                  <span>Rutube</span>
+                </a>
+              {% endif %}
+              {% if data.youtube_url %}
+                <a class="mk-doc-link" href="{{ data.youtube_url }}" target="_blank" rel="noopener noreferrer">
+                  <i class="fa fa-youtube-play" aria-hidden="true"></i>
+                  <span>YouTube</span>
+                </a>
+              {% endif %}
+              {% if data.repo_url %}
+                <a class="mk-doc-link" href="{{ data.repo_url }}" target="_blank" rel="noopener noreferrer">
+                  <i class="fa fa-github" aria-hidden="true"></i>
+                  <span>{{ data.repo_label|default:"Открытый репозиторий edw-publisher" }}</span>
+                </a>
+              {% endif %}
+            </div>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+<script>
+(function () {
+  if (window.__edwVideoChaptersInit) return;
+  window.__edwVideoChaptersInit = true;
+
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest ? ev.target.closest("[data-video-seek]") : null;
+    if (!btn) return;
+    var root = btn.closest("[data-edw-video-block]");
+    if (!root) return;
+    var video = root.querySelector("video");
+    if (!video) return;
+    var sec = parseFloat(btn.getAttribute("data-video-seek") || "0");
+    if (isNaN(sec) || sec < 0) sec = 0;
+
+    var allBtns = root.querySelectorAll("[data-video-seek]");
+    for (var i = 0; i < allBtns.length; i++) {
+      allBtns[i].classList.toggle("is-active", allBtns[i] === btn);
+    }
+
+    var applySeek = function () {
+      try { video.currentTime = sec; } catch (e) {}
+      var p = video.play();
+      if (p && typeof p.catch === "function") p.catch(function () {});
+    };
+    if (video.readyState >= 1) {
+      applySeek();
+    } else {
+      video.addEventListener("loadedmetadata", applySeek, { once: true });
+      video.load();
+    }
+    var rect = video.getBoundingClientRect();
+    if (rect.top < 64 || rect.bottom > window.innerHeight) {
+      video.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  });
+
+  document.addEventListener("timeupdate", function (ev) {
+    var video = ev.target;
+    if (!video || video.tagName !== "VIDEO") return;
+    var root = video.closest ? video.closest("[data-edw-video-block]") : null;
+    if (!root) return;
+    var btns = root.querySelectorAll("[data-video-seek]");
+    if (!btns.length) return;
+    var t = video.currentTime || 0;
+    var activeIdx = 0;
+    for (var i = 0; i < btns.length; i++) {
+      var s = parseFloat(btns[i].getAttribute("data-video-seek") || "0");
+      if (t + 0.25 >= s) activeIdx = i;
+    }
+    for (var j = 0; j < btns.length; j++) {
+      btns[j].classList.toggle("is-active", j === activeIdx);
+    }
+  }, true);
+})();
+</script>
+{% endwith %}

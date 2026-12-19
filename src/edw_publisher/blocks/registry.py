@@ -566,6 +566,120 @@ _DOC_LINK_ITEM = {
     "icon": _str(60),
     "badge": _str(120),
 }
+_VIDEO_CHAPTER_ITEM = {
+    "time": _str(16, required=True),
+    "title": _str(255, required=True),
+    "note": _str(500),
+    "seconds": _int(),
+}
+
+
+def parse_timecode_seconds(raw: str) -> int:
+    parts = [p.strip() for p in str(raw or "").strip().split(":")]
+    if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+        raise ValueError(f"некорректный таймкод '{raw}' (ожидается MM:SS или HH:MM:SS)")
+    nums = [int(p) for p in parts]
+    if len(nums) == 2:
+        mm, ss = nums
+        if ss >= 60:
+            raise ValueError(f"секунды в таймкоде '{raw}' должны быть < 60")
+        return mm * 60 + ss
+    hh, mm, ss = nums
+    if mm >= 60 or ss >= 60:
+        raise ValueError(f"минуты/секунды в таймкоде '{raw}' должны быть < 60")
+    return hh * 3600 + mm * 60 + ss
+
+
+def format_iso_duration(raw: str) -> str:
+    if not raw:
+        return ""
+    s = str(raw).strip()
+    if s.upper().startswith("PT"):
+        return s.upper()
+    try:
+        total = parse_timecode_seconds(s)
+    except ValueError:
+        return ""
+    hh, rem = divmod(total, 3600)
+    mm, ss = divmod(rem, 60)
+    out = "PT"
+    if hh:
+        out += f"{hh}H"
+    if mm:
+        out += f"{mm}M"
+    if ss or (not hh and not mm):
+        out += f"{ss}S"
+    return out
+
+
+def _video_post(d: dict) -> dict:
+    has_src = any(
+        d.get(k)
+        for k in ("file_id", "video_url", "youtube_url", "vk_url", "rutube_url")
+    )
+    if not has_src:
+        raise ValueError(
+            "data: укажите хотя бы один источник видео (file_id, video_url, youtube_url, vk_url или rutube_url)"
+        )
+    if d.get("anchor"):
+        d["anchor"] = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(d["anchor"])).strip("-").lower()[:80]
+    for url_key in ("video_url", "youtube_url", "vk_url", "rutube_url", "repo_url"):
+        val = (d.get(url_key) or "").strip()
+        if not val:
+            continue
+        parsed = urlparse(val)
+        if not (val.startswith("/") or parsed.scheme in ("http", "https")):
+            raise ValueError(f"data.{url_key}: разрешены только относительные пути '/' или http(s):// ссылки")
+    if d.get("duration"):
+        # Validate if MM:SS / HH:MM:SS or PT...
+        raw_dur = str(d["duration"]).strip()
+        if not raw_dur.upper().startswith("PT"):
+            parse_timecode_seconds(raw_dur)
+    for idx, ch in enumerate(d.get("chapters") or []):
+        try:
+            ch["seconds"] = parse_timecode_seconds(ch["time"])
+        except ValueError as exc:
+            raise ValueError(f"data.chapters[{idx}].time: {exc}") from exc
+    return d
+
+
+def _video_md(d: dict) -> str:
+    lines: list[str] = []
+    if d.get("title"):
+        lines += [f"## {d['title']}", ""]
+    if d.get("subtitle"):
+        lines += [d["subtitle"], ""]
+    meta_bits: list[str] = []
+    if d.get("duration"):
+        meta_bits.append(f"Длительность: {d['duration']}")
+    if d.get("aspect"):
+        meta_bits.append(f"Формат: {d['aspect']}")
+    if meta_bits:
+        lines += ["*" + " · ".join(meta_bits) + "*", ""]
+    if d.get("chapters"):
+        lines.append("### Эпизоды демонстрации")
+        for ch in d["chapters"]:
+            line = f"- **{ch['time']}** — **{ch['title']}**"
+            if ch.get("note"):
+                line += f": {ch['note']}"
+            lines.append(line)
+        lines.append("")
+    ext_links: list[str] = []
+    if d.get("video_url"):
+        ext_links.append(f"[Прямой видеофайл]({d['video_url']})")
+    if d.get("youtube_url"):
+        ext_links.append(f"[YouTube]({d['youtube_url']})")
+    if d.get("vk_url"):
+        ext_links.append(f"[VK Видео]({d['vk_url']})")
+    if d.get("rutube_url"):
+        ext_links.append(f"[Rutube]({d['rutube_url']})")
+    if d.get("repo_url"):
+        ext_links.append(f"[{d.get('repo_label') or 'Репозиторий'}]({d['repo_url']})")
+    if ext_links:
+        lines += ["Ссылки: " + " · ".join(ext_links), ""]
+    if d.get("caption"):
+        lines.append(f"*{d['caption']}*")
+    return "\n".join(lines).strip()
 
 
 def _comparison_table_post(d: dict) -> dict:
@@ -691,4 +805,46 @@ register(BlockType(
     ).strip(),
     media_ids=lambda d: [it["file_id"] for it in d["items"] if it.get("file_id")],
     shape_terms=("has-doc-links",),
+))
+
+register(BlockType(
+    "video",
+    "Секция: Видеоплеер и демо-витрина",
+    {
+        "file_id": _int(),
+        "video_url": _str(1000),
+        "poster_file_id": _int(),
+        "aspect": _choice(("16:9", "9:16", "4:3", "1:1"), "16:9"),
+        "layout": _choice(("auto", "split", "stacked"), "auto"),
+        "anchor": _str(80),
+        "badge": _str(120),
+        "title": _str(255),
+        "subtitle": _str(2000),
+        "caption": _str(500),
+        "duration": _str(20),
+        "upload_date": _str(32),
+        "chapters": _list(_VIDEO_CHAPTER_ITEM, max_items=30),
+        "youtube_url": _str(500),
+        "vk_url": _str(500),
+        "rutube_url": _str(500),
+        "repo_url": _str(500),
+        "repo_label": _str(120),
+    },
+    to_text=lambda d: "\n".join(
+        part
+        for part in [
+            d.get("title") or "",
+            d.get("subtitle") or "",
+            "\n".join(
+                f"{ch['time']} {ch['title']} {ch.get('note') or ''}".strip()
+                for ch in (d.get("chapters") or [])
+            ),
+            d.get("caption") or "",
+        ]
+        if part
+    ).strip(),
+    to_markdown=_video_md,
+    media_ids=lambda d: [i for i in (d.get("file_id"), d.get("poster_file_id")) if i],
+    shape_terms=("has-video",),
+    post_validate=_video_post,
 ))

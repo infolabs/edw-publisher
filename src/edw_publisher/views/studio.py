@@ -55,6 +55,8 @@ from .public import (
 )
 
 _IMG_TAG_RE = re.compile(r"<img\b([^>]*)>", re.I | re.S)
+_SOURCE_TAG_RE = re.compile(r"<source\b([^>]*)>", re.I | re.S)
+_VIDEO_POSTER_RE = re.compile(r"<video\b[^>]*\bposter=[\"']([^\"']+)[\"']", re.I | re.S)
 _A_HREF_RE = re.compile(r"<a\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*>", re.I | re.S)
 _OPEN_FORM_RE = re.compile(r"\bdata-open-form=[\"']([^\"']+)[\"']", re.I)
 _H1_RE = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.I | re.S)
@@ -595,6 +597,25 @@ DESIGN_SYSTEM_EXAMPLES: dict[str, dict[str, Any]] = {
             ],
         },
     },
+    "video": {
+        "block_type": "video",
+        "data": {
+            "file_id": 100,
+            "poster_file_id": 101,
+            "aspect": "9:16",
+            "layout": "split",
+            "anchor": "live-ai-demo",
+            "badge": "Живая демонстрация · MCP-редактура",
+            "title": "Выпуск материала голосом через ИИ-агента",
+            "subtitle": "Демонстрация полного цикла: голосовая постановка задачи, сборка черновика, согласование портрета и публикация.",
+            "duration": "02:10",
+            "chapters": [
+                {"time": "00:00", "title": "Задача голосом", "note": "Постановка задачи с телефона"},
+                {"time": "00:36", "title": "Вёрстка и согласование фото", "note": "Подготовка карточки в EDW"},
+            ],
+            "repo_url": "https://github.com/infolabs/edw-publisher",
+        },
+    },
 }
 
 
@@ -775,6 +796,23 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
     if missing_alt:
         warnings.append(f"Найдено изображений с пустым атрибутом alt: {missing_alt}.")
 
+    # 2b. Video <source> & poster existence on disk
+    for m_src in _SOURCE_TAG_RE.finditer(scope_html):
+        sm = _ATTR_SRC_RE.search(m_src.group(1))
+        if sm and media_root:
+            v_path = urlparse(sm.group(1).strip()).path or ""
+            if v_path.startswith(media_url):
+                v_rel = v_path[len(media_url):].lstrip("/")
+                if not (media_root / v_rel).is_file():
+                    errors.append(f"Отсутствует видеофайл на диске: {v_path}")
+    for p_src in _VIDEO_POSTER_RE.findall(scope_html):
+        if media_root:
+            p_path = urlparse(p_src.strip()).path or ""
+            if p_path.startswith(media_url):
+                p_rel = p_path[len(media_url):].lstrip("/")
+                if not (media_root / p_rel).is_file():
+                    errors.append(f"Отсутствует постер видео на диске: {p_path}")
+
     # 3. Internal links & modal form triggers
     checked_links = 0
     seen_hrefs: set[str] = set()
@@ -911,6 +949,8 @@ def search_media(request: HttpRequest) -> JsonResponse:
     if kind == "file":
         img_ids = FilerImage.objects.values_list("pk", flat=True)
         qs = qs.exclude(pk__in=img_ids)
+    elif kind == "video":
+        qs = qs.filter(original_filename__iregex=r"\.(mp4|webm|mov)$")
     if query:
         qs = qs.filter(
             Q(name__icontains=query)
@@ -929,9 +969,11 @@ def search_media(request: HttpRequest) -> JsonResponse:
             exists_disk = bool(f.file and f.file.storage.exists(f.file.name))
         except Exception:
             exists_disk = False
+        fname_low = (f.original_filename or f.name or "").lower()
+        is_vid = (not is_img) and fname_low.endswith((".mp4", ".webm", ".mov"))
         results.append({
             "file_id": f.pk,
-            "kind": "image" if is_img else "file",
+            "kind": "image" if is_img else ("video" if is_vid else "file"),
             "name": f.name or f.original_filename or f"#{f.pk}",
             "original_filename": f.original_filename or "",
             "folder": f.folder.name if f.folder_id else "",

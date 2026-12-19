@@ -86,6 +86,10 @@ def _first_image_url(blocks):
             f = b.files.get(b.data["items"][0]["file_id"])
             if f:
                 return f.url
+        if b.block_type == "video" and b.data.get("poster_file_id"):
+            pf = b.files.get(b.data["poster_file_id"])
+            if pf:
+                return pf.url
     return ""
 
 
@@ -150,11 +154,13 @@ def publication_context(request, pub, preview: bool = False, *, blocks_override=
         .first()
     ) or ""
     article_type = conf.get("ARTICLE_TYPE") or "Article"
+    up_iso = pub.published_at.isoformat() if getattr(pub, "published_at", None) else ""
     graph = jsonld.graph(
         jsonld.breadcrumbs(crumbs, request),
         jsonld.article(pub, url, article_type=article_type, authors=authors, image_url=effective_og, about=about,
                        request=request),
-        jsonld.faq_page(blocks), jsonld.videos(blocks), jsonld.quotations(blocks, request=request),
+        jsonld.faq_page(blocks), jsonld.videos(blocks, request=request, page_url=url, default_upload_date=up_iso),
+        jsonld.quotations(blocks, request=request),
         request=request,
     )
     return {
@@ -196,11 +202,13 @@ def page_context(request, page, *, blocks_override=None) -> dict:
     page_has_h1 = any("<h1" in str(b.data.get("html", "")).lower() for b in blocks)
     url = absolute(page.path, request)
     crumbs = [(p.menu_title or p.title, p.path) for p in page.breadcrumbs]
+    page_up_iso = page.updated_at.isoformat() if getattr(page, "updated_at", None) else ""
     nodes = [jsonld.breadcrumbs(crumbs, request) if not page.is_home else None,
              {"@type": "WebPage", "@id": url + "#webpage", "url": url, "name": page.seo_title or page.title,
               "description": page.meta_description or page.lead, "inLanguage": "ru-RU",
               "isPartOf": {"@id": absolute("/", request).rstrip("/") + "/#website"}},
-             jsonld.faq_page(blocks), jsonld.videos(blocks)]
+             jsonld.faq_page(blocks),
+             jsonld.videos(blocks, request=request, page_url=url, default_upload_date=page_up_iso)]
     return {
         **base_context(request),
         "object": page, "page": page, "blocks": blocks, "breadcrumbs": crumbs, "canonical_url": url,
@@ -288,12 +296,14 @@ def person_context(request, person, preview: bool = False, *, blocks_override=No
             og_photo_url = ""
     effective_img = og_photo_url or _first_image_url(blocks)
 
+    per_up_iso = person.updated_at.isoformat() if getattr(person, "updated_at", None) else ""
     graph = jsonld.graph(
         jsonld.breadcrumbs(crumbs, request),
         jsonld.profile_page(
             person, url, blocks=blocks, competencies=comp_names, image_url=effective_img, request=request
         ),
         jsonld.faq_page(blocks),
+        jsonld.videos(blocks, request=request, page_url=url, default_upload_date=per_up_iso),
         request=request,
     )
     meta_desc = (

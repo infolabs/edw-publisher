@@ -584,9 +584,9 @@ def register_extension(server, client) -> None:
         name="publisher_attach_media",
         title="Загрузить медиафайл в Filer или задать точку фокуса портрета",
         description=(
-            "Загружает изображение/документ (base64, до 20 МБ, с автоконвертацией тяжёлых растров в WebP) в django-filer "
-            "или обновляет умную точку фокуса кадрирования (`focal_x`, `focal_y` в диапазоне 0..1 → `subject_location`) "
-            "для существующего `file_id` без повторной загрузки файла."
+            "Загружает изображение/документ (base64, до 20 МБ, с автоконвертацией тяжёлых растров в WebP) или видеоролик "
+            "(MP4/WebM до 50 МБ) в django-filer, либо обновляет умную точку фокуса кадрирования "
+            "(`focal_x`, `focal_y` в диапазоне 0..1 → `subject_location`) для существующего `file_id` без повторной загрузки файла."
         ),
         input_schema={
             "type": "object",
@@ -594,7 +594,7 @@ def register_extension(server, client) -> None:
                 "file_id": {"type": "integer", "description": "ID существующего изображения Filer для обновления focal_x/focal_y."},
                 "filename": {"type": "string"},
                 "content_base64": {"type": "string"},
-                "kind": {"type": "string", "enum": ["image", "file"]},
+                "kind": {"type": "string", "enum": ["image", "file", "video"]},
                 "folder": {"type": "string"},
                 "title": {"type": "string"},
                 "alt": {"type": "string"},
@@ -1239,13 +1239,13 @@ def register_extension(server, client) -> None:
     server.register_tool(ToolSpec(
         name="publisher_search_media",
         title="Поиск изображений и документов в медиатеке Filer",
-        description="Ищет существующие изображения, логотипы, портреты и PDF-документы в `django-filer` по названию, папке и типу (`image` / `file` / `all`), возвращая `file_id`, размеры в пикселях/КБ и URL.",
+        description="Ищет существующие изображения, видеоролики (MP4/WebM), логотипы, портреты и PDF-документы в `django-filer` по названию, папке и типу (`image` / `video` / `file` / `all`), возвращая `file_id`, размеры в пикселях/КБ и URL.",
         input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "folder": {"type": "string"},
-                "kind": {"type": "string", "enum": ["all", "image", "file"]},
+                "kind": {"type": "string", "enum": ["all", "image", "file", "video"]},
                 "limit": {"type": "integer"},
             },
         },
