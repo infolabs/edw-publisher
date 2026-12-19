@@ -740,18 +740,6 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
         inlines.extend(edw_entity_inlines())
         return inlines
 
-    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
-        context["publisher_entity_kind"] = "page"
-        if obj is not None:
-            is_live = bool(obj.is_published and obj.active)
-            context["publisher_is_live"] = is_live
-            context["publisher_preview_url"] = preview_url(obj)
-            context["publisher_preview_md_url"] = preview_markdown_url(obj)
-            context["publisher_live_url"] = obj.path or "/"
-            live_md = "/index.md" if (obj.path or "/") == "/" else (obj.path or "").rstrip("/") + ".md"
-            context["publisher_md_url"] = live_md if is_live else preview_markdown_url(obj)
-        return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
-
 
 class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
     show_in_index = True
