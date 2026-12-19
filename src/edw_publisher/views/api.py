@@ -103,6 +103,148 @@ def _parse_json(request: HttpRequest) -> dict[str, Any]:
     return data
 
 
+def diagnose_public_reachability(
+    kind: str,
+    obj: Any,
+    request: HttpRequest | None = None,
+    *,
+    check_db: bool = True,
+) -> dict[str, Any]:
+    """Deterministic anonymous HTTP reachability & 'Why 404' diagnosis for Page, Person, and Publication."""
+    now = timezone.now()
+    reasons: list[dict[str, str]] = []
+    notes: list[str] = []
+    public_url = ""
+    prev_url = ""
+    directory_visible: bool | None = None
+
+    if kind == "page":
+        public_url = absolute(obj.path, request)
+        prev_url = absolute(page_preview_url(obj), request)
+        if not getattr(obj, "active", True):
+            reasons.append({
+                "code": "inactive_entity",
+                "message": "Страница деактивирована в EDW (active=False) — публичный URL возвращает HTTP 404.",
+            })
+        if not getattr(obj, "is_published", False):
+            reasons.append({
+                "code": "unpublished_draft",
+                "message": "Страница сохранена как черновик (is_published=False, например из-за политики draft_only) — публичный URL возвращает HTTP 404.",
+            })
+        if not getattr(obj, "in_navigation", True) and not getattr(obj, "is_home", False):
+            notes.append("Страница скрыта из главного меню (in_navigation=False), но доступна по прямой ссылке при публикации.")
+
+    elif kind == "person":
+        public_url = absolute(obj.get_detail_url(), request)
+        prev_url = absolute(person_preview_url(obj), request)
+        if getattr(obj, "is_anonymous", False) or getattr(obj, "is_service_agent", False):
+            reasons.append({
+                "code": "service_or_anonymous_person",
+                "message": "Сервисная или анонимная учётная запись персоны скрыта из публичного роутера CV (HTTP 404).",
+            })
+        if not getattr(obj, "active", True):
+            reasons.append({
+                "code": "inactive_entity",
+                "message": "Профиль деактивирован в EDW (active=False) — публичный URL возвращает HTTP 404.",
+            })
+        if not getattr(obj, "slug", ""):
+            reasons.append({
+                "code": "missing_slug",
+                "message": "У персоны не задан slug — публичная страница CV недоступна (HTTP 404).",
+            })
+        if not getattr(obj, "is_published", False):
+            reasons.append({
+                "code": "unpublished_draft",
+                "message": "Профиль CV находится в черновиках (is_published=False, например отложен политикой draft_only) — публичный URL возвращает HTTP 404.",
+            })
+        if check_db and getattr(obj, "pk", None):
+            has_group = obj.terms.filter(active=True, path__startswith="person-group/").exists()
+            directory_visible = (len(reasons) == 0) and has_group
+            if len(reasons) == 0 and not has_group:
+                notes.append(
+                    "Страница CV открывается по прямой ссылке (HTTP 200), но у персоны нет термина из ветки person-group/* "
+                    "(например 'team'), поэтому карточка не отображается в общей витрине команды."
+                )
+
+    else:  # publication
+        public_url = absolute(obj.get_detail_url(), request)
+        prev_url = absolute(preview_url(obj), request)
+        if not getattr(obj, "active", True):
+            reasons.append({
+                "code": "inactive_entity",
+                "message": "Публикация деактивирована в EDW (active=False) — публичный URL возвращает HTTP 404.",
+            })
+        st = str(getattr(obj, "status", "") or "")
+        if st != "published":
+            reasons.append({
+                "code": f"fsm_status_{st or 'unknown'}",
+                "message": f"Статус публикации в конвейере FSM — '{st}' (не 'published'), поэтому публичный URL возвращает HTTP 404.",
+            })
+        pub_at = getattr(obj, "publish_at", None)
+        if pub_at is not None and pub_at > now:
+            reasons.append({
+                "code": "scheduled_in_future",
+                "message": f"Отложенный выход: время publish_at ({pub_at.isoformat()}) ещё не наступило — до него публичный URL возвращает HTTP 404.",
+            })
+        unpub_at = getattr(obj, "unpublish_at", None)
+        if unpub_at is not None and unpub_at <= now:
+            reasons.append({
+                "code": "expired_unpublish_at",
+                "message": f"Срок публикации истёк (unpublish_at={unpub_at.isoformat()}) — публичный URL возвращает HTTP 404.",
+            })
+
+    has_staged = False
+    staged_rev_id = None
+    staged_prev_url = None
+    if check_db and getattr(obj, "pk", None):
+        Rev = revisions.revision_model()
+        if Rev is not None:
+            srev = (
+                Rev.objects.filter(entity_id=obj.pk, state="staged")
+                .order_by("-revision_number", "-id")
+                .first()
+            )
+            if srev is not None:
+                has_staged = True
+                staged_rev_id = srev.pk
+                staged_prev_url = revisions.serialize_revision(srev, request).get("preview_url")
+
+    is_reachable = len(reasons) == 0
+    http_status = 200 if is_reachable else 404
+    if not is_reachable:
+        rec_url = staged_prev_url or prev_url
+        reason_txt = " ".join(r["message"] for r in reasons)
+        summary = f"HTTP 404 для анонимных посетителей: {reason_txt} Для проверки передайте пользователю подписанный preview_url."
+    elif has_staged:
+        rec_url = staged_prev_url or prev_url
+        summary = (
+            f"HTTP 200 OK (опубликована предыдущая версия), но последние правки ожидают утверждения в теневой ревизии "
+            f"#{staged_rev_id} (draft_only) — для приёмки новых правок используйте preview_url ревизии."
+        )
+    else:
+        rec_url = public_url
+        summary = "HTTP 200 OK — материал опубликован и открывается для анонимных посетителей."
+        if notes:
+            summary += " " + " ".join(notes)
+
+    out: dict[str, Any] = {
+        "is_publicly_reachable": is_reachable,
+        "anonymous_http_status": http_status,
+        "public_url": public_url,
+        "preview_url": prev_url,
+        "recommended_share_url": rec_url,
+        "has_pending_staged_revision": has_staged,
+        "pending_staged_revision_id": staged_rev_id,
+        "staged_preview_url": staged_prev_url,
+        "reasons": reasons,
+        "notes": notes,
+        "summary": summary,
+    }
+    if directory_visible is not None:
+        out["directory_visible"] = directory_visible
+    return out
+
+
 def _serialize_pub(pub, request: HttpRequest, include_blocks: bool = False) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": pub.pk,
@@ -136,6 +278,7 @@ def _serialize_pub(pub, request: HttpRequest, include_blocks: bool = False) -> d
         "terms": list(pub.terms.values("id", "slug", "name", "path")),
         "available_transitions": editorial.available_transitions(pub, request.user, via="mcp"),
         "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
+        "public_reachability": diagnose_public_reachability("publication", pub, request, check_db=include_blocks),
     }
     if include_blocks:
         Block = _model("BLOCK_MODEL")
@@ -338,7 +481,7 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
                             "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
                             "publish_deferred_by_policy": "draft_only",
                             "revision": revisions.serialize_revision(srev, request),
-                            "publication": _serialize_pub(pub, request, include_blocks=False),
+                            "publication": _serialize_pub(pub, request, include_blocks=True),
                         }, status=202)
                     return _json_error(
                         "Редактирование опубликованных материалов запрещено текущей политикой MCP (draft_only). "
@@ -488,6 +631,7 @@ def _serialize_page(page, request: HttpRequest, include_blocks: bool = False) ->
         "layout_key": page.layout_key,
         "terms": list(page.terms.values("id", "slug", "name", "path")),
         "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
+        "public_reachability": diagnose_public_reachability("page", page, request, check_db=include_blocks),
     }
     if include_blocks:
         Block = _model("BLOCK_MODEL")
@@ -593,7 +737,7 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
                         "mcp_publish_policy": policy,
                         "publish_deferred_by_policy": "draft_only",
                         "revision": revisions.serialize_revision(srev, request),
-                        "page": _serialize_page(page, request, include_blocks=False),
+                        "page": _serialize_page(page, request, include_blocks=True),
                     }, status=202)
                 return _json_error(
                     "Политика MCP draft_only запрещает прямое изменение опубликованной страницы. "
@@ -1033,6 +1177,7 @@ def _serialize_person(person, request: HttpRequest, include_blocks: bool = False
         "preview_url": absolute(person_preview_url(person), request),
         "terms": list(person.terms.values("id", "slug", "name", "path")),
         "mcp_publish_policy": editorial.effective_mcp_publish_policy(request.user),
+        "public_reachability": diagnose_public_reachability("person", person, request, check_db=include_blocks),
     }
     if include_blocks:
         Block = _model("BLOCK_MODEL")
@@ -1156,7 +1301,7 @@ def upsert_person(request: HttpRequest) -> JsonResponse:
                             "mcp_publish_policy": policy,
                             "publish_deferred_by_policy": "draft_only",
                             "revision": revisions.serialize_revision(srev, request),
-                            "person": _serialize_person(person, request, include_blocks=False),
+                            "person": _serialize_person(person, request, include_blocks=True),
                         }, status=202)
                     return _json_error(
                         "Политика MCP draft_only запрещает прямое изменение опубликованного профиля CV. "

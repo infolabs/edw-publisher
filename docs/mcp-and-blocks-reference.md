@@ -79,3 +79,27 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **32 domain tools*
 | 30 | `publisher_visual_snapshot` | Multimodal QA (Stage 2) | Renders live pages, drafts, or `staged` revisions via signed `/preview/` in headless Chromium at Desktop (`1440×900`) & Mobile (`430×932` iPhone 15 Pro Max) viewports, returning WebP `ImageContent` screenshots + `scrollWidth` overflow checks + deterministic `preflight` diagnostics. |
 | 31 | `publisher_manage_navigation` | Navigation Tree (Stage 2) | Reads the full `Page` hierarchy (`action='tree'`) or mutates global menu structure (`reorder`, `update` `menu_title`/`in_navigation`/`in_sitemaps`, and `reparent` with automatic URL cascade, 301 `legacy_url` preservation, and `Publication.section_path` sync, gated by `allow_publish`). |
 | 32 | `publisher_site_health_audit` | Graft Health (Stage 2) | Single-call (~500 tokens) portal-wide database sweep aggregating `0..100` `health_score`, average GEO score & low-GEO entities, empty/inactive embedded `DataMart`s, missing/oversized Filer assets & portraits, Zero-PII form delivery errors, and pending `staged` revisions. |
+
+Every detail, upsert, block-surgery, and `publisher_preflight_check` response also includes a deterministic **`public_reachability`** diagnostic block (`is_publicly_reachable`, `anonymous_http_status: 200 | 404`, `reasons`, `has_pending_staged_revision`, `directory_visible`, and `recommended_share_url`) so AI agents never hand an unpublished `404` URL to human reviewers without explanation.
+
+---
+
+## 3. Built-In MCP Resources, Agent Skill Pack & Native MCP Prompts
+
+### MCP Resources (`resources/list` & `resources/read`)
+
+| URI | MIME Type | Purpose |
+|---|---|---|
+| `ui://edw-publisher/studio.html` | `text/html;profile=mcp-app` | Interactive SEP-1865 **`EDW Publisher Studio`** (Desktop/Mobile live preview, block tree, `.md` + Preflight, 1-click revision approval/rollback). |
+| `publisher://design-system/catalog` | `application/json` | Live introspection of all 24 `ContentBlock` JSON schemas, composite section examples, and host CSS theme tokens. |
+| `publisher://skills/edw-webmaster` | `text/markdown` | Turnkey AI webmaster operational playbook (`skills/edw-webmaster/SKILL.md`, also discoverable at repository root `skills/edw-webmaster/SKILL.md` for Claude Code, Antigravity, Cursor, and DSH). |
+
+### Native MCP Prompts (`prompts/list` & `prompts/get`)
+
+| Prompt Name | Arguments (`*` = required) | Editorial Workflow Recipe |
+|---|---|---|
+| `publisher_compose_landing_page` | `target_path`*, `product_name`*, `goal` | Assemble or modernize a `Page` using typed composite blocks (`feature_cards`, `comparison_table`, `step_timeline`, `video`, `doc_links`, `datamart_embed`), `Preflight 100/100`, and Desktop/Mobile Visual QA. |
+| `publisher_onboard_team_member_cv` | `full_name`*, `position`*, `experience_years` | Onboard or update a `Person` profile & print-ready CV with `focal_x`/`focal_y` portrait cropping, competency terms, CV blocks, and `public_reachability` (`Why-404` & `directory_visible`) verification. |
+| `publisher_release_news_or_case_study` | `title`*, `layout`, `section_path` | Draft a `Publication`, run System-One `publisher_analyze_draft`, verify `Preflight` + Visual QA, advance FSM transitions, and optionally crosspost to `VK / MAX`. |
+| `publisher_surgical_page_edit` | `target`*, `change_request`* | Non-destructive single-block surgery (`publisher_patch_block` / `insert` / `move` / `delete`) with automatic `staged` Shadow Draft revision under `draft_only`. |
+| `publisher_portal_geo_and_health_sweep` | `auto_fix` | Low-token (`~500` tokens) portal-wide Graft health & GEO sweep (`publisher_site_health_audit` → targeted `publisher_preflight_check` & Zero-PII remediation). |

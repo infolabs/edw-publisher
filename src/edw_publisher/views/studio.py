@@ -40,6 +40,7 @@ from .api import (
     _serialize_page,
     _serialize_person,
     _serialize_pub,
+    diagnose_public_reachability,
     editorial_api,
 )
 from .public import (
@@ -233,6 +234,7 @@ def _apply_or_stage_blocks(
                 "operation_detail": op_meta,
                 "mcp_publish_policy": policy,
                 "publish_deferred_by_policy": "draft_only",
+                "public_reachability": diagnose_public_reachability(kind, obj, request, check_db=True),
                 "revision": revisions.serialize_revision(srev, request),
                 "staged_blocks": srev.snapshot.get("blocks") or [],
             },
@@ -282,6 +284,7 @@ def _apply_or_stage_blocks(
             kind, obj, updated_blocks, user=request.user, operation=operation, comment=comment
         )
 
+    serialized = _serialize_target(kind, obj, request, include_blocks=True)
     return _json_ok(
         {
             "staged": False,
@@ -291,7 +294,8 @@ def _apply_or_stage_blocks(
             "operation_detail": op_meta,
             "mcp_publish_policy": policy,
             "revision_id": rev.pk if rev is not None else None,
-            kind: _serialize_target(kind, obj, request, include_blocks=True),
+            "public_reachability": serialized.get("public_reachability"),
+            kind: serialized,
         }
     )
 
@@ -916,6 +920,7 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
         "entity_kind": kind,
         "entity_id": obj.pk,
         "revision_id": revision_obj.pk if revision_obj is not None else None,
+        "public_reachability": diagnose_public_reachability(kind, obj, request, check_db=True),
         "errors": errors,
         "warnings": warnings,
         "metrics": {

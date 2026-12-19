@@ -73,4 +73,4 @@ where = ["src"]
 include = ["edw_publisher*"]
 
 [tool.setuptools.package-data]
-edw_publisher = ["templates/**/*", "static/**/*", "locale/**/*", "ui/**/*"]
+edw_publisher = ["templates/**/*", "static/**/*", "locale/**/*", "ui/**/*", "skills/**/*"]

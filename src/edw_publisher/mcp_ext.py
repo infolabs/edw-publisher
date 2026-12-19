@@ -38,9 +38,17 @@ STUDIO_UI_META: dict[str, Any] = {
 }
 
 try:
-    from edw_mcp.protocol import ResourceSpec, ToolResult, ToolSpec, clamp_model_text
+    from edw_mcp.protocol import PromptSpec, ResourceSpec, ToolResult, ToolSpec, clamp_model_text
     from edw_mcp.telemetry import compute_graft_telemetry, format_telemetry_footer
 except ImportError:  # pragma: no cover — fallback when loaded outside edw-mcp host venv
+    @dataclass
+    class PromptSpec:  # type: ignore[no-redef]
+        name: str
+        title: str
+        description: str
+        renderer: Callable[[dict[str, Any]], str | list[dict[str, Any]]]
+        arguments: list[dict[str, Any]] | None = None
+
     @dataclass
     class ResourceSpec:  # type: ignore[no-redef]
         uri: str
@@ -411,8 +419,10 @@ def register_extension(server, client) -> None:
         body = (
             f"{verb} публикация `#{pub['id']}` — **{pub['title']}** (`policy={payload.get('mcp_publish_policy')}`)\n"
             f"- Статус: `{pub['status']}` · Шаблон: `{pub['effective_layout']}`{deferred_note}\n"
+            f"- Публичная доступность: `{(pub.get('public_reachability') or {}).get('summary', '')}`\n"
+            f"- Рекомендуемая ссылка для отправки: `{(pub.get('public_reachability') or {}).get('recommended_share_url') or pub['preview_url']}`\n"
             f"- Подписанный предпросмотр: {pub['preview_url']}\n"
-            f"- Боевой URL после публикации: {pub['url']}"
+            f"- Боевой URL: {pub['url']}"
         )
         return _wrap(body, payload, raw, rest_calls=6)
 
@@ -526,7 +536,8 @@ def register_extension(server, client) -> None:
         body = (
             f"Страница `#{page['id']}` **{page['title']}** "
             f"(`{page['path']}`, `published={page['is_published']}`, `policy={payload.get('mcp_publish_policy')}`{deferred_note})\n"
-            f"- Предпросмотр: {page.get('preview_url', page['url'])}"
+            f"- Публичная доступность: `{(page.get('public_reachability') or {}).get('summary', '')}`\n"
+            f"- Рекомендуемая ссылка: `{(page.get('public_reachability') or {}).get('recommended_share_url') or page.get('preview_url', page['url'])}`"
         )
         return _wrap(body, payload, raw, rest_calls=4)
 
@@ -864,6 +875,8 @@ def register_extension(server, client) -> None:
         )
         body = (
             f"{verb} персона `#{p['id']}` — **{p['name']}** (`slug={p['slug']}`, `is_published={p['is_published']}`, `policy={payload.get('mcp_publish_policy')}`){deferred_note}\n"
+            f"- Публичная доступность: `{(p.get('public_reachability') or {}).get('summary', '')}`\n"
+            f"- Рекомендуемая ссылка: `{(p.get('public_reachability') or {}).get('recommended_share_url') or p['preview_url']}`\n"
             f"- Подписанный предпросмотр CV: {p['preview_url']}\n"
             f"- Боевой URL CV: {p['url']}"
         )
@@ -1178,6 +1191,7 @@ def register_extension(server, client) -> None:
         payload, raw = _post_json(client, "/api/publisher/mcp/preflight/", args)
         status_lbl = "PASSED ✓" if payload.get("passed") else "FAILED ✗"
         m = payload.get("metrics") or {}
+        pr = payload.get("public_reachability") or {}
         lines = [
             f"Preflight-аудит `{payload.get('entity_kind')} #{payload.get('entity_id')}`"
             + (f" (`revision_id={payload['revision_id']}`)" if payload.get("revision_id") else "")
@@ -1186,6 +1200,11 @@ def register_extension(server, client) -> None:
             f"· Внутренних ссылок: `{m.get('internal_links_checked', 0)}` · Витрин: `{m.get('datamarts_checked', 0)}` "
             f"· JSON-LD: `{m.get('jsonld_types', [])}`",
         ]
+        if pr:
+            lines.append(
+                f"- Анонимная доступность (`HTTP {pr.get('anonymous_http_status')}`): {pr.get('summary')} "
+                f"(ссылка: {pr.get('recommended_share_url')})"
+            )
         for err in payload.get("errors") or []:
             lines.append(f"- [ERROR] {err}")
         for warn in payload.get("warnings") or []:
@@ -1612,3 +1631,118 @@ def register_extension(server, client) -> None:
         input_schema={"type": "object", "properties": {}},
         handler=handle_site_health_audit,
     ))
+
+    # --- Turnkey Webmaster Skill Resource & 5 Native MCP Prompts --------------------
+    skill_md_path = Path(__file__).resolve().parent / "skills" / "edw-webmaster" / "SKILL.md"
+    if hasattr(server, "register_resource") and skill_md_path.is_file():
+        server.register_resource(ResourceSpec(
+            uri="publisher://skills/edw-webmaster",
+            name="Навык и регламент ИИ-вебмастера edw-publisher (SKILL.md)",
+            description=(
+                "Коробочное руководство для ИИ-агентов по сборке типизированных страниц из 24 блоков, "
+                "профилей CV, видеовитрин 9:16, теневых ревизий Shadow Drafts, диагностике public_reachability (Why-404), "
+                "GEO 100/100 и мультимодальному Visual QA."
+            ),
+            mime_type="text/markdown",
+            reader=lambda: skill_md_path.read_text(encoding="utf-8"),
+        ))
+
+    if hasattr(server, "register_prompt"):
+        server.register_prompt(PromptSpec(
+            name="publisher_compose_landing_page",
+            title="Собрать или модернизировать продуктовую страницу (Page)",
+            description="Пошаговый рецепт сборки адаптивной продуктовой или разделовой страницы из 24 типизированных блоков с проверкой GEO 100/100 и Desktop/Mobile Visual QA.",
+            arguments=[
+                {"name": "target_path", "description": "URL-путь страницы (например '/sozdaem/smi/')", "required": True},
+                {"name": "product_name", "description": "Название продукта или раздела", "required": True},
+                {"name": "goal", "description": "Что нужно добавить или переработать", "required": False},
+            ],
+            renderer=lambda a: (
+                f"Задача ИИ-вебмастера: собрать или обновить страницу `{a['target_path']}` (**{a['product_name']}**).\n"
+                + (f"Контекст задачи: {a['goal']}\n" if a.get("goal") else "")
+                + "\nВыполни строго по регламенту `edw-webmaster`:\n"
+                "1. Вызови `publisher_get_mcp_policy` и `publisher_get_design_system` (используй типизированные блоки `feature_cards`, `comparison_table`, `step_timeline`, `video`, `doc_links`, `datamart_embed`, `faq`, `form_embed` вместо вёрстки сеток в `rich_text`).\n"
+                f"2. Проверь текущее состояние `publisher_get_page(path='{a['target_path']}')` и доступные медиа `publisher_search_media`.\n"
+                "3. Заполни `lead`, `geo_summary` и 3–5 проверяемых `key_facts`; изменения блоков вноси точечно через `publisher_patch_block` / `publisher_insert_block` / `publisher_move_block`.\n"
+                "4. Проверь результат через `publisher_preflight_check` (`preflight_score=100/100`, `geo_score >= 95`, `errors=[]`) и `publisher_visual_snapshot` (`horizontal_overflow: false`).\n"
+                "5. Перед отчётом прочитай `public_reachability`: если страница в черновике или создана `staged`-ревизия (`draft_only`), явно объясни это и передай `recommended_share_url` (`/preview/...`)."
+            ),
+        ))
+
+        server.register_prompt(PromptSpec(
+            name="publisher_onboard_team_member_cv",
+            title="Оформить карточку сотрудника и страницу CV (Person)",
+            description="Рецепт создания или обновления профиля участника команды / эксперта с умным кадрированием портрета (focal_x/focal_y), фасетами компетенций, блоками CV и диагностикой Why-404.",
+            arguments=[
+                {"name": "full_name", "description": "Имя и фамилия сотрудника", "required": True},
+                {"name": "position", "description": "Должность (2–4 слова)", "required": True},
+                {"name": "experience_years", "description": "Целое число лет стажа в ИТ", "required": False},
+            ],
+            renderer=lambda a: (
+                f"Задача ИИ-вебмастера: оформить профиль и страницу CV сотрудника **{a['full_name']}** ({a['position']}"
+                + (f", стаж в ИТ: {a['experience_years']} лет" if a.get("experience_years") else "")
+                + ").\n\nВыполни строго по регламенту `edw-webmaster`:\n"
+                "1. Проверь доступные компетенции через `edw_search_terms(query='person-competency')` и группу витрины (`team`).\n"
+                "2. Если есть портрет — загрузи через `publisher_attach_media` с координатами лица `focal_x` / `focal_y` (0..1); если фото ещё не согласовано — оставь `photo_file_id` пустым для фирменной монограммы.\n"
+                "3. Создай/обнови метаданные через `publisher_upsert_person` (`name`, `position`, `experience_years`, `headline`, `geo_summary`, `key_facts`, `terms` включая `team` и 3–5 компетенций, `publish=true`) и наполни секции `cv_experience`, `cv_credentials`, `cv_education`.\n"
+                "4. Запусти `publisher_preflight_check` (`100/100`), `publisher_visual_snapshot` и обязательно проверь `public_reachability` (`is_publicly_reachable`, `directory_visible`, `recommended_share_url`), чтобы сразу сообщить человеку: карточка уже видна анонимно или ждёт утверждения по `preview_url`."
+            ),
+        ))
+
+        server.register_prompt(PromptSpec(
+            name="publisher_release_news_or_case_study",
+            title="Выпустить новость, статью или проектный кейс (Publication)",
+            description="Рецепт подготовки публикации или кейса с S1 ИИ-предразметкой, привязкой команды проекта, проверкой ОРД/erid, GEO 100/100 и кросспостингом в VK / MAX.",
+            arguments=[
+                {"name": "title", "description": "Рабочий заголовок материала", "required": True},
+                {"name": "layout", "description": "Целевой макет (news, article, case_study)", "required": False},
+                {"name": "section_path", "description": "Путь раздела (например '/sozdaem/osk/' или '/references/')", "required": False},
+            ],
+            renderer=lambda a: (
+                f"Задача ИИ-вебмастера: подготовить и выпустить материал **«{a['title']}»** "
+                f"(макет: `{a.get('layout') or 'auto'}`, раздел: `{a.get('section_path') or '/'}`).\n\n"
+                "Последовательность шагов:\n"
+                "1. Создай черновик `publisher_upsert_publication` с заполненными `subtitle`, `lead`, `geo_summary`, `key_facts`, `author_ids` (для кейсов — участники «Команды проекта») и типизированными блоками (`figure`/`video`, `metrics_kpi`, `step_timeline`, `faq`, `doc_links`).\n"
+                "2. Запусти `publisher_analyze_draft` для проверки рекомендуемых рубрик EDW и шаблона вёрстки.\n"
+                "3. Выполни `publisher_preflight_check` и `publisher_visual_snapshot` (Desktop + Mobile).\n"
+                "4. Продвинь по маршруту `publisher_transition` (с учётом `mcp_publish_policy`), проверь `public_reachability` и при необходимости выполни `publisher_crosspost_sync`."
+            ),
+        ))
+
+        server.register_prompt(PromptSpec(
+            name="publisher_surgical_page_edit",
+            title="Безопасная точечная правка живой страницы (Shadow Draft / Block Surgery)",
+            description="Неразрушающее редактирование одного или нескольких блоков опубликованной страницы, кейса или профиля CV с автоматической теневой ревизией в режиме draft_only.",
+            arguments=[
+                {"name": "target", "description": "Путь страницы ('/sozdaem/smi/'), slug персоны ('ai') или ID публикации", "required": True},
+                {"name": "change_request", "description": "Что именно требуется изменить", "required": True},
+            ],
+            renderer=lambda a: (
+                f"Задача ИИ-вебмастера: внести точечную правку в `{a['target']}`.\n"
+                f"Требуемое изменение: {a['change_request']}\n\n"
+                "Правила безопасности:\n"
+                "1. Получи текущую структуру блоков (`publisher_get_page` / `publisher_get_person` / `publisher_get_publication`) и политику `publisher_get_mcp_policy`.\n"
+                "2. НЕ перезаписывай весь массив `blocks` через `upsert` — примени `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block` или `publisher_delete_block`.\n"
+                "3. Запусти `publisher_preflight_check` (передав `revision_id`, если создана `staged`-ревизия) и `publisher_visual_snapshot`.\n"
+                "4. Сообщи статус из `public_reachability` и дай точную ссылку (`recommended_share_url`)."
+            ),
+        ))
+
+        server.register_prompt(PromptSpec(
+            name="publisher_portal_geo_and_health_sweep",
+            title="Сводный GEO и технический аудит здоровья портала",
+            description="Экономный (~500 токенов) обход всего сайта: GEO-капсулы, витрины DataMart, тяжёлые медиафайлы, портреты, формы Zero-PII и очередь staged-ревизий.",
+            arguments=[
+                {"name": "auto_fix", "description": "Исправлять ли найденные недочёты GEO сразу ('true'/'false')", "required": False},
+            ],
+            renderer=lambda a: (
+                "Задача ИИ-вебмастера: провести сводный аудит здоровья портала.\n"
+                "1. Вызови `publisher_site_health_audit` (один компактный Graft-запрос по всей БД).\n"
+                "2. Для объектов из `low_geo_entities`, `datamart_issues` и `media_issues` выполни точечный `publisher_preflight_check`.\n"
+                + (
+                    "3. Исправь выявленные пробелы (`geo_summary`, `key_facts`, сжатие тяжёлых растров в WebP) точечными вызовами и повторно сними `publisher_site_health_audit`."
+                    if str(a.get("auto_fix") or "").lower() in ("1", "true", "yes", "да")
+                    else "3. Сформируй приоритизированный план исправлений без раскрытия ПДн (`Zero-PII`)."
+                )
+            ),
+        ))
