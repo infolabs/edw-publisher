@@ -5,7 +5,17 @@
 from django.urls import path, re_path
 
 from .crosspost import webhooks as crosspost_webhooks
-from .views import ai, api, approvals as approvals_views, forms as forms_views, gardener as gardener_views, polls, public, studio
+from .views import (
+    ai,
+    api,
+    approvals as approvals_views,
+    block_editor as block_editor_views,
+    forms as forms_views,
+    gardener as gardener_views,
+    polls,
+    public,
+    studio,
+)
 
 app_name = "edw_publisher"
 
@@ -34,6 +44,9 @@ urlpatterns = [
     path("api/publisher/ai/jobs/<int:job_id>/result/", ai.job_result, name="ai-job-result"),
     path("api/publisher/telemetry/", ai.telemetry_report, name="telemetry"),
     path("api/publisher/editorial/entity-ref-search/", api.entity_ref_search, name="entity-ref-search"),
+    path("api/publisher/editorial/block-editor-context/", block_editor_views.block_editor_context, name="block-editor-context"),
+    path("api/publisher/editorial/media-library/", block_editor_views.media_library, name="block-editor-media-library"),
+    path("api/publisher/editorial/media-upload/", block_editor_views.media_upload, name="block-editor-media-upload"),
     # Authenticated MCP / editorial management API.
     path("api/publisher/mcp/publications/", api.list_publications, name="mcp-publications"),
     path("api/publisher/mcp/publications/upsert/", api.upsert_publication, name="mcp-publication-upsert"),

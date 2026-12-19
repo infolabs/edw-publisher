@@ -136,6 +136,10 @@ class ContentBlockAdminForm(forms.ModelForm):
     class Meta:
         fields = ("position", "block_type", "data", "skip_routing")
 
+    class Media:
+        css = {"all": ("edw_publisher/admin/block_editor.css",)}
+        js = ("edw_publisher/admin/block_editor.js",)
+
 
 def make_block_inline(block_model):
     class ContentBlockInline(admin.StackedInline):
@@ -145,6 +149,10 @@ def make_block_inline(block_model):
         extra = 0
         ordering = ("position", "id")
         classes = ("collapse",)
+
+        class Media:
+            css = {"all": ("edw_publisher/admin/block_editor.css",)}
+            js = ("edw_publisher/admin/block_editor.js",)
 
     return ContentBlockInline
 
