@@ -1207,15 +1207,15 @@
 
     switch (type) {
       case 'figure': {
-        grid.appendChild(makeField('Файл изображения в Filer', makeFilerPicker(data.file_id, (id) => { data.file_id = id; commit(); }, { kind: 'image', allowClear: true }), { required: true, col: 8 }));
+        grid.appendChild(makeField('Файл изображения в Filer', makeFilerPicker(data.file_id, (id) => { data.file_id = id; commit(); }, { kind: 'image', allowClear: true }), { required: true, col: 7 }));
         grid.appendChild(makeField('Выравнивание на странице', makePills(data.align || 'wide', [
           ['wide', '↔ Широкое'],
           ['center', '▣ По центру'],
           ['left', '◧ Слева'],
           ['right', '◨ Справа'],
-        ], (v) => { data.align = v; commit(); }), { col: 4 }));
-        grid.appendChild(makeField('Подпись под изображением (caption)', makeTextInput(data.caption, (v) => { data.caption = v; commit(); }, 'Что изображено на иллюстрации…'), { col: 6 }));
-        grid.appendChild(makeField('Alt-текст (для SEO / GEO / доступности)', makeTextInput(data.alt, (v) => { data.alt = v; commit(); }, 'Краткое описание изображения…'), { col: 3 }));
+        ], (v) => { data.align = v; commit(); }), { col: 5 }));
+        grid.appendChild(makeField('Подпись под изображением (caption)', makeTextInput(data.caption, (v) => { data.caption = v; commit(); }, 'Что изображено на иллюстрации…'), { col: 5 }));
+        grid.appendChild(makeField('Alt-текст (для SEO / GEO / доступности)', makeTextInput(data.alt, (v) => { data.alt = v; commit(); }, 'Краткое описание изображения…'), { col: 4 }));
         grid.appendChild(makeField('Автор / источник фото', makeTextInput(data.author, (v) => { data.author = v; commit(); }, 'Пресс-служба / Инфолабс'), { col: 3 }));
         return grid;
       }
@@ -1896,7 +1896,7 @@
     dataTextarea.parentNode.insertBefore(root, dataTextarea.nextSibling);
 
     function updateHeaderSummary() {
-      typeLabelSpan.textContent = TYPE_LABELS[currentType] || currentType;
+      typeLabelSpan.textContent = 'Содержимое блока: ' + (TYPE_LABELS[currentType] || currentType);
       typeCodeSpan.textContent = currentType;
       if (summarySpan) {
         const brief = summarizeBlockData(currentType, currentData);

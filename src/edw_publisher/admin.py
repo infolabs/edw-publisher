@@ -149,12 +149,18 @@ def make_block_inline(block_model):
         extra = 0
         ordering = ("position", "id")
         classes = ("collapse",)
+        fields = (("block_type", "position", "skip_routing"), "data")
 
         class Media:
             css = {"all": ("edw_publisher/admin/block_editor.css",)}
             js = ("edw_publisher/admin/block_editor.js",)
 
     return ContentBlockInline
+
+
+class _PublisherAdminLayoutMixin:
+    class Media:
+        css = {"all": ("edw_publisher/admin/block_editor.css",)}
 
 
 class BaseTermAdmin(ModernTermAdmin):
@@ -179,7 +185,7 @@ class BaseEntityParentAdmin(PublicationBulkTransitionMixin, ModernEntityParentAd
         return "—"
 
 
-class BasePublicationAdmin(PublicationBulkTransitionMixin, ModernEntityChildAdmin):
+class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransitionMixin, ModernEntityChildAdmin):
     show_in_index = True
     actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_transition_publications")
     change_form_template = "admin/edw_publisher/publication/change_form.html"
@@ -200,7 +206,13 @@ class BasePublicationAdmin(PublicationBulkTransitionMixin, ModernEntityChildAdmi
     readonly_fields = ("layout_key", "og_image_path", "statistic", "created_at", "updated_at")
     fieldsets = (
         ("Материал", {
-            "fields": ("title", "subtitle", "lead", "section_path", "tags", "active", "pinned", "working_terms"),
+            "fields": (
+                "title",
+                "subtitle",
+                "lead",
+                ("section_path", "tags", "active", "pinned"),
+                "working_terms",
+            ),
         }),
         ("GEO-капсула (для ИИ-поисковиков)", {
             "fields": ("geo_summary", "key_facts"),
@@ -208,14 +220,18 @@ class BasePublicationAdmin(PublicationBulkTransitionMixin, ModernEntityChildAdmi
         }),
         ("Выпуск и шаблон", {
             "fields": (
-                "status", "publish_at", "published_at", "unpublish_at", "archived_at",
-                "layout_key", "pinned_layout", "origin_source", "erid",
+                ("status", "origin_source", "erid"),
+                ("layout_key", "pinned_layout"),
+                ("published_at", "publish_at"),
+                ("unpublish_at", "archived_at"),
             ),
         }),
         ("SEO и служебные поля", {
             "fields": (
-                "seo_title", "meta_description", "no_index", "legacy_url", "og_image_path",
-                "statistic", "created_at", "updated_at",
+                ("seo_title", "legacy_url"),
+                "meta_description",
+                ("no_index", "og_image_path", "statistic"),
+                ("created_at", "updated_at"),
             ),
             "classes": ("collapse",),
         }),
@@ -310,7 +326,7 @@ class BasePublicationAdmin(PublicationBulkTransitionMixin, ModernEntityChildAdmi
         return super().response_change(request, obj)
 
 
-class BasePageAdmin(ModernEntityChildAdmin):
+class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
     show_in_index = True
     change_list_template = "admin/edw_publisher/page/change_list.html"
     PAGE_VIEW_SESSION_KEY = "edw_publisher_page_admin_view"
@@ -327,9 +343,12 @@ class BasePageAdmin(ModernEntityChildAdmin):
     fieldsets = (
         ("Страница и навигация", {
             "fields": (
-                "parent", "title", "menu_title", "slug", "path", "position",
-                "is_published", "in_navigation", "in_sitemaps", "layout_key", "lead",
-                "active", "working_terms",
+                ("parent", "layout_key"),
+                ("title", "menu_title"),
+                ("slug", "path", "position"),
+                ("is_published", "in_navigation", "in_sitemaps", "active"),
+                "lead",
+                "working_terms",
             ),
         }),
         ("GEO-капсула (для ИИ-поисковиков)", {
@@ -338,8 +357,10 @@ class BasePageAdmin(ModernEntityChildAdmin):
         }),
         ("SEO и служебные поля", {
             "fields": (
-                "seo_title", "meta_description", "meta_keywords", "no_index",
-                "legacy_url", "created_at", "updated_at",
+                ("seo_title", "legacy_url"),
+                "meta_description",
+                ("meta_keywords", "no_index"),
+                ("created_at", "updated_at"),
             ),
             "classes": ("collapse",),
         }),
@@ -580,7 +601,7 @@ class BasePageAdmin(ModernEntityChildAdmin):
         return inlines
 
 
-class BasePersonAdmin(ModernEntityChildAdmin):
+class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
     show_in_index = True
     list_display = (
         "id", "name", "slug", "position", "experience_years", "is_published", "sort_order",
@@ -597,19 +618,25 @@ class BasePersonAdmin(ModernEntityChildAdmin):
     fieldsets = (
         ("Персона и профиль CV", {
             "fields": (
-                "name", "slug", "section_path", "is_published", "sort_order", "layout_key",
-                "position", "headline", "experience_years", "photo", "bio",
-                "person_urls_preview", "active", "working_terms",
+                ("name", "slug", "section_path"),
+                ("position", "experience_years", "sort_order"),
+                ("is_published", "active", "layout_key"),
+                "headline",
+                "photo",
+                "bio",
+                "person_urls_preview",
+                "working_terms",
             ),
         }),
         ("GEO-капсула и SEO профиля CV", {
-            "fields": ("geo_summary", "key_facts", "seo_title", "meta_description", "no_index"),
+            "fields": ("geo_summary", "key_facts", ("seo_title", "no_index"), "meta_description"),
             "classes": ("collapse",),
         }),
         ("Учётная запись, редакционная роль и политика MCP", {
             "fields": (
-                "user", "role", "is_anonymous", "is_service_agent", "mcp_publish_policy_override",
-                "created_at", "updated_at",
+                ("user", "role", "mcp_publish_policy_override"),
+                ("is_anonymous", "is_service_agent"),
+                ("created_at", "updated_at"),
             ),
             "classes": ("collapse",),
         }),
@@ -1254,7 +1281,7 @@ def make_form_field_inline(field_model):
     return FormFieldInline
 
 
-class BaseFormDefinitionAdmin(admin.ModelAdmin):
+class BaseFormDefinitionAdmin(_PublisherAdminLayoutMixin, admin.ModelAdmin):
     list_display = (
         "id", "slug", "title", "is_active", "log_submissions",
         "send_email", "purge_after_delivery", "submissions_summary_col", "updated_at",
@@ -1266,24 +1293,22 @@ class BaseFormDefinitionAdmin(admin.ModelAdmin):
     fieldsets = (
         ("Основные параметры формы", {
             "fields": (
-                "slug", "title", "description", "submit_label",
-                "success_message", "error_message", "is_active",
+                ("slug", "title", "is_active"),
+                "description",
+                ("submit_label", "success_message", "error_message"),
             ),
         }),
         ("Журналирование, доставка и защита (152-ФЗ / Антиспам)", {
             "fields": (
-                "log_submissions", "send_email", "mail_to", "mail_subject",
-                "webhook_url", "purge_after_delivery",
-                "require_consent", "consent_label", "require_pow",
-                "created_at", "updated_at",
+                ("log_submissions", "send_email", "purge_after_delivery", "require_pow", "require_consent"),
+                ("mail_to", "mail_subject"),
+                ("webhook_url", "consent_label"),
+                ("created_at", "updated_at"),
             ),
         }),
         ("Локальный S1 ИИ-антиспам и семантическая маршрутизация", {
             "fields": (
-                "ai_triage_enabled",
-                "ai_spam_quarantine_threshold",
-                "ai_spam_suspect_threshold",
-                "ai_routing_term_root",
+                ("ai_triage_enabled", "ai_spam_quarantine_threshold", "ai_spam_suspect_threshold", "ai_routing_term_root"),
                 "routing_rules",
             ),
         }),

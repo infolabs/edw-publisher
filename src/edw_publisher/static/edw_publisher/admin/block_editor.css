@@ -1,23 +1,222 @@
-/* Visual ContentBlock Editor for Django 6.1 Admin (Light & Dark Theme Native) */
+/* ==========================================================================
+   EDW Publisher — Compact Admin Layout & Visual ContentBlock Editor (Django 6.1)
+   Native Dark & Light Theme Support
+   ========================================================================== */
+
+/* 1. Compact Horizontal DateTime Controls (fixes 5-line SplitDateTime sprawl) */
+.aligned .form-row:not(.form-multiline) > fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  width: 100%;
+}
+
+.aligned .form-row:not(.form-multiline) > fieldset > legend {
+  width: 170px;
+  min-width: 170px;
+  padding: 0 10px 0 0 !important;
+  margin: 0 !important;
+  font-size: 13px;
+  font-weight: normal;
+  color: var(--body-quiet-color, #cbd5e1);
+  float: none !important;
+}
+
+.aligned .form-row:not(.form-multiline) > fieldset > .flex-container {
+  flex: 1 1 360px;
+  width: auto;
+}
+
+.aligned p.datetime {
+  display: inline-flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0 !important;
+  padding: 0 !important;
+  line-height: 1.35;
+}
+
+.aligned p.datetime br {
+  display: none !important;
+}
+
+.aligned p.datetime label {
+  display: inline !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  float: none !important;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--body-quiet-color, #94a3b8);
+}
+
+.aligned p.datetime input.vDateField {
+  width: 106px !important;
+  margin: 0 !important;
+}
+
+.aligned p.datetime input.vTimeField {
+  width: 88px !important;
+  margin: 0 !important;
+}
+
+.aligned p.datetime .datetimeshortcuts {
+  font-size: 11.5px;
+  white-space: nowrap;
+  margin-right: 10px;
+  opacity: 0.88;
+}
+
+.aligned .timezonewarning {
+  font-size: 11px;
+  opacity: 0.72;
+  margin: 2px 0 0 !important;
+}
+
+/* 2. Balanced Multi-Column Fieldset Rows (`.form-row.form-multiline`) */
+.aligned .form-row.form-multiline {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: flex-start !important;
+  gap: 12px 20px !important;
+  padding: 10px 12px !important;
+}
+
+.aligned .form-row.form-multiline > .fieldBox,
+.aligned .form-row.form-multiline > fieldset {
+  flex: 1 1 250px;
+  min-width: 210px;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 5px;
+}
+
+.aligned .form-row.form-multiline > fieldset > .fieldBox {
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100%;
+}
+
+.aligned .form-row.form-multiline > .fieldBox > label,
+.aligned .form-row.form-multiline > fieldset > legend {
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  float: none !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--body-quiet-color, #cbd5e1);
+}
+
+.aligned .form-row.form-multiline > .fieldBox > input[type="text"],
+.aligned .form-row.form-multiline > .fieldBox > input[type="url"],
+.aligned .form-row.form-multiline > .fieldBox > input[type="number"],
+.aligned .form-row.form-multiline > .fieldBox > select,
+.aligned .form-row.form-multiline > .fieldBox > .gs2 {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box;
+}
+
+.aligned .form-row.form-multiline > .fieldBox > .readonly {
+  padding: 6px 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--body-fg, #e2e8f0);
+}
+
+.aligned .form-row.form-multiline > .fieldBox.checkbox-row {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  padding-top: 22px !important;
+  justify-content: center;
+}
+
+.aligned .form-row.form-multiline > .fieldBox.checkbox-row .checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.aligned .form-row.form-multiline > .fieldBox.checkbox-row label {
+  width: auto !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  font-weight: 500 !important;
+}
+
+/* Compact Inline ContentBlock Top Control Strip (`block_type` + `position` + `skip_routing`) */
+.inline-related .form-row.form-multiline.field-block_type > .fieldBox.field-block_type {
+  flex: 2 1 360px !important;
+}
+
+.inline-related .form-row.form-multiline.field-block_type > .fieldBox.field-position {
+  flex: 0 0 105px !important;
+  min-width: 95px !important;
+}
+
+.inline-related .form-row.form-multiline.field-block_type > .fieldBox.field-position input {
+  width: 95px !important;
+}
+
+/* 3. Visual ContentBlock Editor Container (Full-Width, Natural Auto Height!) */
+.inline-related .form-row.field-data {
+  padding-top: 6px !important;
+}
+
+.inline-related .form-row.field-data > div,
+.inline-related .form-row.field-data > div.flex-container {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  width: 100% !important;
+}
+
+.inline-related .form-row.field-data > div > label,
+.inline-related .form-row.field-data > div.flex-container > label {
+  display: none !important;
+}
 
 .edwbe-root {
-  flex: 1 1 680px;
-  max-width: 100%;
+  width: 100% !important;
+  max-width: 100% !important;
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
   box-sizing: border-box;
   border: 1px solid var(--hairline-color, #334155);
   border-radius: 8px;
   background: var(--darkened-bg, rgba(15, 23, 42, 0.35));
   color: var(--body-fg, #e2e8f0);
   overflow: visible;
-  margin-top: 2px;
+  margin: 0;
 }
 
-.inline-related .form-row.field-data > div,
-.inline-related .form-row.field-data .flex-container {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  width: 100%;
+/* Reset Django `.aligned label { width: 160px }` everywhere inside `.edwbe-root`! */
+.aligned .edwbe-root label,
+.edwbe-root label,
+.edwbe-root label.edwbe-label {
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  float: none !important;
 }
 
 .edwbe-native-hidden {
@@ -30,7 +229,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--hairline-color, #334155);
   background: rgba(128, 128, 128, 0.07);
   border-radius: 8px 8px 0 0;
@@ -40,16 +239,16 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--body-fg, #e2e8f0);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--body-quiet-color, #94a3b8);
 }
 
 .edwbe-type-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   font-weight: 500;
-  padding: 2px 6px;
+  padding: 1px 6px;
   border-radius: 4px;
   background: rgba(128, 128, 128, 0.16);
   color: var(--body-quiet-color, #94a3b8);
@@ -73,8 +272,8 @@
   border: 0;
   background: transparent;
   color: var(--body-quiet-color, #94a3b8);
-  padding: 4px 10px;
-  font-size: 12px;
+  padding: 3px 10px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
@@ -99,7 +298,7 @@
 
 .edwbe-json-textarea {
   width: 100%;
-  min-height: 160px;
+  min-height: 150px;
   box-sizing: border-box;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px;
@@ -122,21 +321,25 @@
   color: var(--error-fg, #f87171);
 }
 
-/* Grid & Form Controls */
+/* Grid & Form Controls inside `.edwbe-root` */
 .edwbe-grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 10px 12px;
+  align-items: start;
 }
 
 .edwbe-col-12 { grid-column: span 12; }
 .edwbe-col-8  { grid-column: span 8; }
+.edwbe-col-7  { grid-column: span 7; }
 .edwbe-col-6  { grid-column: span 6; }
+.edwbe-col-5  { grid-column: span 5; }
 .edwbe-col-4  { grid-column: span 4; }
 .edwbe-col-3  { grid-column: span 3; }
+.edwbe-col-2  { grid-column: span 2; }
 
-@media (max-width: 900px) {
-  .edwbe-col-8, .edwbe-col-6, .edwbe-col-4, .edwbe-col-3 {
+@media (max-width: 1024px) {
+  .edwbe-col-8, .edwbe-col-7, .edwbe-col-6, .edwbe-col-5, .edwbe-col-4, .edwbe-col-3, .edwbe-col-2 {
     grid-column: span 12;
   }
 }
@@ -144,16 +347,18 @@
 .edwbe-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  min-width: 0;
 }
 
-.edwbe-label {
+.edwbe-root label.edwbe-label {
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.3;
   color: var(--body-fg, #e2e8f0);
-  display: flex;
+  display: inline-flex !important;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .edwbe-req {
@@ -169,9 +374,10 @@
 .edwbe-input,
 .edwbe-select,
 .edwbe-textarea {
-  width: 100%;
+  width: 100% !important;
+  max-width: 100% !important;
   box-sizing: border-box;
-  padding: 7px 10px;
+  padding: 6px 10px;
   font-size: 13px;
   line-height: 1.4;
   border: 1px solid var(--hairline-color, #334155);
@@ -189,7 +395,7 @@
 }
 
 .edwbe-textarea {
-  min-height: 82px;
+  min-height: 76px;
   resize: vertical;
 }
 
@@ -200,9 +406,9 @@
 
 /* Segmented Radio Pills */
 .edwbe-pills {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .edwbe-pill {
@@ -210,9 +416,10 @@
   background: var(--body-bg, #0f172a);
   color: var(--body-fg, #cbd5e1);
   border-radius: 6px;
-  padding: 5px 11px;
+  padding: 5px 9px;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.14s ease;
 }
@@ -232,9 +439,10 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 11px;
+  padding: 5px 10px;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   border-radius: 6px;
   border: 1px solid var(--hairline-color, #334155);
   background: var(--body-bg, #1e293b);
@@ -310,8 +518,8 @@
 }
 
 .edwbe-rte-canvas {
-  min-height: 170px;
-  max-height: 520px;
+  min-height: 150px;
+  max-height: 500px;
   overflow-y: auto;
   padding: 12px 14px;
   font-size: 14px;
@@ -320,9 +528,10 @@
   outline: none;
 }
 
-.edwbe-rte-canvas p { margin: 0 0 0.75em; }
-.edwbe-rte-canvas h2 { font-size: 1.25em; margin: 0.7em 0 0.4em; }
-.edwbe-rte-canvas h3 { font-size: 1.1em; margin: 0.6em 0 0.35em; }
+.edwbe-rte-canvas p { margin: 0 0 0.7em; }
+.edwbe-rte-canvas p:last-child { margin-bottom: 0; }
+.edwbe-rte-canvas h2 { font-size: 1.22em; margin: 0.6em 0 0.35em; }
+.edwbe-rte-canvas h3 { font-size: 1.08em; margin: 0.55em 0 0.3em; }
 .edwbe-rte-canvas blockquote {
   margin: 0.6em 0;
   padding: 6px 12px;
@@ -345,7 +554,7 @@
 
 .edwbe-rte-source {
   width: 100%;
-  min-height: 190px;
+  min-height: 170px;
   box-sizing: border-box;
   border: 0;
   padding: 12px 14px;
@@ -371,15 +580,15 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border: 1px solid var(--hairline-color, #334155);
   border-radius: 7px;
   background: var(--body-bg, #0f172a);
 }
 
 .edwbe-media-thumb {
-  width: 88px;
-  height: 66px;
+  width: 82px;
+  height: 60px;
   flex-shrink: 0;
   border-radius: 6px;
   border: 1px solid var(--hairline-color, #334155);
@@ -404,11 +613,11 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .edwbe-media-name {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -423,15 +632,15 @@
 .edwbe-media-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 5px;
+  margin-top: 3px;
 }
 
 /* Repeatable Item Cards */
 .edwbe-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .edwbe-item-card {
