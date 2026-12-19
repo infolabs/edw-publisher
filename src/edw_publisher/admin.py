@@ -1493,6 +1493,8 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
             if triage:
                 triage["verdict"] = "clean"
                 triage["human_reviewed"] = "legitimate"
+                if not triage.get("routed_terms") and triage.get("candidate_terms"):
+                    triage["routed_terms"] = triage["candidate_terms"]
                 sub.ai_triage = triage
             sub.status = "new"
             if sub.form_definition_id and not (sub.delivered_email or sub.delivered_webhook):
@@ -1527,6 +1529,9 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
             triage = dict(getattr(sub, "ai_triage", None) or {})
             triage["verdict"] = "quarantine"
             triage["human_reviewed"] = "spam"
+            if triage.get("routed_terms") and not triage.get("candidate_terms"):
+                triage["candidate_terms"] = triage["routed_terms"]
+            triage["routed_terms"] = []
             sub.ai_triage = triage
             sub.status = "spam_quarantine"
             sub.save(update_fields=["status", "ai_triage"])

@@ -204,7 +204,20 @@ def _resolve_form_routing_roots(form_def) -> list[Any]:
     else:
         forms_cfg = conf.get("FORMS") or {}
         cfg_roots = forms_cfg.get("ai_routing_roots")
-        refs = list(cfg_roots) if cfg_roots else list(conf.ai("tag_roots") or [])
+        if cfg_roots:
+            refs = list(cfg_roots)
+        else:
+            raw_roots = [str(r).strip() for r in (conf.ai("tag_roots") or []) if str(r).strip()]
+            # Exclude editorial-format / document-type roots from form routing when topic/region roots exist
+            topic_roots = [
+                r
+                for r in raw_roots
+                if not (
+                    r in ("genre", "doc-type", "format")
+                    or r.endswith(("-genre", "-doc-type", "-format"))
+                )
+            ]
+            refs = topic_roots or raw_roots
     try:
         return compiler.resolve_roots(refs) if refs else []
     except Exception:
@@ -333,7 +346,7 @@ def triage_form_submission(
         intent = "project_lead"
         intent_conf = 0.5
 
-    # 3. Priority / factual quality (0..2)
+    # 3. Priority / factual quality (0..2), calibrated for concise web-form messages
     prio_ans = result.answers.get(PRIORITY_QUESTION_KEY)
     if lex_override.get("priority") is not None:
         prio_score = round(float(lex_override["priority"]), 2)
@@ -341,11 +354,23 @@ def triage_form_submission(
         prio_score = round(float(prio_ans.score), 2)
     else:
         prio_score = 1.0
-    priority_band = "high" if prio_score >= 1.45 else ("normal" if prio_score >= 0.65 else "low")
 
-    # 4. Semantic taxonomy routing terms
-    decoded_terms = compiler.decode(result, slots, min_confidence=0.45, noul_threshold=0.48) if slots else {"terms": []}
-    routed_terms = [
+    if verdict == "quarantine":
+        priority_band = "low"
+    else:
+        body_len = len(state.get("text") or "")
+        lead_present = bool((state.get("lead") or "").strip())
+        short_form_boost = (
+            0.70
+            if (verdict == "clean" and body_len >= 100 and (lead_present or intent in ("project_lead", "news_tip")))
+            else (0.30 if verdict == "clean" and body_len >= 40 else 0.0)
+        )
+        eff_prio = min(2.0, prio_score + short_form_boost)
+        priority_band = "high" if eff_prio >= 1.20 else ("normal" if eff_prio >= 0.55 else "low")
+
+    # 4. Semantic taxonomy routing terms (suppressed from `routed_terms` while quarantined)
+    decoded_terms = compiler.decode(result, slots, min_confidence=0.45, noul_threshold=0.52) if slots else {"terms": []}
+    candidate_terms = [
         {
             "term_id": t["term_id"],
             "slug": t["slug"],
@@ -357,7 +382,7 @@ def triage_form_submission(
     ][:5]
 
     # Augment context from page_url slug if no explicit term exceeded threshold on short inquiries
-    if not routed_terms and page_url:
+    if not candidate_terms and page_url:
         low_path = page_url.lower()
         for hint_slug, hint_name in (
             ("osk", "ОСК"),
@@ -367,8 +392,10 @@ def triage_form_submission(
             ("gosportaly", "Госпорталы"),
         ):
             if f"/{hint_slug}" in low_path or f"-{hint_slug}" in low_path:
-                routed_terms.append({"term_id": None, "slug": hint_slug, "name": hint_name, "confidence": 0.65})
+                candidate_terms.append({"term_id": None, "slug": hint_slug, "name": hint_name, "confidence": 0.65})
                 break
+
+    routed_terms = [] if verdict == "quarantine" else candidate_terms
 
     return {
         "enabled": True,
@@ -384,6 +411,7 @@ def triage_form_submission(
         "priority_score": prio_score,
         "priority": priority_band,
         "routed_terms": routed_terms,
+        "candidate_terms": candidate_terms,
         "backend": result.backend,
         "model": result.model,
         "latency_ms": round(float(result.latency_ms or 0.0), 1),
