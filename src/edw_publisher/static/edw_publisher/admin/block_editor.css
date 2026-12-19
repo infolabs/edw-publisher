@@ -60,11 +60,13 @@
 
 .aligned p.datetime input.vDateField {
   width: 106px !important;
+  flex: 0 0 auto !important;
   margin: 0 !important;
 }
 
 .aligned p.datetime input.vTimeField {
   width: 88px !important;
+  flex: 0 0 auto !important;
   margin: 0 !important;
 }
 
@@ -82,18 +84,23 @@
 }
 
 /* 2. Balanced Multi-Column Fieldset Rows (`.form-row.form-multiline`) */
+.inline-related .form-row,
+.aligned .form-row.form-multiline {
+  overflow: visible !important;
+}
+
 .aligned .form-row.form-multiline {
   display: flex !important;
+  flex-direction: row !important;
   flex-wrap: wrap !important;
   align-items: flex-start !important;
   gap: 12px 20px !important;
   padding: 10px 12px !important;
 }
 
-.aligned .form-row.form-multiline > .fieldBox,
-.aligned .form-row.form-multiline > fieldset {
-  flex: 1 1 250px;
-  min-width: 210px;
+.aligned .form-row.form-multiline > .fieldBox {
+  flex: 1 1 240px;
+  min-width: 200px;
   margin: 0 !important;
   padding: 0 !important;
   border: 0 !important;
@@ -103,19 +110,41 @@
   gap: 5px;
 }
 
+/* HTML5 `<fieldset>` ignores flex layout for its `<legend>` child — use clean block stacking */
+.aligned .form-row.form-multiline > fieldset {
+  flex: 1 1 340px;
+  min-width: 280px;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  display: block !important;
+}
+
 .aligned .form-row.form-multiline > fieldset > .fieldBox {
   margin: 0 !important;
   padding: 0 !important;
-  width: 100%;
+  width: 100% !important;
 }
 
-.aligned .form-row.form-multiline > .fieldBox > label,
-.aligned .form-row.form-multiline > fieldset > legend {
+.aligned .form-row.form-multiline > .fieldBox > label {
   width: auto !important;
   min-width: 0 !important;
   max-width: none !important;
   padding: 0 !important;
   margin: 0 !important;
+  float: none !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--body-quiet-color, #cbd5e1);
+}
+
+.aligned .form-row.form-multiline > fieldset > legend {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  padding: 0 !important;
+  margin: 0 0 6px 0 !important;
   float: none !important;
   font-size: 12px !important;
   font-weight: 600 !important;
@@ -129,7 +158,21 @@
 .aligned .form-row.form-multiline > .fieldBox > .gs2 {
   width: 100% !important;
   max-width: 100% !important;
+  flex: 0 0 auto;
   box-sizing: border-box;
+}
+
+/* Keep inputs aligned on one baseline even when some columns carry help_text */
+.aligned .form-row.form-multiline > .fieldBox > div.help,
+.aligned .form-row.form-multiline > .fieldBox > p.help,
+.aligned .form-row.form-multiline > fieldset > .fieldBox > div.help,
+.aligned .form-row.form-multiline > fieldset > .fieldBox > p.help {
+  order: 10;
+  margin: 2px 0 0 0 !important;
+  padding: 0 !important;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--body-quiet-color, #94a3b8);
 }
 
 .aligned .form-row.form-multiline > .fieldBox > .readonly {
@@ -142,8 +185,13 @@
 .aligned .form-row.form-multiline > .fieldBox.checkbox-row {
   flex: 0 1 auto !important;
   min-width: 0 !important;
-  padding-top: 22px !important;
-  justify-content: center;
+  padding-top: 23px !important;
+  justify-content: flex-start;
+}
+
+.aligned .form-row.form-multiline > .fieldBox.checkbox-row > div.help,
+.aligned .form-row.form-multiline > .fieldBox.checkbox-row > p.help {
+  max-width: 185px;
 }
 
 .aligned .form-row.form-multiline > .fieldBox.checkbox-row .checkbox {
@@ -208,6 +256,7 @@
 }
 
 /* Reset Django `.aligned label { width: 160px }` everywhere inside `.edwbe-root`! */
+.inline-group .aligned .edwbe-root label,
 .aligned .edwbe-root label,
 .edwbe-root label,
 .edwbe-root label.edwbe-label {
@@ -376,6 +425,7 @@
 .edwbe-textarea {
   width: 100% !important;
   max-width: 100% !important;
+  flex: 0 0 auto;
   box-sizing: border-box;
   padding: 6px 10px;
   font-size: 13px;
