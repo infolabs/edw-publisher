@@ -47,6 +47,33 @@ def analyze(request, pk):
 
 @staff_member_required
 @require_POST
+def analyze_live_draft(request):
+    """Analyze live unsaved form content (title, subtitle, lead, blocks) from Admin DOM."""
+    if not roles.has_role(request.user, roles.JOURNALIST):
+        return HttpResponseForbidden("role required")
+    try:
+        body = json.loads(request.body or "{}")
+    except ValueError:
+        return JsonResponse({"ok": False, "error": "Некорректный JSON черновика."}, status=400)
+    if not isinstance(body, dict):
+        return JsonResponse({"ok": False, "error": "Ожидался JSON-объект."}, status=400)
+
+    entity = None
+    raw_eid = body.get("entity_id")
+    if raw_eid is not None and str(raw_eid).isdigit() and int(raw_eid) > 0:
+        from edw.models.entity import EntityModel
+
+        entity = EntityModel.objects.filter(pk=int(raw_eid)).first()
+        if entity is not None and hasattr(entity, "get_real_instance"):
+            entity = entity.get_real_instance()
+
+    report = service.analyze_draft_payload(body, entity=entity, record_trace=entity is not None)
+    report["ok"] = not bool(report.get("error"))
+    return JsonResponse(report, json_dumps_params={"ensure_ascii": False})
+
+
+@staff_member_required
+@require_POST
 def apply(request, pk):
     if not roles.has_role(request.user, roles.JOURNALIST):
         return HttpResponseForbidden("role required")

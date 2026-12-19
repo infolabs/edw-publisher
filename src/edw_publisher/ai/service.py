@@ -12,7 +12,8 @@ from django.apps import apps
 from django.utils import timezone
 
 from .. import conf
-from ..blocks.loader import blocks_text, load_blocks
+from ..blocks import registry as block_registry
+from ..blocks.loader import RenderedBlock, blocks_text, load_blocks
 from . import backends, compiler, resolver, structural
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,142 @@ def analyze_text(state: Any, roots=None, chain=None) -> dict:
     decoded["questions"] = {k: q.as_payload() for k, q in questions.items()}
     decoded["raw"] = result.as_dict()
     return decoded
+
+
+def build_rendered_blocks_from_raw(raw_blocks: list[dict] | None) -> tuple[list[RenderedBlock], list[RenderedBlock]]:
+    """Convert raw ``{block_type, data, skip_routing}`` dicts from live DOM or JSON into ``RenderedBlock`` lists."""
+    known = block_registry.all_types()
+    all_blocks: list[RenderedBlock] = []
+    routed_blocks: list[RenderedBlock] = []
+    for idx, item in enumerate(raw_blocks or ()):
+        if not isinstance(item, dict):
+            continue
+        btype = str(item.get("block_type") or "").strip()
+        if btype not in known:
+            continue
+        raw_data = item.get("data")
+        if isinstance(raw_data, str):
+            import json as _json
+
+            try:
+                raw_data = _json.loads(raw_data)
+            except ValueError:
+                raw_data = {}
+        bdata = raw_data if isinstance(raw_data, dict) else {}
+        rb = RenderedBlock(
+            id=idx + 1,
+            position=idx,
+            block_type=btype,
+            data=bdata,
+            template=known[btype].template,
+        )
+        all_blocks.append(rb)
+        if not bool(item.get("skip_routing")):
+            routed_blocks.append(rb)
+    return all_blocks, routed_blocks
+
+
+def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = True) -> dict:
+    """Analyze an unsaved live draft (title, subtitle, lead, blocks) from Admin DOM via System-One."""
+    title = str((payload or {}).get("title") or "").strip()[:300]
+    subtitle = str((payload or {}).get("subtitle") or "").strip()[:240]
+    lead = str((payload or {}).get("lead") or "").strip()[:1500]
+    raw_blocks = (payload or {}).get("blocks")
+    if isinstance(raw_blocks, list):
+        all_blocks, routed_blocks = build_rendered_blocks_from_raw(raw_blocks)
+    elif entity is not None and getattr(entity, "pk", None):
+        db_blocks = load_blocks([entity.pk], live_only=False).get(entity.pk, [])
+        all_blocks, routed_blocks = db_blocks, db_blocks
+    else:
+        all_blocks, routed_blocks = [], []
+
+    shape = structural.shape_slugs(routed_blocks, lead)
+    shape_ids = structural.shape_term_ids(shape)
+    state = {
+        "title": title,
+        "subtitle": subtitle,
+        "lead": lead,
+        "text": blocks_text(all_blocks)[:12000],
+    }
+    ent_pk = getattr(entity, "pk", None)
+    with backends.entity_context(ent_pk):
+        try:
+            decoded = analyze_text(state)
+        except RuntimeError as exc:
+            decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
+
+    accepted = [s["term_id"] for s in decoded.get("terms", ()) if s.get("accepted")]
+    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), limit=3)
+    raw_meta = (decoded.get("raw") or {}).get("raw") or {}
+    report = {
+        "entity_id": ent_pk,
+        "shape": sorted(shape),
+        "shape_labels": [structural.NAMES.get(s, s) for s in sorted(shape)],
+        "shape_term_ids": shape_ids,
+        "terms": decoded.get("terms", []),
+        "quality": decoded.get("quality"),
+        "backend": decoded.get("backend"),
+        "worker": raw_meta.get("worker") or "",
+        "latency_ms": decoded.get("latency_ms"),
+        "uncertainty": raw_meta,
+        "layouts": layouts,
+        "error": decoded.get("error"),
+        "analyzed_at": timezone.now().isoformat(),
+    }
+    if record_trace and entity is not None and ent_pk and decoded.get("questions"):
+        _record_trace(entity, decoded)
+    if entity is not None and ent_pk:
+        _run_shadow(entity, state, decoded)
+    return report
+
+
+def sync_entity_shape_and_layout(entity) -> None:
+    """Refresh structural ``content-shape`` terms and ``layout_key`` from saved blocks & terms."""
+    if entity is None or not getattr(entity, "pk", None):
+        return
+    from edw.models.term import TermModel
+
+    Block = _model("BLOCK_MODEL")
+    routed_blocks: list[RenderedBlock] = []
+    if Block is not None:
+        known = block_registry.all_types()
+        for row in Block.objects.filter(entity_id=entity.pk, skip_routing=False).order_by("position", "id"):
+            spec = known.get(row.block_type)
+            if spec:
+                routed_blocks.append(
+                    RenderedBlock(
+                        id=row.pk,
+                        position=row.position,
+                        block_type=row.block_type,
+                        data=row.data or {},
+                        template=spec.template,
+                    )
+                )
+    shape = structural.shape_slugs(routed_blocks, getattr(entity, "lead", "") or "")
+    shape_ids = set(structural.shape_term_ids(shape))
+    existing_shape_ids = set(
+        TermModel.objects.filter(
+            entities__id=entity.pk,
+            parent__parent__slug=structural.SHAPE_ROOT_SLUG,
+        ).values_list("pk", flat=True)
+    )
+    to_remove = existing_shape_ids - shape_ids
+    to_add = shape_ids - existing_shape_ids
+    if to_remove:
+        entity.terms.remove(*to_remove)
+    if to_add:
+        entity.terms.add(*to_add)
+
+    if hasattr(entity, "layout_key") and (
+        hasattr(entity, "pinned_layout") or not getattr(entity, "layout_key", "")
+    ):
+        all_tids = sorted(set(entity.terms.values_list("id", flat=True)))
+        ranked = resolver.rank_layouts(all_tids, limit=1)
+        if ranked:
+            new_key = ranked[0]["key"]
+            if getattr(entity, "layout_key", "") != new_key:
+                entity.layout_key = new_key
+                type(entity).objects.filter(pk=entity.pk).update(layout_key=new_key)
 
 
 def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:

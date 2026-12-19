@@ -127,7 +127,7 @@ class PublicationBulkTransitionMixin:
         )
 
 
-_PUB_ASSET_VERSION = "v=4"
+_PUB_ASSET_VERSION = "v=5"
 
 
 def _pub_static_v(rel_path: str) -> str:
@@ -155,12 +155,12 @@ class ContentBlockAdminForm(forms.ModelForm):
 
 def make_block_inline(block_model):
     class ContentBlockInline(admin.StackedInline):
+        is_publisher_content_blocks = True
         model = block_model
         form = ContentBlockAdminForm
         fk_name = "entity"
         extra = 0
         ordering = ("position", "id")
-        classes = ("collapse",)
         fields = (("block_type", "position", "skip_routing"), "data")
 
         @property
@@ -184,6 +184,7 @@ class _PublisherAdminLayoutMixin:
     def media(self):
         return super().media + forms.Media(
             css={"all": (_pub_static_v("edw_publisher/admin/block_editor.css"),)},
+            js=(_pub_static_v("edw_publisher/admin/block_editor.js"),),
         )
 
 
@@ -235,12 +236,10 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
                 "subtitle",
                 "lead",
                 ("section_path", "tags", "active", "pinned"),
-                "working_terms",
             ),
         }),
-        ("GEO-капсула (для ИИ-поисковиков)", {
-            "fields": ("geo_summary", "key_facts"),
-            "classes": ("collapse",),
+        ("Классификация EDW и ИИ-авторазметка", {
+            "fields": ("working_terms",),
         }),
         ("Выпуск и шаблон", {
             "fields": (
@@ -249,6 +248,10 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
                 ("published_at", "publish_at"),
                 ("unpublish_at", "archived_at"),
             ),
+        }),
+        ("GEO-капсула (для ИИ-поисковиков)", {
+            "fields": ("geo_summary", "key_facts"),
+            "classes": ("collapse",),
         }),
         ("SEO и служебные поля", {
             "fields": (
@@ -268,6 +271,18 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
             inlines.append(make_block_inline(apps.get_model(block_name)))
         inlines.extend(edw_entity_inlines())
         return inlines
+
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        context["publisher_entity_kind"] = "page"
+        if obj is not None:
+            is_live = bool(obj.is_published and obj.active)
+            context["publisher_is_live"] = is_live
+            context["publisher_preview_url"] = preview_url(obj)
+            context["publisher_preview_md_url"] = preview_markdown_url(obj)
+            context["publisher_live_url"] = obj.path or "/"
+            live_md = "/index.md" if (obj.path or "/") == "/" else (obj.path or "").rstrip("/") + ".md"
+            context["publisher_md_url"] = live_md if is_live else preview_markdown_url(obj)
+        return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
 
     def has_change_permission(self, request, obj=None):
         base = super().has_change_permission(request, obj=obj)
@@ -319,10 +334,18 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
                     messages.WARNING,
                 )
         super().save_related(request, form, formsets, change)
+        if form.instance and form.instance.pk:
+            from .ai import service as ai_service
+
+            ai_service.sync_entity_shape_and_layout(form.instance)
+            pub_cache.invalidate_entity(form.instance)
 
     def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        context["publisher_entity_kind"] = "publication"
         if obj is not None:
             is_live = obj.is_live()
+            context["publisher_status_code"] = obj.status
+            context["publisher_status_label"] = obj.get_status_display()
             context["publisher_transitions"] = editorial.available_transitions(obj, request.user)
             context["publisher_is_live"] = is_live
             context["publisher_preview_url"] = preview_url(obj)
@@ -353,6 +376,7 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
 class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
     show_in_index = True
     change_list_template = "admin/edw_publisher/page/change_list.html"
+    change_form_template = "admin/edw_publisher/page/change_form.html"
     PAGE_VIEW_SESSION_KEY = "edw_publisher_page_admin_view"
     _TABLE_ONLY_PARAMS = frozenset({
         "terms", "rel_subj", "rel_term", "active__exact",
@@ -372,8 +396,10 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
                 ("slug", "path", "position"),
                 ("is_published", "in_navigation", "in_sitemaps", "active"),
                 "lead",
-                "working_terms",
             ),
+        }),
+        ("Классификация EDW и ИИ-авторазметка", {
+            "fields": ("working_terms",),
         }),
         ("GEO-капсула (для ИИ-поисковиков)", {
             "fields": ("geo_summary", "key_facts"),
@@ -624,6 +650,18 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
         inlines.extend(edw_entity_inlines())
         return inlines
 
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        context["publisher_entity_kind"] = "page"
+        if obj is not None:
+            is_live = bool(obj.is_published and obj.active)
+            context["publisher_is_live"] = is_live
+            context["publisher_preview_url"] = preview_url(obj)
+            context["publisher_preview_md_url"] = preview_markdown_url(obj)
+            context["publisher_live_url"] = obj.path or "/"
+            live_md = "/index.md" if (obj.path or "/") == "/" else (obj.path or "").rstrip("/") + ".md"
+            context["publisher_md_url"] = live_md if is_live else preview_markdown_url(obj)
+        return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
+
 
 class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
     show_in_index = True
@@ -701,6 +739,18 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
             inlines.append(make_block_inline(apps.get_model(block_name)))
         inlines.extend(edw_entity_inlines())
         return inlines
+
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        context["publisher_entity_kind"] = "page"
+        if obj is not None:
+            is_live = bool(obj.is_published and obj.active)
+            context["publisher_is_live"] = is_live
+            context["publisher_preview_url"] = preview_url(obj)
+            context["publisher_preview_md_url"] = preview_markdown_url(obj)
+            context["publisher_live_url"] = obj.path or "/"
+            live_md = "/index.md" if (obj.path or "/") == "/" else (obj.path or "").rstrip("/") + ".md"
+            context["publisher_md_url"] = live_md if is_live else preview_markdown_url(obj)
+        return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
 
 
 class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):

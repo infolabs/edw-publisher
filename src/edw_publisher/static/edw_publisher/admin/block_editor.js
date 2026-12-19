@@ -1990,6 +1990,469 @@
     setMode(currentMode);
   }
 
+  function collectLiveDraftFromDom(metaEl) {
+    const entityKind = (metaEl && metaEl.dataset.entityKind) || 'publication';
+    const rawId = metaEl && metaEl.dataset.entityId ? parseInt(metaEl.dataset.entityId, 10) : 0;
+    const titleEl = document.getElementById('id_title');
+    const subEl = document.getElementById('id_subtitle') || document.getElementById('id_menu_title');
+    const leadEl = document.getElementById('id_lead');
+
+    const blocks = [];
+    document.querySelectorAll('.inline-related').forEach((row) => {
+      if (isTemplateRow(row)) return;
+      const typeSel = row.querySelector('select[name$="-block_type"]');
+      const dataTa = row.querySelector('textarea[name$="-data"]');
+      if (!typeSel || !dataTa) return;
+      const delCb = row.querySelector('input[type="checkbox"][name$="-DELETE"]');
+      if (delCb && delCb.checked) return;
+      const skipCb = row.querySelector('input[type="checkbox"][name$="-skip_routing"]');
+      let parsed = {};
+      try {
+        const v = JSON.parse(dataTa.value || '{}');
+        if (v && typeof v === 'object' && !Array.isArray(v)) parsed = v;
+      } catch (_e) {
+        parsed = {};
+      }
+      blocks.push({
+        block_type: typeSel.value || 'rich_text',
+        data: parsed,
+        skip_routing: !!(skipCb && skipCb.checked),
+      });
+    });
+
+    return {
+      entity_id: rawId > 0 ? rawId : null,
+      entity_kind: entityKind,
+      title: titleEl ? titleEl.value : '',
+      subtitle: subEl ? subEl.value : '',
+      lead: leadEl ? leadEl.value : '',
+      blocks: blocks,
+    };
+  }
+
+  function applyTermsToWorkingTreeWidget(widget, termIds) {
+    const treeWrap = widget.querySelector('[data-role="tree"]');
+    if (!treeWrap) return 0;
+
+    // Clear previous AI pulse markers
+    treeWrap.querySelectorAll('.edw-tree-row.is-ai-applied').forEach((r) => {
+      r.classList.remove('is-ai-applied');
+    });
+
+    let appliedCount = 0;
+    (termIds || []).forEach((tid) => {
+      const cb = treeWrap.querySelector('input[type="checkbox"][value="' + String(tid) + '"]');
+      if (!cb) return;
+
+      // Expand every ancestor subtree so the editor visually sees all ticked terms
+      let cur = cb.closest('ul.edw-tree-children');
+      while (cur) {
+        if (cur.hidden) {
+          cur.hidden = false;
+          const parentLi = cur.parentElement;
+          const toggle = parentLi
+            ? parentLi.querySelector(':scope > .edw-tree-row > .edw-tree-toggle')
+            : null;
+          if (toggle) toggle.textContent = '▾';
+        }
+        cur = cur.parentElement ? cur.parentElement.closest('ul.edw-tree-children') : null;
+      }
+
+      if (!cb.checked) {
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      const row = cb.closest('.edw-tree-row');
+      if (row) row.classList.add('is-ai-applied');
+      appliedCount += 1;
+    });
+
+    // Clear any active search filter so newly applied branches are visible
+    const searchInput = widget.querySelector('[data-role="search"]');
+    if (searchInput && searchInput.value) {
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return appliedCount;
+  }
+
+  function initLiveS1Autotagger() {
+    const metaEl = document.getElementById('edwpub-ai-form-meta');
+    const widget = document.querySelector('.edw-working-terms-widget');
+    if (!metaEl || !widget || widget.dataset.s1AutotagMounted === '1') return;
+    const toolbar = widget.querySelector('.edw-tree-toolbar');
+    const treeWrap = widget.querySelector('[data-role="tree"]');
+    if (!toolbar || !treeWrap) return;
+    widget.dataset.s1AutotagMounted = '1';
+
+    const entityKind = metaEl.dataset.entityKind || 'publication';
+    const counterEl = toolbar.querySelector('[data-role="counter"]');
+
+    const aiBtn = el('button', {
+      type: 'button',
+      id: 'edwpub-ai-btn',
+      class: 'edwpub-ai-autotag-btn',
+      title: 'Проанализировать текущий текст и блоки на экране через System-One (без перезагрузки страницы)',
+    }, ['✨ Авторазметка ИИ (S1)']);
+
+    const aiStatus = el('span', {
+      id: 'edwpub-ai-status',
+      class: 'edwpub-ai-inline-status',
+    });
+
+    if (counterEl) {
+      toolbar.insertBefore(aiBtn, counterEl);
+      toolbar.insertBefore(aiStatus, counterEl);
+    } else {
+      toolbar.append(aiBtn, aiStatus);
+    }
+
+    const drawer = el('div', {
+      id: 'edwpub-ai-panel',
+      class: 'edwpub-ai-drawer',
+    });
+    drawer.hidden = true;
+    widget.insertBefore(drawer, treeWrap);
+
+    function renderS1Drawer(report) {
+      drawer.replaceChildren();
+      if (report.error) {
+        aiStatus.textContent = 'Ошибка S1: ' + report.error;
+        drawer.hidden = true;
+        return;
+      }
+
+      const backendLabel = [
+        report.backend || 's1',
+        report.worker ? report.worker : '',
+        report.latency_ms != null ? Math.round(report.latency_ms) + ' мс' : '',
+      ].filter(Boolean).join(' · ');
+      aiStatus.textContent = backendLabel;
+
+      const headLeft = el('div', { class: 'edwpub-ai-drawer-title' }, [
+        el('strong', {}, ['✨ Рекомендации System-One по текущему черновику']),
+        el('span', { class: 'edwbe-type-code' }, [backendLabel]),
+      ]);
+
+      const shapeLabels = Array.isArray(report.shape_labels) && report.shape_labels.length
+        ? report.shape_labels
+        : (report.shape || []);
+      shapeLabels.forEach((lbl) => {
+        headLeft.appendChild(el('span', { class: 'edwpub-ai-shape-chip' }, [String(lbl)]));
+      });
+
+      const closeBtn = el('button', {
+        type: 'button',
+        class: 'edwbe-btn is-sm',
+        title: 'Скрыть панель рекомендаций',
+      }, ['Скрыть ×']);
+      closeBtn.addEventListener('click', () => {
+        drawer.hidden = true;
+      });
+
+      drawer.appendChild(el('div', { class: 'edwpub-ai-drawer-head' }, [headLeft, closeBtn]));
+
+      const allTerms = Array.isArray(report.terms) ? report.terms : [];
+      const selectableTerms = [];
+      const readonlyTerms = [];
+      allTerms.forEach((t) => {
+        const treeCb = treeWrap.querySelector('input[type="checkbox"][value="' + String(t.term_id) + '"]');
+        if (treeCb) {
+          selectableTerms.push({ term: t, alreadyChecked: treeCb.checked });
+        } else if (t.accepted) {
+          readonlyTerms.push(t);
+        }
+      });
+
+      const termsWrap = el('div', { class: 'edwpub-ai-terms-grid' });
+      if (!selectableTerms.length) {
+        termsWrap.appendChild(
+          el('span', { class: 'edwbe-hint' }, ['Подходящих рабочих терминов для выбора не предложено.'])
+        );
+      } else {
+        selectableTerms.forEach(({ term, alreadyChecked }) => {
+          const pct = Math.round((Number(term.confidence) || 0) * 100);
+          const cb = el('input', {
+            type: 'checkbox',
+            class: 'edwpub-term-cb',
+            value: String(term.term_id),
+          });
+          cb.checked = !!term.accepted;
+          const pill = el(
+            'label',
+            { class: 'edwpub-ai-term-pill' + (cb.checked ? ' is-selected' : '') },
+            [
+              cb,
+              el('span', { class: 'edwpub-ai-term-name' }, [String(term.name || term.slug || term.term_id)]),
+              el('span', { class: 'edwpub-ai-term-conf' }, [pct + '%']),
+            ]
+          );
+          if (alreadyChecked) {
+            pill.appendChild(el('span', { class: 'edwpub-ai-term-already' }, ['уже в дереве']));
+          }
+          cb.addEventListener('change', () => {
+            pill.classList.toggle('is-selected', cb.checked);
+          });
+          termsWrap.appendChild(pill);
+        });
+      }
+      drawer.appendChild(termsWrap);
+
+      if (readonlyTerms.length) {
+        const roLine = el('div', { class: 'edwbe-hint' }, [
+          'Системные/проекционные признаки (вычисляются автоматически при сохранении): ' +
+            readonlyTerms.map((t) => t.name || t.slug).join(', '),
+        ]);
+        drawer.appendChild(roLine);
+      }
+
+      const layouts = Array.isArray(report.layouts) ? report.layouts : [];
+      if (layouts.length) {
+        const layoutRow = el('div', { class: 'edwpub-ai-layout-row' }, [
+          el('span', { class: 'edwpub-ai-layout-label' }, ['Шаблон вёрстки:']),
+        ]);
+
+        if (entityKind === 'page') {
+          const pageLayoutInput = document.getElementById('id_layout_key');
+          const curVal = pageLayoutInput ? pageLayoutInput.value.trim() : '';
+          if (curVal) {
+            const keepRb = el('input', {
+              type: 'radio',
+              name: 'edwpub_layout_pick',
+              value: '__keep__',
+            });
+            keepRb.checked = true;
+            layoutRow.appendChild(
+              el('label', { class: 'edwpub-ai-layout-opt' }, [
+                keepRb,
+                el('span', {}, ['Оставить текущий (']),
+                el('code', {}, [curVal]),
+                el('span', {}, [')']),
+              ])
+            );
+          }
+          layouts.forEach((l, idx) => {
+            const rb = el('input', {
+              type: 'radio',
+              name: 'edwpub_layout_pick',
+              value: String(l.key),
+            });
+            if (!curVal && idx === 0) rb.checked = true;
+            layoutRow.appendChild(
+              el('label', { class: 'edwpub-ai-layout-opt' }, [
+                rb,
+                el('code', {}, [String(l.key)]),
+                el('span', { class: 'edwbe-hint' }, ['(' + (l.title || l.key) + ')']),
+              ])
+            );
+          });
+        } else {
+          const top = layouts[0];
+          const autoRb = el('input', {
+            type: 'radio',
+            name: 'edwpub_layout_pick',
+            value: '__auto__:' + String(top.key),
+          });
+          autoRb.checked = true;
+          layoutRow.appendChild(
+            el('label', { class: 'edwpub-ai-layout-opt' }, [
+              autoRb,
+              el('span', {}, ['Авто (']),
+              el('code', {}, [String(top.key)]),
+              el('span', { class: 'edwbe-hint' }, [' — ' + (top.title || top.key) + ')']),
+            ])
+          );
+          layouts.forEach((l) => {
+            const rb = el('input', {
+              type: 'radio',
+              name: 'edwpub_layout_pick',
+              value: 'pin:' + String(l.key),
+            });
+            layoutRow.appendChild(
+              el('label', { class: 'edwpub-ai-layout-opt' }, [
+                rb,
+                el('span', {}, ['Закрепить ']),
+                el('code', {}, [String(l.key)]),
+              ])
+            );
+          });
+        }
+        drawer.appendChild(layoutRow);
+      }
+
+      const applyBtn = el('button', {
+        type: 'button',
+        id: 'edwpub-ai-apply',
+        class: 'edwbe-btn is-primary',
+      }, ['✓ Применить выбранные термины в дерево']);
+
+      applyBtn.addEventListener('click', () => {
+        const pickedIds = Array.from(drawer.querySelectorAll('.edwpub-term-cb:checked'))
+          .map((c) => parseInt(c.value, 10))
+          .filter((n) => n > 0);
+        const count = applyTermsToWorkingTreeWidget(widget, pickedIds);
+
+        const layoutPick = drawer.querySelector('input[name="edwpub_layout_pick"]:checked');
+        if (layoutPick) {
+          const val = layoutPick.value || '';
+          if (entityKind === 'page') {
+            const pageLayoutInput = document.getElementById('id_layout_key');
+            if (pageLayoutInput && val !== '__keep__') {
+              pageLayoutInput.value = val;
+            }
+          } else {
+            const pinInput = document.getElementById('id_pinned_layout');
+            const autoReadonly = document.querySelector('.field-layout_key .readonly');
+            if (val.startsWith('__auto__:')) {
+              const autoKey = val.slice('__auto__:'.length);
+              if (pinInput) pinInput.value = '';
+              if (autoReadonly && autoKey) autoReadonly.textContent = autoKey;
+            } else if (val.startsWith('pin:')) {
+              const pinKey = val.slice('pin:'.length);
+              if (pinInput) pinInput.value = pinKey;
+            }
+          }
+        }
+
+        aiStatus.textContent = '✓ Отмечено в дереве: ' + count + ' (сохраните карточку)';
+        drawer.hidden = true;
+      });
+
+      const selectAllBtn = el('button', {
+        type: 'button',
+        class: 'edwbe-btn',
+      }, ['Отметить все предложенные']);
+      selectAllBtn.addEventListener('click', () => {
+        drawer.querySelectorAll('.edwpub-term-cb').forEach((c) => {
+          c.checked = true;
+          c.dispatchEvent(new Event('change'));
+        });
+      });
+
+      const actionsRow = el('div', { class: 'edwpub-ai-actions-row' }, [applyBtn]);
+      if (selectableTerms.length > 1) actionsRow.appendChild(selectAllBtn);
+      drawer.appendChild(actionsRow);
+      drawer.hidden = false;
+    }
+
+    aiBtn.addEventListener('click', async () => {
+      const draft = collectLiveDraftFromDom(metaEl);
+      if (!draft.title.trim() && !draft.lead.trim() && !draft.blocks.length) {
+        aiStatus.textContent = 'Заполните заголовок, лид или блоки контента перед авторазметкой.';
+        return;
+      }
+      aiBtn.disabled = true;
+      aiStatus.textContent = 'Анализируем контент через System-One...';
+      try {
+        const resp = await fetch('/api/publisher/ai/analyze-live/', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'X-CSRFToken': getCsrfToken(),
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: JSON.stringify(draft),
+        });
+        if (!resp.ok) {
+          throw new Error('HTTP ' + resp.status);
+        }
+        const report = await resp.json();
+        renderS1Drawer(report);
+      } catch (err) {
+        aiStatus.textContent = 'Ошибка анализа: ' + (err && err.message ? err.message : err);
+      } finally {
+        aiBtn.disabled = false;
+      }
+    });
+  }
+
+  function initSmartEntityRefDrawer() {
+    const refBtn = document.getElementById('edwpub-ref-btn');
+    const refInput = document.getElementById('edwpub-ref-q');
+    const refBox = document.getElementById('edwpub-ref-results');
+    const metaEl = document.getElementById('edwpub-ai-form-meta');
+    if (!refBtn || !refInput || !refBox || refBtn.dataset.refMounted === '1') return;
+    refBtn.dataset.refMounted = '1';
+
+    const excludeId = (metaEl && metaEl.dataset.entityId) || '';
+
+    async function runSearch() {
+      const q = refInput.value.trim();
+      const url =
+        '/api/publisher/editorial/entity-ref-search/?q=' +
+        encodeURIComponent(q) +
+        (excludeId ? '&exclude_id=' + encodeURIComponent(excludeId) : '');
+      const resp = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const items = data.results || [];
+      refBox.replaceChildren();
+      if (!items.length) {
+        refBox.appendChild(el('div', { class: 'edwbe-hint' }, ['Подходящих опубликованных материалов не найдено.']));
+        refBox.hidden = false;
+        return;
+      }
+      items.forEach((it) => {
+        const snippet = String(it.html_snippet || '');
+        const incutJson = JSON.stringify({ publication_ids: [it.id], side: 'auto' });
+
+        const copyLinkBtn = el('button', { type: 'button', class: 'edwbe-btn is-sm' }, ['Копировать <a data-entity-ref>']);
+        copyLinkBtn.addEventListener('click', () => {
+          if (navigator.clipboard) navigator.clipboard.writeText(snippet);
+          copyLinkBtn.textContent = '✓ Скопировано';
+          setTimeout(() => { copyLinkBtn.textContent = 'Копировать <a data-entity-ref>'; }, 1500);
+        });
+
+        const copyIncutBtn = el('button', { type: 'button', class: 'edwbe-btn is-sm' }, ['JSON врезки']);
+        copyIncutBtn.addEventListener('click', () => {
+          if (navigator.clipboard) navigator.clipboard.writeText(incutJson);
+          copyIncutBtn.textContent = '✓ Скопировано';
+          setTimeout(() => { copyIncutBtn.textContent = 'JSON врезки'; }, 1500);
+        });
+
+        const row = el('div', { class: 'edwpub-ref-item' }, [
+          el('div', { class: 'edwpub-ref-item-info' }, [
+            el('div', {}, [
+              el('strong', {}, ['#' + it.id + ' · ' + (it.title || '')]),
+              el('span', { class: 'edwbe-hint' }, [' [' + (it.source || '') + ' · ' + (it.section_path || '/') + ']']),
+            ]),
+            el('code', { class: 'edwpub-ref-code' }, [snippet]),
+          ]),
+          el('div', { class: 'edwpub-ref-item-btns' }, [copyLinkBtn, copyIncutBtn]),
+        ]);
+        refBox.appendChild(row);
+      });
+      refBox.hidden = false;
+    }
+
+    refBtn.addEventListener('click', runSearch);
+    refInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        runSearch();
+      }
+    });
+  }
+
+  function initFsmTopbarGuard() {
+    const commentInput = document.getElementById('edwpub-fsm-comment');
+    if (!commentInput) return;
+    document.querySelectorAll('.edwpub-fsm-btn[data-comment-required="1"]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        if (!commentInput.value.trim()) {
+          ev.preventDefault();
+          commentInput.classList.add('is-missing');
+          commentInput.focus();
+          commentInput.placeholder = 'Укажите причину возврата или снятия с публикации перед переходом!';
+        }
+      });
+    });
+    commentInput.addEventListener('input', () => {
+      if (commentInput.value.trim()) commentInput.classList.remove('is-missing');
+    });
+  }
+
   function initAllBlockInlines() {
     const rows = document.querySelectorAll('.inline-related');
     rows.forEach((row) => {
@@ -1997,6 +2460,9 @@
         mountInlineRow(row, { isNewlyAdded: false });
       }
     });
+    initLiveS1Autotagger();
+    initSmartEntityRefDrawer();
+    initFsmTopbarGuard();
   }
 
   document.addEventListener('formset:added', (ev) => {

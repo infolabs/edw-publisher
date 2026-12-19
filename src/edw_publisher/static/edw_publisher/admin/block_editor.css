@@ -874,3 +874,363 @@
   font-size: 11px;
   color: var(--body-quiet-color, #94a3b8);
 }
+
+/* ==========================================================================
+   4. Top FSM Status Bar, Live S1 Autotagger in Working-Terms Toolbar & Drawers
+   ========================================================================== */
+
+.edwpub-fsm-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 0 0 12px 0;
+  padding: 9px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline-color, #334155);
+  background: var(--darkened-bg, rgba(15, 23, 42, 0.45));
+}
+
+.edwpub-fsm-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.edwpub-fsm-kicker {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--body-quiet-color, #94a3b8);
+}
+
+.edwpub-fsm-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--hairline-color, #475569);
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--body-fg, #e2e8f0);
+}
+
+.edwpub-fsm-badge.is-published {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #34d399;
+}
+
+.edwpub-fsm-badge.is-on_approval {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
+.edwpub-fsm-badge.is-on_editing {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.45);
+  color: #60a5fa;
+}
+
+.edwpub-fsm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 420px;
+  justify-content: flex-end;
+}
+
+.edwpub-fsm-comment-input {
+  flex: 1 1 260px;
+  max-width: 380px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline-color, #334155);
+  background: var(--body-bg, #0f172a);
+  color: var(--body-fg, #e2e8f0);
+}
+
+.edwpub-fsm-comment-input.is-missing {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+}
+
+.edwpub-fsm-btn {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--hairline-color, #475569);
+  background: var(--body-bg, #1e293b);
+  color: var(--body-fg, #e2e8f0);
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.edwpub-fsm-btn:hover {
+  border-color: var(--primary, #3b82f6);
+}
+
+.edwpub-fsm-btn.is-publish {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+}
+
+.edwpub-fsm-btn.is-publish:hover {
+  background: #047857;
+  border-color: #047857;
+}
+
+/* ✨ Live S1 Autotag Button & Drawer inside `.edw-working-terms-widget` */
+.edwpub-ai-autotag-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  border-radius: 6px;
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.24), rgba(16, 185, 129, 0.18));
+  color: var(--body-fg, #f8fafc);
+  cursor: pointer;
+  transition: transform 0.12s, border-color 0.14s, box-shadow 0.14s;
+}
+
+.edwpub-ai-autotag-btn:hover:not(:disabled) {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.edwpub-ai-autotag-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.edwpub-ai-inline-status {
+  font-size: 12px;
+  color: var(--body-quiet-color, #94a3b8);
+}
+
+.edwpub-ai-drawer[hidden],
+.edwpub-ref-results[hidden] {
+  display: none !important;
+}
+
+.edwpub-ai-drawer {
+  padding: 10px 14px 12px;
+  border-bottom: 1px solid var(--hairline-color, #334155);
+  background: rgba(37, 99, 235, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.edwpub-ai-drawer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.edwpub-ai-drawer-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+}
+
+.edwpub-ai-shape-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid var(--hairline-color, #334155);
+  color: var(--body-quiet-color, #cbd5e1);
+}
+
+.edwpub-ai-terms-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.aligned .edwpub-ai-drawer label,
+.edwpub-ai-drawer label {
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  padding: 4px 10px !important;
+  margin: 0 !important;
+  float: none !important;
+}
+
+.edwpub-ai-term-pill {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline-color, #334155);
+  background: var(--body-bg, #0f172a);
+  color: var(--body-fg, #e2e8f0);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.edwpub-ai-term-pill.is-selected {
+  border-color: rgba(59, 130, 246, 0.7);
+  background: rgba(37, 99, 235, 0.15);
+}
+
+.edwpub-ai-term-name {
+  font-weight: 600;
+}
+
+.edwpub-ai-term-conf {
+  font-size: 11px;
+  color: var(--body-quiet-color, #94a3b8);
+}
+
+.edwpub-ai-term-already {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.edwpub-ai-layout-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 12.5px;
+}
+
+.edwpub-ai-layout-label {
+  font-weight: 600;
+  color: var(--body-quiet-color, #cbd5e1);
+}
+
+.edwpub-ai-layout-opt {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  padding: 2px 4px !important;
+}
+
+.edwpub-ai-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.edw-tree-row.is-ai-applied {
+  background: rgba(16, 185, 129, 0.16);
+  outline: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+/* Collapsible Smart Cross-Linking & Editorial Audit Drawers */
+.edwpub-ref-drawer,
+.edwpub-audit-drawer {
+  margin: -14px 0 18px 0;
+  border: 1px solid var(--hairline-color, #334155);
+  border-radius: 6px;
+  background: var(--darkened-bg, rgba(15, 23, 42, 0.35));
+}
+
+.edwpub-audit-drawer {
+  margin-top: 8px;
+}
+
+.edwpub-ref-summary,
+.edwpub-audit-summary {
+  padding: 7px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--body-quiet-color, #cbd5e1);
+}
+
+.edwpub-ref-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--hairline-color, #334155);
+}
+
+.edwpub-ref-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.edwpub-ref-input {
+  flex: 1 1 320px;
+}
+
+.edwpub-ref-results {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.edwpub-ref-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline-color, #334155);
+  background: var(--body-bg, #0f172a);
+  font-size: 12.5px;
+}
+
+.edwpub-ref-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.edwpub-ref-code {
+  font-size: 11.5px;
+  color: #38bdf8;
+  word-break: break-all;
+}
+
+.edwpub-ref-item-btns {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.edwpub-audit-table-wrap {
+  overflow-x: auto;
+  border-top: 1px solid var(--hairline-color, #334155);
+  padding: 8px 12px 12px;
+}
+
+.edwpub-audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.edwpub-audit-table th,
+.edwpub-audit-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--hairline-color, #334155);
+}

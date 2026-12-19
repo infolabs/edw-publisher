@@ -35,6 +35,7 @@ urlpatterns = [
     path("api/publisher/webhooks/vk/", crosspost_webhooks.vk_webhook, name="vk-webhook"),
     path("api/publisher/webhooks/max/", crosspost_webhooks.max_webhook, name="max-webhook"),
     # Admin & pull-worker AI endpoints.
+    path("api/publisher/ai/analyze-live/", ai.analyze_live_draft, name="ai-analyze-live"),
     path("api/publisher/ai/analyze/<int:pk>/", ai.analyze, name="ai-analyze"),
     path("api/publisher/ai/enqueue/<int:pk>/", ai.enqueue, name="ai-enqueue"),
     path("api/publisher/ai/apply/<int:pk>/", ai.apply, name="ai-apply"),
