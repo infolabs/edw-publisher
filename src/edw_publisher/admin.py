@@ -127,7 +127,7 @@ class PublicationBulkTransitionMixin:
         )
 
 
-_PUB_ASSET_VERSION = "v=3"
+_PUB_ASSET_VERSION = "v=4"
 
 
 def _pub_static_v(rel_path: str) -> str:

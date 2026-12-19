@@ -13,7 +13,8 @@
 .aligned .form-row:not(.form-multiline):not(.field-data):not(.field-working_terms):not(.field-edw_attributes) > div.flex-container > textarea.vLargeTextField {
   width: 100% !important;
   max-width: 100% !important;
-  flex: 1 1 360px;
+  flex: 0 0 auto !important;
+  height: auto;
   box-sizing: border-box;
 }
 
