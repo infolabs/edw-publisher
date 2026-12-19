@@ -93,6 +93,18 @@ def extract_entity_ref_ids(html_str: str) -> list[int]:
     return seen
 
 
+def _is_publicly_linkable(target: Any) -> bool:
+    if target is None or not getattr(target, "active", True):
+        return False
+    if hasattr(target, "has_public_cv"):
+        return bool(target.has_public_cv())
+    if hasattr(target, "is_live"):
+        return bool(target.is_live())
+    if hasattr(target, "is_published"):
+        return bool(target.is_published)
+    return True
+
+
 def render_entity_refs(html_str: str, entities: dict[int, Any] | None = None) -> str:
     """Batch rewrite ``<a data-entity-ref="ID">`` links without BeautifulSoup.
 
@@ -107,11 +119,16 @@ def render_entity_refs(html_str: str, entities: dict[int, Any] | None = None) ->
         pk = int(m.group(2))
         inner = m.group(3)
         target = ent_map.get(pk)
-        if target is None:
+        if not _is_publicly_linkable(target):
             return f'<span class="entity-ref entity-ref--inactive" data-entity-ref="{pk}">{inner}</span>'
         url_fn = getattr(target, "get_detail_url", None) or getattr(target, "get_absolute_url", None)
         href = html.escape(str(url_fn() if callable(url_fn) else "#"), quote=True)
-        title_val = getattr(target, "title", "") or getattr(target, "entity_name", "") or ""
+        title_val = (
+            getattr(target, "title", "")
+            or getattr(target, "name", "")
+            or getattr(target, "entity_name", "")
+            or ""
+        )
         title_attr = f' title="{html.escape(str(title_val), quote=True)}"' if title_val else ""
         return f'<a href="{href}" class="entity-ref" data-entity-ref="{pk}"{title_attr}>{inner}</a>'
 

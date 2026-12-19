@@ -57,10 +57,27 @@ def block_model():
     return apps.get_model(conf.get("BLOCK_MODEL"))
 
 
+def _load_referenced_entities(ref_ids: set[int], *, live_only: bool) -> dict[int, Any]:
+    from edw.models.entity import EntityModel
+
+    if not ref_ids:
+        return {}
+    entities: dict[int, Any] = {}
+    for e in EntityModel.objects.filter(pk__in=ref_ids, active=True):
+        real = e.get_real_instance() if hasattr(e, "get_real_instance") else e
+        if live_only:
+            if hasattr(real, "is_live"):
+                if not real.is_live():
+                    continue
+            elif hasattr(real, "is_published"):
+                if not bool(real.is_published):
+                    continue
+        entities[real.pk] = real
+    return entities
+
+
 def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, list[RenderedBlock]]:
     from filer.models import File
-
-    from edw.models.entity import EntityModel
 
     ids = list({int(i) for i in entity_ids})
     if not ids:
@@ -84,12 +101,7 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
             form_slugs.add(str(row.data["form_slug"]).strip())
 
     files = {f.pk: f for f in File.objects.filter(pk__in=file_ids)} if file_ids else {}
-    entities = {}
-    if ref_ids:
-        qs = EntityModel.objects.filter(pk__in=ref_ids, active=True)
-        entities = {e.pk: e for e in qs}
-        if live_only:
-            entities = {k: v for k, v in entities.items() if not hasattr(v, "is_live") or v.is_live()}
+    entities = _load_referenced_entities(ref_ids, live_only=live_only)
 
     polls: dict[int, Any] = {}
     poll_model_name = conf.get("POLL_MODEL")
@@ -142,8 +154,6 @@ def hydrate_block_dicts(
     """Hydrate in-memory block dicts (e.g. from a staged ``ContentRevision``) without N+1 queries."""
     from filer.models import File
 
-    from edw.models.entity import EntityModel
-
     if not block_items:
         return []
 
@@ -167,12 +177,7 @@ def hydrate_block_dicts(
             form_slugs.add(str(bdata["form_slug"]).strip())
 
     files = {f.pk: f for f in File.objects.filter(pk__in=file_ids)} if file_ids else {}
-    entities = {}
-    if ref_ids:
-        qs = EntityModel.objects.filter(pk__in=ref_ids, active=True)
-        entities = {e.pk: e for e in qs}
-        if live_only:
-            entities = {k: v for k, v in entities.items() if not hasattr(v, "is_live") or v.is_live()}
+    entities = _load_referenced_entities(ref_ids, live_only=live_only)
 
     polls: dict[int, Any] = {}
     poll_model_name = conf.get("POLL_MODEL")
