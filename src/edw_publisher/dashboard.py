@@ -79,6 +79,10 @@ def _resolve_admin_logo_url() -> str:
     return str(conf.get("ADMIN_LOGO_URL") or "").strip()
 
 
+def _resolve_admin_brand_badge() -> str:
+    return str(conf.get("ADMIN_BRAND_BADGE") or "").strip()
+
+
 def _configured_publisher_model_map() -> tuple[str | None, dict[str, tuple[str, int]]]:
     """Map concrete ``model_name`` -> ``(section_key, sort_rank)`` for the host publisher app."""
     key_map: dict[str, str] = {
@@ -620,6 +624,7 @@ def configure_publisher_admin_dashboard(
         ctx = orig_each_context(request)
         ctx["publisher_admin_favicon_url"] = _resolve_admin_favicon_url()
         ctx["publisher_admin_logo_url"] = _resolve_admin_logo_url()
+        ctx["publisher_admin_brand_badge"] = _resolve_admin_brand_badge()
         return ctx
 
     orig_index = site.index

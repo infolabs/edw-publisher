@@ -14,13 +14,24 @@
 {% endblock %}
 
 {% block branding %}
-<div id="site-name" style="display:flex;align-items:center;gap:10px;">
-  {% if publisher_admin_logo_url %}
-    <a href="{% url 'admin:index' %}" style="display:inline-flex;align-items:center;line-height:0;">
-      <img src="{{ publisher_admin_logo_url }}" alt="" style="height:22px;width:auto;display:block;">
-    </a>
-  {% endif %}
-  <a href="{% url 'admin:index' %}">{{ site_header|default:_('Django administration') }}</a>
+<div id="site-name">
+  <a href="{% url 'admin:index' %}"
+     aria-label="{{ site_header|default:_('Django administration') }}"
+     style="display:inline-flex;align-items:center;gap:12px;text-decoration:none;">
+    {% if publisher_admin_logo_url %}
+      <img src="{{ publisher_admin_logo_url }}"
+           alt="{{ site_title|default:'Logo' }}"
+           style="height:21px;width:auto;display:block;flex-shrink:0;">
+      {% if publisher_admin_brand_badge %}
+        <span style="width:1px;height:18px;background:rgba(255,255,255,0.32);display:inline-block;" aria-hidden="true"></span>
+        <span style="font-size:13px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:rgba(255,255,255,0.92);">{{ publisher_admin_brand_badge }}</span>
+      {% else %}
+        <span>{{ site_header|default:_('Django administration') }}</span>
+      {% endif %}
+    {% else %}
+      <span>{{ site_header|default:_('Django administration') }}</span>
+    {% endif %}
+  </a>
 </div>
 {% if user.is_anonymous %}
   {% include "admin/color_theme_toggle.html" %}

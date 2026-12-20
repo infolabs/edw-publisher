@@ -36,6 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "SITE_URL": "",
     "ADMIN_FAVICON_URL": "",
     "ADMIN_LOGO_URL": "",
+    "ADMIN_BRAND_BADGE": "",
     "LANGUAGE": "ru",
     "PREVIEW_SALT": "edw-publisher-preview",
     "PREVIEW_MAX_AGE": 7 * 24 * 3600,
