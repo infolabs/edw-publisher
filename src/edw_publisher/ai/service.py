@@ -56,6 +56,7 @@ def infer_entity_kind(entity=None, explicit: str = "", payload: dict | None = No
 def _linked_person_projects_text(person_pk: int | None) -> str:
     if not person_pk:
         return ""
+    snippets: list[str] = []
     try:
         from edw.models.entity import EntityModel
         from edw.models.related import EntityRelationModel
@@ -65,18 +66,59 @@ def _linked_person_projects_text(person_pk: int | None) -> str:
             .values_list("from_entity_id", flat=True)
             .distinct()[:10]
         )
-        if not pub_ids:
-            return ""
-        snippets: list[str] = []
-        for ent in EntityModel.objects.filter(pk__in=pub_ids, active=True):
-            real = ent.get_real_instance() if hasattr(ent, "get_real_instance") else ent
-            t = str(getattr(real, "title", "") or "").strip()
-            ld = str(getattr(real, "lead", "") or "").strip()[:180]
-            if t:
-                snippets.append(f"{t} ({ld})" if ld else t)
-        return ("Участие в проектах и публикациях портала: " + "; ".join(snippets)) if snippets else ""
+        if pub_ids:
+            for ent in EntityModel.objects.filter(pk__in=pub_ids, active=True):
+                real = ent.get_real_instance() if hasattr(ent, "get_real_instance") else ent
+                t = str(getattr(real, "title", "") or "").strip()
+                ld = str(getattr(real, "lead", "") or "").strip()[:180]
+                if t:
+                    snippets.append(f"{t} ({ld})" if ld else t)
     except Exception:
-        return ""
+        pass
+
+    # Also extract short paragraphs where this person is cross-referenced via data-entity-ref="<pk>"
+    try:
+        import re as _re
+        from django.db.models import TextField
+        from django.db.models.functions import Cast
+
+        Block = _model("BLOCK_MODEL")
+        if Block is not None:
+            marker_dq = f'data-entity-ref="{int(person_pk)}"'
+            marker_sq = f"data-entity-ref='{int(person_pk)}'"
+            rows = list(
+                Block.objects.annotate(_dt=Cast("data", output_field=TextField()))
+                .filter(_dt__contains=str(int(person_pk)))
+                .exclude(entity_id=int(person_pk))[:12]
+            )
+            for row in rows:
+                raw_html = str((row.data or {}).get("html") or "")
+                if marker_dq not in raw_html and marker_sq not in raw_html:
+                    continue
+                # Extract only the local <article>/<section> or +-260 char window around this person's ref
+                for m_ref in _re.finditer(
+                    rf"""data-entity-ref=["']{int(person_pk)}["']""",
+                    raw_html,
+                ):
+                    pos = m_ref.start()
+                    art_open = raw_html.rfind("<article", max(0, pos - 1400), pos)
+                    art_close = raw_html.find("</article>", pos, min(len(raw_html), pos + 1600))
+                    if art_open != -1 and art_close != -1:
+                        window_html = raw_html[art_open : art_close + 10]
+                    else:
+                        window_html = raw_html[max(0, pos - 220) : min(len(raw_html), pos + 360)]
+                    plain = _re.sub(r"<[^>]+>", " ", window_html)
+                    plain = _re.sub(r"\s+", " ", plain).strip()
+                    if plain and plain not in snippets:
+                        snippets.append(plain[:420])
+                    if len(snippets) >= 6:
+                        break
+                if len(snippets) >= 6:
+                    break
+    except Exception:
+        pass
+
+    return ("Участие в проектах и материалах портала: " + " ; ".join(snippets)) if snippets else ""
 
 
 def build_person_state(
@@ -116,6 +158,9 @@ def build_person_state(
         body_parts.append("Ключевые факты: " + key_facts.strip())
     if blocks_body:
         body_parts.append(blocks_body)
+    linked_txt = _linked_person_projects_text(person_pk)
+    if linked_txt:
+        body_parts.append(linked_txt)
 
     return {
         "title": header_title[:300],
@@ -519,18 +564,316 @@ def analyze_publication(entity, *, apply: bool = False, chain=None, record_trace
     return report
 
 
-def apply_analysis(entity, report: dict, replace_branches: bool = False) -> list[int]:
-    """Attach accepted suggestion terms and shape terms; store the layout."""
-    ids = set(report.get("shape_term_ids", []))
-    ids.update(s["term_id"] for s in report.get("terms", []) if s.get("accepted"))
-    if ids:
-        entity.terms.add(*ids)
-    if infer_entity_kind(entity) == "layout":
+def apply_analysis(
+    entity,
+    report: dict,
+    replace_branches: bool = False,
+    *,
+    min_confidence: float | None = None,
+    apply_layout: bool | None = None,
+) -> list[int]:
+    """Attach accepted suggestion terms and shape terms; optionally store routed layout.
+
+    Respects ``XOR_RULE`` folders:
+    - When ``replace_branches=False`` (complement mode), existing ``XOR_RULE`` assignments on
+      ``entity`` are preserved so batch enrichment never merges mutually exclusive cohorts.
+    - When ``replace_branches=True``, existing terms under the active S1 tag roots are replaced
+      by the newly accepted recommendations (preserving any ``XOR_RULE`` branch for which S1
+      produced no accepted replacement).
+    """
+    from edw.models.term import TermModel
+
+    entity_kind = infer_entity_kind(entity)
+    candidate_rows = []
+    for s in report.get("terms", ()):
+        if min_confidence is not None:
+            is_ok = float(s.get("confidence") or 0.0) >= float(min_confidence)
+        else:
+            is_ok = bool(s.get("accepted"))
+        if is_ok and s.get("term_id"):
+            candidate_rows.append((int(s["term_id"]), float(s.get("confidence") or 0.0)))
+
+    # Sort descending by confidence so the strongest sibling wins inside any XOR_RULE parent
+    candidate_rows.sort(key=lambda pair: -pair[1])
+    cand_tids = [tid for tid, _ in candidate_rows]
+
+    term_objs = {
+        t.pk: t
+        for t in TermModel.objects.filter(pk__in=cand_tids).select_related("parent")
+    } if cand_tids else {}
+
+    existing_non_sys = list(
+        entity.terms.exclude(path__startswith="entity/").select_related("parent")
+    )
+    existing_by_parent: dict[int, list[int]] = {}
+    for et in existing_non_sys:
+        if et.parent_id:
+            existing_by_parent.setdefault(et.parent_id, []).append(et.pk)
+
+    to_remove: set[int] = set()
+    if replace_branches:
+        roots = compiler.resolve_roots(entity_kind=entity_kind)
+        root_prefixes = tuple(f"{r.path}/" for r in roots if getattr(r, "path", ""))
+        if root_prefixes:
+            # Keep XOR branches intact if S1 produced no accepted candidate for that XOR parent
+            covered_parents = {term_objs[tid].parent_id for tid in cand_tids if tid in term_objs}
+            for et in existing_non_sys:
+                if not str(getattr(et, "path", "") or "").startswith(root_prefixes):
+                    continue
+                if et.parent and et.parent.semantic_rule == TermModel.XOR_RULE and et.parent_id not in covered_parents:
+                    continue
+                to_remove.add(et.pk)
+
+    final_add: set[int] = set(int(x) for x in (report.get("shape_term_ids") or []) if x)
+    chosen_xor_parents: set[int] = set()
+    for tid in cand_tids:
+        t_obj = term_objs.get(tid)
+        if t_obj is None:
+            continue
+        parent = t_obj.parent
+        if parent is not None and parent.semantic_rule == TermModel.XOR_RULE:
+            if parent.pk in chosen_xor_parents:
+                continue
+            existing_sibs = [pk for pk in existing_by_parent.get(parent.pk, ()) if pk not in to_remove]
+            if not replace_branches and existing_sibs:
+                # Preserve already-assigned XOR cohort in complement mode
+                chosen_xor_parents.add(parent.pk)
+                continue
+            for sib_pk in existing_by_parent.get(parent.pk, ()):
+                if sib_pk != tid:
+                    to_remove.add(sib_pk)
+            chosen_xor_parents.add(parent.pk)
+        to_remove.discard(tid)
+        final_add.add(tid)
+
+    if to_remove:
+        entity.terms.remove(*sorted(to_remove))
+    if final_add:
+        entity.terms.add(*sorted(final_add))
+
+    if entity_kind == "layout":
         resolver.invalidate()
     elif report.get("layouts") and hasattr(entity, "layout_key"):
-        entity.layout_key = report["layouts"][0]["key"]
-        type(entity).objects.filter(pk=entity.pk).update(layout_key=entity.layout_key)
-    return sorted(ids)
+        if apply_layout is None:
+            # Publications have a separate pinned_layout field; Pages/Persons store explicit layouts in layout_key
+            should_set_layout = hasattr(entity, "pinned_layout") or not bool(getattr(entity, "layout_key", ""))
+        else:
+            should_set_layout = bool(apply_layout)
+        if should_set_layout:
+            entity.layout_key = report["layouts"][0]["key"]
+            type(entity).objects.filter(pk=entity.pk).update(layout_key=entity.layout_key)
+    return sorted(final_add)
+
+
+def bulk_autotag_entities(
+    pks: list[int],
+    *,
+    replace_branches: bool = False,
+    min_confidence: float | None = None,
+    apply_layout: bool = False,
+    record_gold_for_live: bool = False,
+    dry_run: bool = False,
+    actor=None,
+    via: str = "admin_bulk",
+    max_workers: int = 4,
+) -> dict[str, Any]:
+    """Run System-One (Laya) auto-tagging across a batch of entities (`Person`, `Publication`, `Page`, `LayoutTemplate`)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from django.contrib.admin.models import CHANGE
+    from django.db import connection, connections
+    from edw.models.entity import EntityModel
+    from .. import cache as pub_cache, editorial
+
+    clean_pks = [int(x) for x in dict.fromkeys(pks) if x]
+    entities_raw = list(EntityModel.objects.filter(pk__in=clean_pks).order_by("pk"))
+    targets = []
+    skipped_service = 0
+    for ent in entities_raw:
+        real = ent.get_real_instance() if hasattr(ent, "get_real_instance") else ent
+        if getattr(real, "is_service_agent", False):
+            skipped_service += 1
+            continue
+        targets.append(real)
+
+    def _infer_one(real_obj):
+        kind = infer_entity_kind(real_obj)
+        blocks = [] if kind == "layout" else load_blocks([real_obj.pk], live_only=False).get(real_obj.pk, [])
+        if kind in ("person", "layout"):
+            shape: set[str] = set()
+            shape_ids: list[int] = []
+        else:
+            shape = structural.shape_slugs(list(blocks), getattr(real_obj, "lead", ""))
+            shape_ids = structural.shape_term_ids(shape)
+        st = build_state(real_obj, blocks)
+        with backends.entity_context(real_obj.pk):
+            try:
+                dec = analyze_text(st, entity_kind=kind)
+            except Exception as exc:
+                dec = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
+        return real_obj, kind, st, shape, shape_ids, dec
+
+    use_threads = (
+        len(targets) > 1
+        and max_workers > 1
+        and connection.vendor == "postgresql"
+        and not connection.in_atomic_block
+    )
+
+    inferred_rows = []
+    if use_threads:
+        def _thread_worker(real_obj):
+            try:
+                return _infer_one(real_obj)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as pool:
+            inferred_rows = list(pool.map(_thread_worker, targets))
+    else:
+        inferred_rows = [_infer_one(obj) for obj in targets]
+
+    processed = 0
+    updated_entities = 0
+    added_terms_total = 0
+    errors = 0
+    backends_seen: list[str] = []
+    per_entity: list[dict[str, Any]] = []
+
+    for real_obj, kind, st, shape, shape_ids, decoded in inferred_rows:
+        if decoded.get("error") and not decoded.get("terms"):
+            errors += 1
+            per_entity.append({
+                "id": real_obj.pk,
+                "kind": kind,
+                "name": str(real_obj),
+                "error": decoded.get("error"),
+                "added_terms": [],
+            })
+            continue
+
+        processed += 1
+        b_name = str(decoded.get("backend") or "")
+        if b_name and b_name not in backends_seen:
+            backends_seen.append(b_name)
+
+        eff_terms = decoded.get("terms") or []
+        if min_confidence is not None:
+            accepted_ids = [
+                int(s["term_id"]) for s in eff_terms if float(s.get("confidence") or 0.0) >= float(min_confidence)
+            ]
+        else:
+            accepted_ids = [int(s["term_id"]) for s in eff_terms if s.get("accepted")]
+
+        layouts = (
+            []
+            if kind == "layout"
+            else resolver.rank_layouts(sorted(set(accepted_ids) | set(shape_ids)), target=kind, limit=3)
+        )
+        report = {
+            "entity_id": real_obj.pk,
+            "entity_kind": kind,
+            "shape": sorted(shape),
+            "shape_term_ids": shape_ids,
+            "terms": eff_terms,
+            "quality": decoded.get("quality"),
+            "backend": b_name,
+            "latency_ms": decoded.get("latency_ms"),
+            "layouts": layouts,
+        }
+
+        before_tids = set(real_obj.terms.exclude(path__startswith="entity/").values_list("id", flat=True))
+        if dry_run:
+            # Preview which terms would be newly added without mutating DB
+            term_name_map = {int(s["term_id"]): s.get("slug") or s.get("name") for s in eff_terms if s.get("term_id")}
+            newly_added = [term_name_map.get(tid, str(tid)) for tid in accepted_ids if tid not in before_tids]
+            if newly_added:
+                updated_entities += 1
+                added_terms_total += len(newly_added)
+            per_entity.append({
+                "id": real_obj.pk,
+                "kind": kind,
+                "name": str(real_obj),
+                "backend": b_name,
+                "existing_count": len(before_tids),
+                "added_terms": newly_added,
+                "accepted_terms": [
+                    {"slug": s.get("slug"), "name": s.get("name"), "confidence": s.get("confidence")}
+                    for s in eff_terms
+                    if (float(s.get("confidence") or 0.0) >= float(min_confidence) if min_confidence is not None else s.get("accepted"))
+                ],
+            })
+            continue
+
+        trace_kind = kind if kind in ("person", "layout") else "publication"
+        if decoded.get("questions"):
+            _record_trace(real_obj, decoded, trace_kind=trace_kind)
+        _run_shadow(real_obj, st, decoded)
+
+        apply_analysis(
+            real_obj,
+            report,
+            replace_branches=replace_branches,
+            min_confidence=min_confidence,
+            apply_layout=apply_layout,
+        )
+        after_terms = list(real_obj.terms.exclude(path__startswith="entity/").values("id", "slug", "name"))
+        after_tids = {int(t["id"]) for t in after_terms}
+        new_tids = after_tids - before_tids
+        removed_tids = before_tids - after_tids
+        new_slugs = [t["slug"] for t in after_terms if int(t["id"]) in new_tids]
+
+        if new_tids or removed_tids:
+            updated_entities += 1
+            added_terms_total += len(new_tids)
+            if actor is not None and getattr(actor, "pk", None):
+                editorial.record_admin_log_entry(
+                    real_obj,
+                    actor,
+                    action_flag=CHANGE,
+                    message=f"Пакетная ИИ-разметка S1 ({b_name or 's1'}, {via}): +{len(new_tids)} терминов ({', '.join(new_slugs[:6])})",
+                )
+
+        if record_gold_for_live:
+            is_live = False
+            if hasattr(real_obj, "is_live"):
+                is_live = bool(real_obj.is_live())
+            elif hasattr(real_obj, "is_published"):
+                is_live = bool(real_obj.is_published and getattr(real_obj, "active", True))
+            elif getattr(real_obj, "active", False):
+                is_live = True
+            if is_live:
+                record_gold(real_obj)
+
+        pub_cache.invalidate_entity(real_obj)
+        per_entity.append({
+            "id": real_obj.pk,
+            "kind": kind,
+            "name": str(real_obj),
+            "backend": b_name,
+            "added_terms": new_slugs,
+            "removed_count": len(removed_tids),
+            "total_terms": [t["slug"] for t in after_terms],
+        })
+
+    if not dry_run:
+        try:
+            from edw.admin.modern import invalidate_edw_caches
+
+            invalidate_edw_caches()
+        except Exception:
+            pass
+
+    return {
+        "requested": len(clean_pks),
+        "processed": processed,
+        "updated_entities": updated_entities,
+        "added_terms_total": added_terms_total,
+        "skipped_service": skipped_service,
+        "errors": errors,
+        "backends": backends_seen,
+        "dry_run": dry_run,
+        "per_entity": per_entity,
+    }
 
 
 def _record_trace(entity, decoded: dict, *, trace_kind: str = "publication"):

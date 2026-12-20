@@ -105,6 +105,75 @@ def _apply_bulk_publication_transition(pks: list[int], transition_name: str, com
     return {"applied": applied, "skipped": skipped, "denied": denied}
 
 
+class BulkS1AutoTagForm(forms.Form):
+    MODE_CHOICES = (
+        ("add", "Дополнить существующие термины новыми рекомендациями Laya / S1 (не удаляя текущие рубрики и XOR-группы)"),
+        ("replace", "Перезаписать ветки ИИ-классификации рекомендациями Laya / S1"),
+    )
+    mode = forms.ChoiceField(
+        label="Режим применения терминов EDW",
+        choices=MODE_CHOICES,
+        widget=forms.RadioSelect,
+        initial="add",
+    )
+    min_confidence = forms.FloatField(
+        label="Минимальный порог уверенности S1 (0.30 – 0.99)",
+        required=False,
+        min_value=0.30,
+        max_value=0.99,
+        help_text="Оставьте пустым для калиброванного порога модели по умолчанию (0.54 для персон, 0.50 для публикаций).",
+    )
+    apply_layout = forms.BooleanField(
+        label="Обновлять автоматический шаблон вёрстки (layout_key)",
+        required=False,
+        initial=False,
+        help_text="По умолчанию выключено, чтобы сохранить индивидуальные макеты карточек (например, person_story или промо-лендинги).",
+    )
+    record_gold_for_live = forms.BooleanField(
+        label="Зафиксировать как эталон обучения S1 (Gold Trace)",
+        required=False,
+        initial=False,
+        help_text="Включайте только для проверенной вручную выборки, чтобы не дообучать модель на её собственных автопредсказаниях.",
+    )
+
+
+class S1BulkAutoTagMixin:
+    @admin.action(description="ИИ-авторазметка терминов EDW (Laya / S1)")
+    def bulk_ai_autotag_entities(self, request, queryset):
+        if not roles.has_role(request.user, roles.JOURNALIST):
+            raise PermissionDenied("Недостаточно прав для запуска пакетной ИИ-авторазметки.")
+        from .ai import service as ai_service
+
+        return self._render_or_apply_bulk_action(
+            request,
+            queryset,
+            action_name="bulk_ai_autotag_entities",
+            title="Массовая ИИ-авторазметка терминов EDW (Laya / System-One)",
+            subtitle=(
+                "Пакетный анализ выбранных персоналий, публикаций или страниц моделью Laya (System-One ONNX) "
+                "с автоматическим проставлением тематических терминов и направлений компетенций EDW. "
+                "Служебные учётные записи агентов пропускаются автоматически."
+            ),
+            form_class=BulkS1AutoTagForm,
+            apply_fn=lambda pks, cd: ai_service.bulk_autotag_entities(
+                pks,
+                replace_branches=(cd.get("mode") == "replace"),
+                min_confidence=cd.get("min_confidence"),
+                apply_layout=bool(cd.get("apply_layout")),
+                record_gold_for_live=bool(cd.get("record_gold_for_live", False)),
+                actor=request.user,
+                via="admin_bulk",
+            ),
+            format_success_message=lambda rep, _cd: (
+                f"ИИ-авторазметка Laya ({', '.join(rep['backends']) or 'S1'}) завершена: "
+                f"обработано {rep['processed']} объектов, обновлено {rep['updated_entities']} "
+                f"(добавлено терминов: +{rep['added_terms_total']}"
+                f"{', пропущено служебных: ' + str(rep['skipped_service']) if rep['skipped_service'] else ''}"
+                f"{', ошибок: ' + str(rep['errors']) if rep['errors'] else ''})."
+            ),
+        )
+
+
 class PublicationBulkTransitionMixin:
     @admin.action(description="Изменить статус выпуска (FSM) для выбранных публикаций")
     def bulk_transition_publications(self, request, queryset):
@@ -197,9 +266,9 @@ class BaseDataMartAdmin(ModernDataMartAdmin):
     pass
 
 
-class BaseEntityParentAdmin(PublicationBulkTransitionMixin, ModernEntityParentAdmin):
+class BaseEntityParentAdmin(S1BulkAutoTagMixin, PublicationBulkTransitionMixin, ModernEntityParentAdmin):
     list_display = ("id", "get_entity_name", "get_entity_type", "get_fsm_status", "active", "created_at", "updated_at")
-    actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_transition_publications")
+    actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_ai_autotag_entities", "bulk_transition_publications")
 
     @admin.display(description="Статус FSM")
     def get_fsm_status(self, obj):
@@ -211,9 +280,9 @@ class BaseEntityParentAdmin(PublicationBulkTransitionMixin, ModernEntityParentAd
         return "—"
 
 
-class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransitionMixin, ModernEntityChildAdmin):
+class BasePublicationAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, PublicationBulkTransitionMixin, ModernEntityChildAdmin):
     show_in_index = True
-    actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_transition_publications")
+    actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_ai_autotag_entities", "bulk_transition_publications")
     change_form_template = "admin/edw_publisher/publication/change_form.html"
     list_display = (
         "id", "title", "status", "section_path", "effective_layout",
@@ -410,8 +479,9 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
         return super().response_change(request, obj)
 
 
-class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
+class BasePageAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, ModernEntityChildAdmin):
     show_in_index = True
+    actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_ai_autotag_entities")
     change_list_template = "admin/edw_publisher/page/change_list.html"
     change_form_template = "admin/edw_publisher/page/change_form.html"
     PAGE_VIEW_SESSION_KEY = "edw_publisher_page_admin_view"
@@ -710,8 +780,9 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
         return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
 
 
-class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
+class BasePersonAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, ModernEntityChildAdmin):
     show_in_index = True
+    actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_ai_autotag_entities")
     change_form_template = "admin/edw_publisher/person/change_form.html"
     list_display = (
         "id", "name", "slug", "position", "experience_years", "is_published", "sort_order",

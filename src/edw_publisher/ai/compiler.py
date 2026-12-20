@@ -23,10 +23,14 @@ _PERSON_STOP_STEMS = frozenset({
     "страни", "матери", "публик", "шаблон", "вёрстк", "верстк", "встрое",
     "раздел", "ключев", "структ", "элемен", "исполь", "примен", "официа",
     "регион", "единая", "катало", "блоков", "карточ", "описан", "пользо",
+    "семейн", "центра", "центре", "детьми", "детски", "детска", "детско",
+    "родите", "ребёнк", "ребенк", "заняти", "индиви", "группо", "развит",
+    "поддер", "сопров", "помощи", "особен", "органи", "белгор", "рамках",
 })
 _PERSON_SHORT_TOKENS = frozenset({
     "тз", "иб", "ии", "qa", "ui", "ux", "ci", "cd", "pm", "b2g",
     "c++", "оск", "сми", "бд", "rag", "llm", "mcp", "etl", "sql", "api", "css",
+    "афк", "сбо", "рас", "адк",
 })
 
 
@@ -363,13 +367,21 @@ def decode(
             p_max = max([float(v) for v in probs.values()], default=0.0)
             n_opts = max(1, len(slot.term_ids))
             uniform_p = 1.0 / n_opts
+            overlap_by_tid: dict[int, tuple[int, float]] = {}
+            for opt_key, tid in slot.term_ids.items():
+                desc_full = (slot.descriptions or {}).get(tid, slot.names.get(tid, ""))
+                c_stems = _domain_stems(desc_full)
+                ov = len(doc_stems & c_stems) if (doc_stems and c_stems) else 0
+                cv = ov / max(3, min(5, len(c_stems))) if c_stems else 0.0
+                overlap_by_tid[tid] = (ov, cv)
+            max_slot_overlap = max((ov for ov, _ in overlap_by_tid.values()), default=0)
+
             for opt_key, tid in slot.term_ids.items():
                 p_raw = float(probs.get(opt_key, 0.0))
                 tslug = (slot.slugs or {}).get(tid, opt_key)
                 desc_full = (slot.descriptions or {}).get(tid, slot.names.get(tid, ""))
                 c_stems = _domain_stems(desc_full)
-                overlap = len(doc_stems & c_stems) if (doc_stems and c_stems) else 0
-                cov = overlap / max(3, min(5, len(c_stems))) if c_stems else 0.0
+                overlap, cov = overlap_by_tid[tid]
                 neural_rel = (p_raw / p_max) if p_max > 0 else 0.0
 
                 # Top neural winner with clear margin above uniform, plus multi-label domain evidence
@@ -394,12 +406,14 @@ def decode(
                         score = max(score, min(0.89, 0.58 + 0.26 * p_raw))
                 else:
                     score = 0.34 * (neural_rel ** 0.5) + 0.64 * min(1.0, cov)
-                    if p_raw == p_max and p_raw >= uniform_p * 1.8:
+                    if p_raw == p_max and p_raw >= uniform_p * 1.8 and (overlap >= 1 or max_slot_overlap == 0 or p_raw >= 0.58):
                         score = max(score, min(0.97, 0.70 + 0.27 * p_raw))
                     elif p_raw >= uniform_p * 1.6 and overlap >= 1:
                         score = max(score, min(0.92, 0.54 + 0.35 * neural_rel))
                     elif overlap >= 2:
                         score = max(score, min(0.91, 0.46 + 0.14 * overlap + 0.18 * (neural_rel ** 0.5)))
+                    elif overlap >= 1 and neural_rel >= 0.55:
+                        score = max(score, min(0.86, 0.52 + 0.24 * neural_rel))
 
                 score_clamped = round(min(0.98, max(0.01, score)), 3)
                 suggestions.append({
