@@ -247,17 +247,81 @@ class PublicationMixin(models.Model):
             and self.archived_at is None
         )
 
-    def get_short_subtitle(self, words: int = 24) -> str:
+    def get_short_subtitle(self, words: int = 28) -> str:
+        import re
+        from django.utils.html import strip_tags
         from django.utils.text import Truncator
 
-        return Truncator(self.subtitle or self.lead or "").words(words, truncate="\u2026")
+        raw = strip_tags(self.subtitle or self.lead or self.geo_summary or self.meta_description or "").strip()
+        raw = re.sub(r"\s+", " ", raw)
+        letters = [ch for ch in raw if ch.isalpha()]
+        if len(letters) >= 24 and (sum(1 for ch in letters if ch.isupper()) / len(letters)) > 0.72:
+            keep_upper = {
+                "РАС", "ОВЗ", "НКО", "ПМПК", "МСЭ", "ИПРА", "РФ", "БРОО", "ФРЦ",
+                "АДК", "АФК", "СМИ", "ФЗ", "ООН", "ВОЗ", "ИТ", "ИИ", "ПО", "ЭВМ",
+                "БД", "ГИС", "СБП", "I", "II", "III", "IV", "V", "VI", "VII", "VIII",
+                "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX",
+            }
+            low = raw.lower()
+            tokens = re.split(r"(\W+)", low)
+            cap_next = True
+            rebuilt: list[str] = []
+            for tok in tokens:
+                if not tok:
+                    continue
+                if tok.isalpha():
+                    up = tok.upper()
+                    if up in keep_upper:
+                        rebuilt.append(up)
+                    elif cap_next:
+                        rebuilt.append(tok[:1].upper() + tok[1:])
+                    else:
+                        rebuilt.append(tok)
+                    cap_next = False
+                else:
+                    rebuilt.append(tok)
+                    if any(mark in tok for mark in (".", "!", "?", "«", "\"")):
+                        if "»" not in tok:
+                            cap_next = True
+            raw = "".join(rebuilt)
+        return Truncator(raw).words(words, truncate="\u2026")
 
     def get_summary_extra(self, context=None):
+        from django.utils.formats import date_format
+
         dt = self.date_published
+        pub_date_display = ""
+        if dt is not None:
+            try:
+                pub_date_display = date_format(timezone.localtime(dt), "j E Y")
+            except Exception:
+                pub_date_display = ""
+
+        rubrics: list[str] = []
+        if self.pk and hasattr(self, "terms"):
+            try:
+                seen: set[str] = set()
+                for t in self.terms.all():
+                    if not getattr(t, "active", True) or getattr(t, "parent_id", None) is None:
+                        continue
+                    t_path = str(getattr(t, "path", "") or "")
+                    if t_path.startswith(("entity/", "added-year", "added-month", "added-day", "person-")):
+                        continue
+                    t_name = str(getattr(t, "name", "") or "").strip()
+                    if t_name and t_name not in seen:
+                        seen.add(t_name)
+                        rubrics.append(t_name)
+                        if len(rubrics) >= 3:
+                            break
+            except Exception:
+                rubrics = []
+
         return {
             "url": self.get_detail_url(),
             "short_subtitle": self.get_short_subtitle(),
             "published_at": dt.isoformat() if dt else None,
+            "published_date_display": pub_date_display,
+            "rubrics": rubrics,
             "tags": list(self.tags or []),
             "section_path": self.section_path or "/",
         }
