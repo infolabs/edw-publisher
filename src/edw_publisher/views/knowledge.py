@@ -58,6 +58,15 @@ def _parse_int_opt(raw: Any) -> int | None:
     return None
 
 
+def _parse_page_num(raw: Any) -> int:
+    if raw in (None, ""):
+        return 1
+    s = str(raw).strip()
+    if s.isdigit():
+        return max(1, min(int(s), 200))
+    return 1
+
+
 @require_GET
 def public_search_api(request: HttpRequest) -> JsonResponse:
     """Fast rate-limited JSON endpoint powering the ⌘K header modal & live search."""
@@ -79,10 +88,11 @@ def public_search_api(request: HttpRequest) -> JsonResponse:
     q = (request.GET.get("q") or "").strip()
     kinds = _parse_kinds_csv(request.GET.get("kind"))
     year = _parse_int_opt(request.GET.get("year"))
+    page_num = _parse_page_num(request.GET.get("page"))
     try:
-        limit = max(1, min(int(request.GET.get("limit") or 8), 20))
+        limit = max(1, min(int(request.GET.get("limit") or 6), 20))
     except ValueError:
-        limit = 8
+        limit = 6
 
     report = search_knowledge(
         q,
@@ -90,6 +100,7 @@ def public_search_api(request: HttpRequest) -> JsonResponse:
         entity_kinds=kinds,
         year=year,
         top_k=limit,
+        page=page_num,
         include_drafts=False,
     )
     return JsonResponse(report, status=200, json_dumps_params={"ensure_ascii": False})
@@ -105,9 +116,15 @@ def _format_search_markdown(sname: str, report: dict[str, Any]) -> str:
         lines.append("Укажите поисковый запрос в параметре `?q=...`.")
         return "\n".join(lines) + "\n"
 
+    pag = report.get("pagination") or {}
+    page_str = (
+        f" · **Страница:** {pag.get('page', 1)} из {pag.get('total_pages', 1)}"
+        if int(pag.get("total_pages") or 1) > 1
+        else ""
+    )
     lines.append(
         f"**Запрос:** `{q}` · **Режим:** `{report.get('mode_used')}` · "
-        f"**Найдено объектов:** {report.get('total_candidates', 0)} ({report.get('elapsed_ms', 0)} мс)"
+        f"**Найдено материалов:** {report.get('total_candidates', 0)}{page_str} ({report.get('elapsed_ms', 0)} мс)"
     )
     lines.append("")
 
@@ -150,6 +167,8 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
     if active_kind not in ("page", "publication", "person"):
         active_kind = ""
     active_year = _parse_int_opt(request.GET.get("year"))
+    page_num = _parse_page_num(request.GET.get("page"))
+    per_page = max(1, min(int(cfg.get("per_page") or 10), 30))
     raw_group = (request.GET.get("group") or "").strip().lower()
     group_mode = "kind" if (raw_group == "kind" and not active_kind) else "relevance"
 
@@ -159,7 +178,8 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
             mode="auto",
             entity_kinds=[active_kind] if active_kind else None,
             year=active_year,
-            top_k=15,
+            top_k=per_page,
+            page=page_num,
             include_drafts=False,
         )
         if q
@@ -174,6 +194,19 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
             "results": [],
             "documents": [],
             "sections": [],
+            "pagination": {
+                "page": 1,
+                "per_page": per_page,
+                "total_items": 0,
+                "total_pages": 1,
+                "has_prev": False,
+                "has_next": False,
+                "prev_page": None,
+                "next_page": None,
+                "start_index": 0,
+                "end_index": 0,
+                "page_numbers": [1],
+            },
         }
     )
 
@@ -249,6 +282,7 @@ def mcp_knowledge(request: HttpRequest) -> JsonResponse:
 
     year = _parse_int_opt(body.get("year"))
     top_k = max(1, min(int(body.get("top_k") or 8), 25))
+    page_num = _parse_page_num(body.get("page"))
     mode = str(body.get("mode") or "auto").strip().lower()
     inc_raw = body.get("include_drafts", False)
     include_drafts = inc_raw in (True, "1", "true", "yes", 1)
@@ -260,6 +294,7 @@ def mcp_knowledge(request: HttpRequest) -> JsonResponse:
         term_ids=term_ids,
         year=year,
         top_k=top_k,
+        page=page_num,
         include_drafts=include_drafts,
     )
     if not report.get("ok"):

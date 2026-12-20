@@ -68,7 +68,7 @@
         <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}{% if group_mode == 'kind' %}&amp;group=kind{% endif %}"
            class="mk-kb-chip{% if not active_kind %} is-active{% endif %}">
           Все разделы
-          {% if query and search_report.total_candidates %}<span>{{ search_report.total_candidates }}</span>{% endif %}
+          {% if query and search_report.facets.total_all_kinds %}<span>{{ search_report.facets.total_all_kinds }}</span>{% elif query and search_report.total_candidates %}<span>{{ search_report.total_candidates }}</span>{% endif %}
         </a>
         <a href="/search/?q={{ query|urlencode }}&amp;kind=page{% if active_year %}&amp;year={{ active_year }}{% endif %}"
            class="mk-kb-chip{% if active_kind == 'page' %} is-active{% endif %}">
@@ -108,17 +108,17 @@
     {% else %}
       <div class="mk-kb-status-row">
         <span>
-          По запросу <strong>«{{ query }}»</strong> показано материалов: <strong>{{ search_report.documents|length }}</strong>{% if search_report.total_candidates > search_report.documents|length %} (всего найдено: {{ search_report.total_candidates }}){% endif %}
+          По запросу <strong>«{{ query }}»</strong> найдено материалов: <strong>{{ search_report.total_candidates }}</strong>{% if search_report.pagination.total_pages > 1 %} (показаны {{ search_report.pagination.start_index }}–{{ search_report.pagination.end_index }}, стр. {{ search_report.pagination.page }} из {{ search_report.pagination.total_pages }}){% endif %}
         </span>
         <div class="mk-kb-status-row__right">
           {% if not active_kind and search_report.sections|length > 1 %}
             <div class="mk-kb-view-toggle" role="group" aria-label="Группировка выдачи">
-              <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+              <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}{% if search_report.pagination.page > 1 %}&amp;page={{ search_report.pagination.page }}{% endif %}"
                  class="mk-kb-view-toggle__btn{% if group_mode != 'kind' %} is-active{% endif %}"
                  data-kb-view-switch="relevance">
                 По релевантности
               </a>
-              <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}&amp;group=kind"
+              <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}&amp;group=kind{% if search_report.pagination.page > 1 %}&amp;page={{ search_report.pagination.page }}{% endif %}"
                  class="mk-kb-view-toggle__btn{% if group_mode == 'kind' %} is-active{% endif %}"
                  data-kb-view-switch="kind">
                 По разделам
@@ -132,7 +132,7 @@
               <i class="fa fa-database" aria-hidden="true"></i> PostgreSQL FTS
             {% endif %}
             · {{ search_report.elapsed_ms }} мс
-            · <a href="/search.md?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}">.md</a>
+            · <a href="/search.md?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}{% if search_report.pagination.page > 1 %}&amp;page={{ search_report.pagination.page }}{% endif %}">.md</a>
           </span>
         </div>
       </div>
@@ -258,6 +258,39 @@
               </section>
             {% endfor %}
           </div>
+        {% endif %}
+
+        {% if search_report.pagination.total_pages > 1 %}
+          <nav class="mk-kb-pagination" aria-label="Страницы результатов поиска">
+            {% if search_report.pagination.has_prev %}
+              <a class="mk-kb-page-btn mk-kb-page-btn--nav"
+                 href="/search/?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}{% if active_year %}&amp;year={{ active_year }}{% endif %}{% if group_mode == 'kind' and not active_kind %}&amp;group=kind{% endif %}&amp;page={{ search_report.pagination.prev_page }}"
+                 data-kb-page-link>
+                ← Назад
+              </a>
+            {% endif %}
+
+            {% for pnum in search_report.pagination.page_numbers %}
+              {% if pnum %}
+                <a class="mk-kb-page-btn{% if pnum == search_report.pagination.page %} is-active{% endif %}"
+                   href="/search/?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}{% if active_year %}&amp;year={{ active_year }}{% endif %}{% if group_mode == 'kind' and not active_kind %}&amp;group=kind{% endif %}&amp;page={{ pnum }}"
+                   data-kb-page-link
+                   {% if pnum == search_report.pagination.page %}aria-current="page"{% endif %}>
+                  {{ pnum }}
+                </a>
+              {% else %}
+                <span class="mk-kb-page-ellipsis" aria-hidden="true">…</span>
+              {% endif %}
+            {% endfor %}
+
+            {% if search_report.pagination.has_next %}
+              <a class="mk-kb-page-btn mk-kb-page-btn--nav"
+                 href="/search/?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}{% if active_year %}&amp;year={{ active_year }}{% endif %}{% if group_mode == 'kind' and not active_kind %}&amp;group=kind{% endif %}&amp;page={{ search_report.pagination.next_page }}"
+                 data-kb-page-link>
+                Вперёд →
+              </a>
+            {% endif %}
+          </nav>
         {% endif %}
       {% else %}
         <div class="mk-kb-empty">

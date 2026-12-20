@@ -8,6 +8,7 @@ produces an extractive zero-hallucination GEO Answer Capsule.
 from __future__ import annotations
 
 import html
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -407,6 +408,39 @@ def _build_answer_capsule(documents: list[dict[str, Any]], qterms: list[QueryTer
     }
 
 
+def _build_pagination(total_items: int, page: int, per_page: int) -> dict[str, Any]:
+    per_page = max(1, int(per_page or 10))
+    total_pages = max(1, math.ceil(total_items / per_page)) if total_items > 0 else 1
+    cur = max(1, min(int(page or 1), total_pages))
+    start_idx = (cur - 1) * per_page + 1 if total_items > 0 else 0
+    end_idx = min(cur * per_page, total_items) if total_items > 0 else 0
+
+    # Compact window of page numbers (with None sentinel for ellipsis)
+    page_numbers: list[int | None] = []
+    if total_pages <= 7:
+        page_numbers = list(range(1, total_pages + 1))
+    else:
+        for p in range(1, total_pages + 1):
+            if p == 1 or p == total_pages or abs(p - cur) <= 1:
+                page_numbers.append(p)
+            elif page_numbers and page_numbers[-1] is not None:
+                page_numbers.append(None)
+
+    return {
+        "page": cur,
+        "per_page": per_page,
+        "total_items": total_items,
+        "total_pages": total_pages,
+        "has_prev": cur > 1,
+        "has_next": cur < total_pages,
+        "prev_page": cur - 1 if cur > 1 else None,
+        "next_page": cur + 1 if cur < total_pages else None,
+        "start_index": start_idx,
+        "end_index": end_idx,
+        "page_numbers": page_numbers,
+    }
+
+
 def search_knowledge(
     query: str,
     *,
@@ -414,15 +448,17 @@ def search_knowledge(
     entity_kinds: list[str] | None = None,
     term_ids: list[int] | None = None,
     year: int | None = None,
-    top_k: int = 8,
+    top_k: int = 10,
+    page: int = 1,
     include_drafts: bool = False,
     max_per_entity: int | None = None,
 ) -> dict[str, Any]:
-    """Execute hybrid (`FTS + ONNX Dense + RRF`) or lexical search with entity grouping."""
+    """Execute hybrid (`FTS + ONNX Dense + RRF`) or lexical search with adaptive cutoff & pagination."""
     t0 = time.perf_counter()
     cfg = get_portal_knowledge_settings()
     ChunkModel = get_chunk_model()
     q_clean = " ".join((query or "").strip().split())[:400]
+    per_page = max(1, min(int(top_k or cfg.get("per_page") or 10), 30))
 
     if ChunkModel is None or not cfg.get("enabled"):
         return {
@@ -433,9 +469,9 @@ def search_knowledge(
             "results": [],
             "documents": [],
             "sections": [],
+            "pagination": _build_pagination(0, 1, per_page),
         }
 
-    top_k = max(1, min(int(top_k or 8), 30))
     if not q_clean:
         return {
             "ok": True,
@@ -444,10 +480,11 @@ def search_knowledge(
             "total_candidates": 0,
             "elapsed_ms": 0.0,
             "answer_capsule": None,
-            "facets": {"by_kind": {}},
+            "facets": {"by_kind": {}, "total_all_kinds": 0},
             "results": [],
             "documents": [],
             "sections": [],
+            "pagination": _build_pagination(0, 1, per_page),
         }
 
     req_mode = (mode or str(cfg.get("mode") or "auto")).strip().lower()
@@ -455,10 +492,9 @@ def search_knowledge(
         req_mode = "lexical"
 
     base_qs = ChunkModel.objects.filter(_live_visibility_q(include_drafts=include_drafts))
+    clean_kinds: set[str] = set()
     if entity_kinds:
-        clean_kinds = [str(k).strip().lower() for k in entity_kinds if str(k).strip()]
-        if clean_kinds:
-            base_qs = base_qs.filter(entity_kind__in=clean_kinds)
+        clean_kinds = {str(k).strip().lower() for k in entity_kinds if str(k).strip()}
     if year:
         base_qs = base_qs.filter(published_year=int(year))
     if term_ids:
@@ -467,7 +503,7 @@ def search_knowledge(
             base_qs = base_qs.filter(entity__terms__id__in=exp_terms).distinct()
 
     qterms = _parse_query_terms(q_clean)
-    cand_limit = max(top_k * 10, 64)
+    cand_limit = max(per_page * 16, 160)
 
     # --- 1. Lexical Pass (PostgreSQL FTS + strict word-boundary token/acronym match) ---
     lexical_scores: dict[int, float] = {}
@@ -556,18 +592,34 @@ def search_knowledge(
                     cids = [int(r[0]) for r in vec_rows]
                     bufs = [bytes(r[1]) for r in vec_rows]
                     sims = batch_cosine_scores(q_f16, bufs, embedder.dim)
-                    min_sim = float(cfg.get("min_vector_similarity") or 0.30)
-                    paired = [
-                        (cid, sim)
-                        for cid, sim in zip(cids, sims)
-                        if sim >= min_sim
-                    ]
+                    base_min_sim = float(cfg.get("min_vector_similarity") or 0.38)
+                    vec_only_min = float(cfg.get("vector_only_min_similarity") or 0.56)
+                    vec_max_drop = float(cfg.get("vector_only_max_drop") or 0.08)
+                    max_sim = max(sims) if sims else 0.0
+                    has_lexical = bool(lexical_rank_pos)
+
+                    paired: list[tuple[int, float]] = []
+                    for cid, sim in zip(cids, sims):
+                        if cid in lexical_rank_pos:
+                            # Chunks with lexical match gain dense boost above base floor
+                            if sim >= base_min_sim:
+                                paired.append((cid, sim))
+                        else:
+                            # Pure vector-only neighbors (0 lexical overlap): prevent anisotropic domain noise tail
+                            eff_floor = (
+                                max(vec_only_min, max_sim - vec_max_drop)
+                                if has_lexical
+                                else max(base_min_sim, max_sim - vec_max_drop)
+                            )
+                            if sim >= eff_floor:
+                                paired.append((cid, sim))
+
                     paired.sort(key=lambda kv: -kv[1])
                     for pos, (cid, sim) in enumerate(paired[:cand_limit], start=1):
                         vector_scores[cid] = float(sim)
                         vector_rank_pos[cid] = pos
 
-    # --- 3. Reciprocal Rank Fusion (RRF) & Entity Grouping -----------------------
+    # --- 3. Reciprocal Rank Fusion (RRF), Adaptive Cutoff & Pagination -----------
     all_candidate_ids = set(lexical_rank_pos) | set(vector_rank_pos)
     if not all_candidate_ids:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -578,10 +630,11 @@ def search_knowledge(
             "total_candidates": 0,
             "elapsed_ms": elapsed_ms,
             "answer_capsule": None,
-            "facets": {"by_kind": {}},
+            "facets": {"by_kind": {}, "total_all_kinds": 0},
             "results": [],
             "documents": [],
             "sections": [],
+            "pagination": _build_pagination(0, 1, per_page),
         }
 
     rrf_k = float(cfg.get("rrf_k") or 60)
@@ -619,34 +672,32 @@ def search_knowledge(
 
     fused.sort(key=lambda pair: -pair[0])
 
+    # Adaptive relative leader cutoff (default >= 55% of top RRF score)
+    rel_cutoff_ratio = float(cfg.get("relative_score_cutoff") or 0.55)
+    if fused and rel_cutoff_ratio > 0:
+        min_rrf_score = fused[0][0] * rel_cutoff_ratio
+        fused = [(sc, cid) for sc, cid in fused if sc >= min_rrf_score]
+
     cap_per_entity = int(max_per_entity if max_per_entity is not None else max(3, int(cfg.get("max_chunks_per_entity") or 2)))
     cap_per_entity = max(1, cap_per_entity)
 
-    by_kind_counts: dict[str, int] = {}
-    seen_entities_for_facets: set[tuple[str, int]] = set()
-    for _, cid in fused:
-        c_obj = chunk_objs[cid]
-        ekey = (c_obj.entity_kind, int(c_obj.entity_id))
-        if ekey not in seen_entities_for_facets:
-            seen_entities_for_facets.add(ekey)
-            by_kind_counts[c_obj.entity_kind] = by_kind_counts.get(c_obj.entity_kind, 0) + 1
-
-    # Collect chunks until we have `top_k` distinct documents (with up to `cap_per_entity` sub-chunks each)
+    # Group all surviving relevant documents (up to 200) so facet counts & pagination stay 100% consistent across kind tabs
+    max_relevant_docs = 200
     per_entity_used: dict[int, int] = {}
     distinct_eids: set[int] = set()
-    all_selected_hits: list[dict[str, Any]] = []
+    all_relevant_hits: list[dict[str, Any]] = []
 
     for rrf_score, cid in fused:
         c_obj = chunk_objs[cid]
         eid = int(c_obj.entity_id)
-        if eid not in distinct_eids and len(distinct_eids) >= top_k:
+        if eid not in distinct_eids and len(distinct_eids) >= max_relevant_docs:
             continue
         if per_entity_used.get(eid, 0) >= cap_per_entity:
             continue
         distinct_eids.add(eid)
         per_entity_used[eid] = per_entity_used.get(eid, 0) + 1
         plain_snip, html_snip = _build_snippet(c_obj.content, qterms)
-        all_selected_hits.append(
+        all_relevant_hits.append(
             {
                 "chunk_id": cid,
                 "entity_id": eid,
@@ -668,22 +719,62 @@ def search_knowledge(
             }
         )
 
-    documents, sections = _group_chunks_into_documents(all_selected_hits, max_docs=top_k, max_subhits_per_doc=2)
-    flat_results = all_selected_hits[: max(top_k, len(documents))]
-    capsule = _build_answer_capsule(documents, qterms)
+    unfiltered_documents, _ = _group_chunks_into_documents(
+        all_relevant_hits,
+        max_docs=max_relevant_docs,
+        max_subhits_per_doc=2,
+    )
+
+    by_kind_counts: dict[str, int] = {}
+    for doc in unfiltered_documents:
+        k = doc["entity_kind"]
+        by_kind_counts[k] = by_kind_counts.get(k, 0) + 1
+    total_all_kinds = len(unfiltered_documents)
+
+    all_documents = (
+        [d for d in unfiltered_documents if d["entity_kind"] in clean_kinds]
+        if clean_kinds
+        else unfiltered_documents
+    )
+
+    total_docs = len(all_documents)
+    pagination = _build_pagination(total_docs, page=page, per_page=per_page)
+    cur_page = pagination["page"]
+    offset = (cur_page - 1) * per_page
+    page_documents = all_documents[offset : offset + per_page]
+
+    sections: list[dict[str, Any]] = []
+    for kind_key, sec_title, sec_icon in _SECTION_META:
+        kind_docs = [d for d in page_documents if d["entity_kind"] == kind_key]
+        if kind_docs:
+            sections.append(
+                {
+                    "kind": kind_key,
+                    "title": sec_title,
+                    "icon": sec_icon,
+                    "count": len(kind_docs),
+                    "total_in_kind": by_kind_counts.get(kind_key, len(kind_docs)),
+                    "documents": kind_docs,
+                }
+            )
+
+    page_eids = {d["entity_id"] for d in page_documents}
+    flat_results = [h for h in all_relevant_hits if h["entity_id"] in page_eids]
+    capsule = _build_answer_capsule(all_documents[:5], qterms) if cur_page == 1 else None
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     return {
         "ok": True,
         "mode_used": mode_used,
         "query": q_clean,
-        "total_candidates": len(seen_entities_for_facets),
+        "total_candidates": total_docs,
         "elapsed_ms": elapsed_ms,
         "answer_capsule": capsule,
-        "facets": {"by_kind": by_kind_counts},
+        "facets": {"by_kind": by_kind_counts, "total_all_kinds": total_all_kinds},
         "results": flat_results,
-        "documents": documents,
+        "documents": page_documents,
         "sections": sections,
+        "pagination": pagination,
     }
 
 
