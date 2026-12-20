@@ -68,7 +68,7 @@ def index_entity(
     embed: bool = True,
     force: bool = False,
     embedder: BaseEmbedder | None = None,
-    batch_size: int = 8,
+    batch_size: int = 2,
 ) -> dict[str, Any]:
     """Incrementally index a single ``Page``, ``Publication``, or ``Person``."""
     ChunkModel = get_chunk_model()
@@ -182,7 +182,7 @@ def rebuild_knowledge_index(
     entity_kinds: list[str] | None = None,
     embed: bool = True,
     force: bool = False,
-    batch_size: int = 8,
+    batch_size: int = 2,
 ) -> dict[str, Any]:
     """Rebuild the entire knowledge index across Page, Publication, and Person models."""
     t0 = time.perf_counter()

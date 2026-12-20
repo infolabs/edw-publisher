@@ -227,6 +227,7 @@ class OnnxEmbedder(BaseEmbedder):
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = self.threads
                 opts.inter_op_num_threads = 1
+                opts.enable_cpu_mem_arena = False
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 sess = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
                 raw_tok = Tokenizer.from_file(str(tok_path))

@@ -32,8 +32,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--batch-size",
             type=int,
-            default=8,
-            help="Embedding batch size (default: 8).",
+            default=2,
+            help="Embedding batch size (default: 2 to bound CPU ONNX arena memory).",
         )
 
     def handle(self, *args, **options) -> None:
