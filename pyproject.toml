@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "edw-publisher"
-version = "0.1.0.dev0"
+version = "0.2.0"
 requires-python = ">=3.12"
 description = "Semantic publishing, newsroom & GEO engine for django-edw: typed content blocks, FSM editorial workflow, anti-spam forms, multi-channel syndication, System-One local AI tagging, and MCP editorial tools"
 readme = "README.md"

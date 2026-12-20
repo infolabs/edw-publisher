@@ -1,4 +1,4 @@
-# `edw-publisher` Reference: 24 `ContentBlock` Schemas & 35 `publisher_*` MCP Tools
+# `edw-publisher` (`0.2.0`) Reference: 24 `ContentBlock` Schemas & 35 `publisher_*` MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 

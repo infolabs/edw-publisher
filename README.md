@@ -1,4 +1,4 @@
-# EDW Publisher (`0.1.0`)
+# EDW Publisher (`0.2.0`)
 
 🌐 **English** | **[Русский (README.ru.md)](README.ru.md)**
 
@@ -46,7 +46,7 @@ flowchart LR
         TAX --> DM
     end
 
-    subgraph Pub["edw-publisher 0.1.0"]
+    subgraph Pub["edw-publisher 0.2.0"]
         BLK["24 Typed ContentBlocks\nnh3 Sanitizer · Batch Entity-Ref"]
         FSM["Editorial FSM & Revisions\nJournalist · Editor · Chief · Shadow Drafts"]
         FRM["Form Designer & Polls\nWebCrypto SHA-256 Micro-PoW"]
@@ -193,7 +193,7 @@ edw-publisher-ai-worker \
 
 `edw-publisher`'s guiding architectural principle is **not to rebuild heavy pixel-canvas builders inside Django Admin, but to pair schema-strict visual Admin cards for all 24 `ContentBlock` types with a "Conversational Page Studio"** (natural-language section assembly over MCP, live multimodal viewport preview, and 1-click approval with guaranteed `100/100` GEO Readiness).
 
-### 1. Shipped in `0.1.x` – `0.2` (In Production ✓)
+### 1. Shipped in `0.1.x` – `0.2.0` (In Production ✓)
 
 | Milestone | Status | Delivered Capabilities in `edw-publisher` |
 |---|---|---|
@@ -203,9 +203,9 @@ edw-publisher-ai-worker \
 | **`Stage C` · Local `System-One` Triage & Agent Co-Processor** | **Shipped ✓** | WebCrypto SHA-256 Micro-PoW + two-threshold local `S1` Soft Quarantine & open-world `noul` form routing, 1-click Admin Active Learning into `AIDecisionTrace`, streaming Zero-PII `Laya S1` distillation on information from open-source online media (`94.7%` choice accuracy, `ECE = 0.0128`, `F1 = 1.000` form anti-spam on `0 MB` GPU-VRAM CPU ONNX), batch `publisher_s1_classify` MCP co-processor, dry-run form simulator, and `S1` `erid` preflight checks. |
 | **`v0.2` · Temporal Range Facet & Chronological DataMart Navigation** | **Shipped ✓** | Non-linear logarithmic dual-thumb period selector with adaptive density histogram (`month` / `quarter` / `year`), 1-click year pills, `7 d. / 30 d. / Year / All` presets, dual layout modes (`sidebar` inside rubricators & horizontal `toolbar` above cards, including sidebarless `DataMart`s), `date_filter` / `date_label` options on `datamart_embed`, and synchronized server-side `.dm-snapshot` + `ItemList` filtering on `?year=` / `?date_from=` / `?date_to=` for GEO crawlers. |
 
-### 2. Product Roadmap (`v0.2` → `v1.0`)
+### 2. Product Roadmap (`v0.2.x` → `v1.0`)
 
-1. **`v0.2` — Extended Personal Data Retention & Form Consent Governance**:
+1. **`v0.2.x` — Extended Personal Data Retention & Form Consent Governance**:
    - Versioned consent-text registries binding every `FormSubmission` to an exact consent revision/hash, scheduled per-form submission retention TTLs (automated purge or PII anonymization after `N` days), and fine-grained per-form / per-department RBAC in Django Admin.
 2. **`v0.3` — Regional Media Monitoring & `S1` Newsroom Intake Radar**:
    - Pluggable ingestion pipeline for open regional and industry feeds (RSS, public social channels, official press releases) performing near-duplicate story clustering, local `System-One` noise/promo filtering, and ranked editorial pitch queues with 1-click `Publication(status="draft")` scaffolding.

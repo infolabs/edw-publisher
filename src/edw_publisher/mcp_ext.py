@@ -94,7 +94,7 @@ def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, An
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json; charset=utf-8",
-        "User-Agent": "edw-mcp-publisher/0.1.0",
+        "User-Agent": "edw-mcp-publisher/0.2.0",
     }
     auth = client._auth_header()
     if auth:
