@@ -11,6 +11,7 @@ from django.db import transaction
 from django.utils.text import slugify
 
 from edw_publisher import conf
+from edw_publisher.knowledge.signals import suspend_knowledge_signals
 from edw_publisher.models.publication import PUBLISHED
 from edw_publisher.wordpress_importer import (
     FilerMediaImporter,
@@ -39,6 +40,10 @@ class Command(BaseCommand):
         parser.add_argument("--reindex-knowledge", action="store_true", help="Пересобрать индекс базы знаний Hybrid RAG после импорта")
 
     def handle(self, *args, **opts):
+        with suspend_knowledge_signals():
+            return self._run_import(*args, **opts)
+
+    def _run_import(self, *args, **opts):
         wp_url = str(opts["wp_url"]).rstrip("/")
         cache_dir = opts["cache_dir"]
         api_cache = str(Path(cache_dir) / "wp_api") if cache_dir else ""

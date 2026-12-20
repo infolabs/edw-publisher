@@ -1,7 +1,9 @@
 """Automatic incremental KnowledgeChunk synchronization signals."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
+import threading
 from typing import Any
 
 from django.apps import apps
@@ -15,10 +17,22 @@ from .indexer import delete_entity_chunks, index_entity
 logger = logging.getLogger(__name__)
 
 _CONNECTED = False
+_STATE = threading.local()
+
+
+@contextmanager
+def suspend_knowledge_signals():
+    """Temporarily suppress per-save KnowledgeChunk re-indexing during bulk ETL imports."""
+    prev = getattr(_STATE, "suspended", False)
+    _STATE.suspended = True
+    try:
+        yield
+    finally:
+        _STATE.suspended = prev
 
 
 def _schedule_entity_reindex(entity_id: int) -> None:
-    if not entity_id:
+    if not entity_id or getattr(_STATE, "suspended", False):
         return
     cfg = get_portal_knowledge_settings()
     if not cfg.get("package_enabled") or not cfg.get("auto_index_on_save", True):
