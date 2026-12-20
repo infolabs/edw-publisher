@@ -1,6 +1,6 @@
 ---
 name: edw-webmaster
-description: Governed AI webmaster workflow for edw-publisher and django-edw portals — assembling typed 24-block pages, news/case-study workflows, team CV profiles with smart focal portraits, 9:16/16:9 chaptered video showcases, Hybrid RAG knowledge retrieval (publisher_knowledge_search), Shadow Draft revisions, 1-tap messenger approvals (/editorial/review/<token>/), semantic entity-ref gardening, public_reachability (Why-404) diagnostics, GEO 100/100, and multimodal Desktop/Mobile Visual QA via MCP.
+description: Governed AI webmaster workflow for edw-publisher and django-edw portals — assembling typed 24-block pages, news/case-study workflows, team CV profiles with smart focal portraits & S1 competency autotagging, LayoutTemplate previews & S1 routing-profile autotagging, controlled DataMart deactivation/deletion, 9:16/16:9 chaptered video showcases, Hybrid RAG knowledge retrieval (publisher_knowledge_search), Shadow Draft revisions, 1-tap messenger approvals (/editorial/review/<token>/), semantic entity-ref gardening, public_reachability (Why-404) diagnostics, GEO 100/100, and multimodal Desktop/Mobile Visual QA via MCP.
 ---
 
 # EDW Publisher — Governed AI Webmaster Skill (`edw-publisher` + `edw-mcp`)
@@ -43,9 +43,9 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 5. Run `publisher_preflight_check` (target: `preflight_score = 100/100`, `geo_score >= 95`, `errors = []`) and `publisher_visual_snapshot` (`Desktop 1440×900` + `Mobile 430×932`, `horizontal_overflow: false`, `broken_images: []`).
 
 ### B. Onboarding or Updating a Team Member / Expert Profile (`Person`)
-1. Search taxonomy competencies via `edw_search_terms` (e.g., `person-group`, `person-competency`). Keep the directory group term (such as `team`) plus 3–5 concise competency slugs.
+1. Search taxonomy competencies via `edw_search_terms` (e.g., `person-group`, `person-competency` — 12 domain competencies including `frontend-ui-ux`, `devops-infrastructure`, `qa-testing`, `data-engineering-db`, `python-backend`, `ai-knowledge-graphs`, `product-project-management`, etc.). Keep the directory group term (such as `team`) plus 3–5 concise competency slugs.
 2. Prepare portrait via `publisher_attach_media` (`focal_x=0.5`, `focal_y=0.28..0.38` so circular and square WebP avatars frame the face cleanly without clipping). Leave `photo_file_id` empty if no photo is approved yet (renders clean monogram).
-3. Upsert metadata via `publisher_upsert_person` (`name`, `position`, integer `experience_years`, `headline`, `geo_summary`, `key_facts`, `sort_order`, `terms`, `related_publication_ids`), then add/patch CV sections (`cv_experience`, `cv_credentials`, `cv_education`).
+3. Upsert metadata via `publisher_upsert_person` (`name`, `position`, integer `experience_years`, `headline`, `geo_summary`, `key_facts`, `sort_order`, `terms`, `related_publication_ids`), then add/patch CV sections (`cv_experience`, `cv_credentials`, `cv_education`). You can also call `publisher_analyze_draft(person_id=...)` (`~350 ms` 1-pass calibrated `choice_multi` S1 inference) to suggest or verify competency terms directly from the CV text.
 4. Verify `publisher_preflight_check`, `publisher_visual_snapshot`, and `public_reachability` (`is_publicly_reachable`, `directory_visible`, `recommended_share_url`).
 
 ### C. Releasing an Article, News Item, or Case Study (`Publication`)
@@ -59,10 +59,13 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 2. Call `publisher_semantic_gardener(apply=false)` to inspect unlinked entity mentions, stale `data-entity-ref` attributes, and cross-page numeric/metric drift.
 3. Fix flagged entities surgically via `publisher_patch_block` / `publisher_upsert_*` and re-verify with `publisher_preflight_check`.
 
-### E. Creating, Deactivating, or Deleting DataMarts (`DataMart`)
-1. **Inspect first**: call `edw_list_datamarts` to check existing `slug`, `id`, `path`, and active state (`*(неактивна)*` when `active=false`).
-2. **Deactivate without losing configuration (recommended reversible archive)**:
+### E. Managing DataMarts (`DataMart`) & Layout Routing Profiles (`LayoutTemplate`)
+1. **Inspect DataMarts first**: call `edw_list_datamarts` to check existing `slug`, `id`, `path`, and active state (`*(неактивна)*` when `active=false`).
+2. **Deactivate a DataMart without losing configuration (recommended reversible archive)**:
    - Call `edw_save_datamart(action="update", data_mart="<slug_or_id>", active=false)` — removes the DataMart from active public selection while preserving its `terms`, `exclude_terms`, `relations`, and `id` (re-enable anytime with `active=true`). Do **not** pass `terms` or `exclude_terms` when toggling only `active`, `name`, `description`, `ordering`, or `limit`, so existing filter terms stay intact.
 3. **Permanent deletion of scratch / unused DataMarts**:
    - Call `edw_delete_datamart(data_mart="<slug_or_id>")` (requires `allow_publish` policy for service agents).
    - Server guardrails (`PublisherEdwWriteBackend`) automatically block deleting or deactivating under `draft_only` any DataMart embedded in a page/article `datamart_embed` block or bound to a `SyndicationFeed`, as well as marts with child nodes or `delete_restriction`. Detach or replace the `datamart_embed` block first before deleting a formerly used DataMart.
+4. **System-One (`S1`) Routing-Profile Autotagging for `LayoutTemplate`**:
+   - Every `LayoutTemplate` carries a visual studio `preview` (`FilerImageField`), a clear editorial usage annotation (`description` — «Когда применять»), and EDW routing terms ranked by `semantic_similar(mode="routing")`.
+   - Call `publisher_analyze_draft(layout_id=<id>)` (or `entity_kind="layout"`, `key`, `title`, `target`, `description`, optional `apply=true`) to derive the layout's multi-label EDW routing profile (`view-layout`, `content-shape`, `publication-genre`, `publication-subject`, `person-group`) from its «Когда применять» annotation and DTL template code signals (`XOR`-branch multiselect `allow_xor_working_terms=true` is enabled for `LayoutTemplate` routing profiles).
