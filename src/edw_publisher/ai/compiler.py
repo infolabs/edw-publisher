@@ -20,6 +20,9 @@ _PERSON_STOP_STEMS = frozenset({
     "систем", "проект", "разраб", "информ", "платфо", "управл", "работ",
     "компан", "специа", "продукт", "технол", "сервис", "решени", "данных",
     "команд", "сотруд", "действ", "руково", "област", "портал", "обеспе",
+    "страни", "матери", "публик", "шаблон", "вёрстк", "верстк", "встрое",
+    "раздел", "ключев", "структ", "элемен", "исполь", "примен", "официа",
+    "регион", "единая", "катало", "блоков", "карточ", "описан", "пользо",
 })
 _PERSON_SHORT_TOKENS = frozenset({
     "тз", "иб", "ии", "qa", "ui", "ux", "ci", "cd", "pm", "b2g",
@@ -189,9 +192,11 @@ def compile_questions(
                 )
             return
 
-        # 2. Content-shape container: descend into shape-length and shape-features
+        # 2. Content-shape container: descend into shape-length (publications only) and shape-features
         if tslug == "content-shape":
             for sub in children:
+                if sub.slug == "shape-length" and lt_norm != "publication":
+                    continue
                 if len(questions) < budget:
                     add_layout_folder(sub)
             return
@@ -343,12 +348,14 @@ def decode(
         if not ans:
             continue
         if slot.kind == "choice" and ans.choice in slot.term_ids:
-            prob = (ans.probabilities or {}).get(ans.choice, ans.confidence or 0.0)
+            prob = float((ans.probabilities or {}).get(ans.choice, ans.confidence or 0.0))
             tid = slot.term_ids[ans.choice]
             tslug = (slot.slugs or {}).get(tid, ans.choice)
+            n_choice = max(1, len(slot.term_ids))
+            eff_choice_min = min(float(min_conf), max(0.30, 1.75 / n_choice)) if n_choice >= 4 else float(min_conf)
             suggestions.append({"term_id": tid, "slug": tslug, "name": slot.names[tid],
-                                "confidence": round(float(prob), 3),
-                                "accepted": float(prob) >= min_conf, "question": key})
+                                "confidence": round(prob, 3),
+                                "accepted": prob >= eff_choice_min, "question": key})
         elif slot.kind == "choice_multi":
             probs = ans.probabilities or {}
             if not probs and ans.choice in slot.term_ids:
@@ -367,15 +374,24 @@ def decode(
 
                 # Top neural winner with clear margin above uniform, plus multi-label domain evidence
                 if slot.allow_empty:
-                    score = 0.24 * (neural_rel ** 0.5) + 0.44 * min(1.0, cov)
-                    # Guard short acronym "сми" in generic "упоминаний в СМИ" from triggering platform "СМИ" alone
-                    min_ov = 2 if (tslug == "smi" and c_stems & doc_stems == {"сми"}) else 1
-                    if p_raw == p_max and p_raw >= max(0.46, uniform_p * 2.1) and overlap >= min_ov:
+                    # Compound documentation leaves must match a documentation stem, not just product acronym
+                    has_doc_anchor = (
+                        not tslug.startswith("dokumentaciya")
+                        or bool(doc_stems & {"докуме", "инстру", "методи", "реглам"})
+                    )
+                    if not has_doc_anchor:
+                        overlap = 0
+                        cov = 0.0
+                    score = 0.22 * (neural_rel ** 0.5) + 0.42 * min(1.0, cov)
+                    min_ov = 2 if (tslug == "smi" and c_stems & doc_stems <= {"сми", "новост"}) else 1
+                    if p_raw == p_max and p_raw >= max(0.46, uniform_p * 2.2) and overlap >= max(2, min_ov):
                         score = max(score, min(0.95, 0.66 + 0.28 * p_raw))
-                    elif p_raw >= uniform_p * 1.45 and overlap >= max(2, min_ov):
+                    elif p_raw >= uniform_p * 1.5 and overlap >= max(2, min_ov):
                         score = max(score, min(0.92, 0.56 + 0.32 * neural_rel))
                     elif overlap >= max(2, min_ov):
-                        score = max(score, min(0.90, 0.48 + 0.13 * overlap + 0.16 * (neural_rel ** 0.5)))
+                        score = max(score, min(0.90, 0.50 + 0.12 * overlap + 0.15 * (neural_rel ** 0.5)))
+                    elif p_raw == p_max and p_raw >= max(0.55, uniform_p * 2.5) and overlap >= min_ov:
+                        score = max(score, min(0.89, 0.58 + 0.26 * p_raw))
                 else:
                     score = 0.34 * (neural_rel ** 0.5) + 0.64 * min(1.0, cov)
                     if p_raw == p_max and p_raw >= uniform_p * 1.8:
