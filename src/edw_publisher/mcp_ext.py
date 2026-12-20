@@ -1976,6 +1976,7 @@ def register_extension(server, client) -> None:
             "term_ids": args.get("term_ids"),
             "year": args.get("year"),
             "top_k": args.get("top_k", 8),
+            "page": args.get("page", 1),
             "include_drafts": inc_drafts,
             "lexical_only": bool(args.get("lexical_only", False)),
             "force": bool(args.get("force", False)),
@@ -2071,7 +2072,11 @@ def register_extension(server, client) -> None:
                 },
                 "top_k": {
                     "type": "integer",
-                    "description": "Максимум возвращаемых фрагментов (1..25, по умолчанию 8).",
+                    "description": "Максимум возвращаемых документов на страницу (1..25, по умолчанию 8).",
+                },
+                "page": {
+                    "type": "integer",
+                    "description": "Номер страницы выдачи (1..200, по умолчанию 1).",
                 },
                 "include_drafts": {
                     "type": "boolean",
@@ -2324,6 +2329,6 @@ def register_extension(server, client) -> None:
             "1. ПЕРВЫЙ ШАГ: перед изменением контента вызови `publisher_get_mcp_policy` (режим `allow_publish` vs `draft_only` и статус живого ONNX-воркера `s1_pull_worker`) и при сборке секций сверяйся с `publisher_get_design_system` (24 типизированных блока, включая `video` 9:16 Split Showcase с главами, `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`, `datamart_embed`, `cv_*`). Не верстай многоколоночные сетки сырым HTML внутри `rich_text`.\n"
             "2. ХИРУРГИЯ БЛОКОВ: для правок существующих страниц/кейсов/CV всегда используй `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block` вместо перезаписи всего массива `blocks`.\n"
             "3. КОНТРОЛЬ КАЧЕСТВА И WHY-404: после правок запускай `publisher_preflight_check` (цель `100/100`) и мультимодальный `publisher_visual_snapshot` (Desktop + Mobile WebP). Всегда проверяй поле `public_reachability`: если `is_publicly_reachable=false` (например, создана `staged`-ревизия в режиме `draft_only`), явно объясни это пользователю и передай `recommended_share_url` (`/preview/<token>/`) либо карточку one-tap приёмки `/editorial/review/<token>/` через `publisher_manage_approvals`.\n"
-            "4. СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР И ZERO-PII: используй `publisher_s1_classify` для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
+            "4. ГИБРИДНЫЙ RAG, СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР И ZERO-PII: используй `publisher_knowledge_search` для быстрого (~300–500 токенов) поиска фактов, номеров свидетельств и блоков по базе знаний портала; `publisher_s1_classify` — для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
             "5. РЕСУРСЫ MCP: подробный регламент доступен через `publisher://skills/edw-webmaster`, схемы 24 блоков — `publisher://design-system/catalog`, 5 сценарных плейбуков — `publisher://prompts/catalog`, интерактивная студия — `ui://edw-publisher/studio.html`."
         )

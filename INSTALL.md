@@ -20,7 +20,7 @@ pip install git+https://github.com/infolabs/django-edw.git
 pip install git+https://github.com/infolabs/edw-publisher.git
 ```
 
-*(Optional extras: `pip install "edw-publisher[onnx]"` for local in-process ONNX inference, or `"edw-publisher[import]"` for legacy MySQL / Alder migration via `import_legacy_alder`.)*
+*(Optional extras: `pip install "edw-publisher[onnx]"` for local in-process System-One ONNX inference, `"edw-publisher[rag]"` for `edw_publisher.knowledge` ONNX dense embeddings (`numpy`, `onnxruntime`, `tokenizers`), or `"edw-publisher[visual]"` for `publisher_visual_snapshot` headless Chromium QA.)*
 
 ---
 
@@ -40,6 +40,7 @@ from edw_publisher.models import (
     BaseFormDefinition,
     BaseFormField,
     BaseFormSubmission,
+    BaseKnowledgeChunk,
     BasePoll,
     BasePollOption,
     BasePollVote,
@@ -143,6 +144,13 @@ class FormSubmission(BaseFormSubmission):
 class ContentRevision(BaseContentRevision):
     class Meta(BaseContentRevision.Meta):
         abstract = False
+
+
+class KnowledgeChunk(BaseKnowledgeChunk):
+    """Optional Hybrid RAG chunk table for edw_publisher.knowledge (v0.2.1+)."""
+
+    class Meta(BaseKnowledgeChunk.Meta):
+        abstract = False
 ```
 
 Register the corresponding Admin classes from `edw_publisher.admin` (`BasePageAdmin`, `BasePublicationAdmin`, `BasePersonAdmin`, `BaseLayoutTemplateAdmin`, `BaseSiteSettingsAdmin`, `BaseFormDefinitionAdmin`, `BaseFormSubmissionAdmin`, etc.) and enable the zero-dependency **Editorial Command Center Dashboard** + logical 4-section menu grouping in `portal/admin.py`:
@@ -197,6 +205,7 @@ EDW_PUBLISHER = {
     "FORM_FIELD_MODEL": "portal.FormField",
     "FORM_SUBMISSION_MODEL": "portal.FormSubmission",
     "REVISION_MODEL": "portal.ContentRevision",
+    "KNOWLEDGE_CHUNK_MODEL": "portal.KnowledgeChunk",  # Optional (v0.2.1+ Hybrid RAG)
     "SITE_NAME": "Example Portal",
     "SITE_URL": "https://portal.example.org",
     "ADMIN_FAVICON_URL": "/media/favicon.ico",
@@ -212,7 +221,19 @@ EDW_PUBLISHER = {
         "decision_chain": ["laya_http", "stub"],
         "laya_url": "http://127.0.0.1:8911",
         "tag_roots": ["rubrics", "themes"],
+        "person_tag_roots": ["person-competency"],
         "worker_token": "",  # Load from secret file in production
+    },
+    "KNOWLEDGE": {
+        "enabled": True,               # Toggleable live in SiteSettings.knowledge_search_enabled
+        "public_ui_enabled": True,     # Exposes /search/, /search.md & /api/publisher/knowledge/search/
+        "mode": "auto",                # "auto" (hybrid when ONNX online, else lexical) | "hybrid" | "lexical"
+        "embed_backend": "http",       # "http" (edw-publisher-knowledge-serve) | "onnx" | "none"
+        "embed_url": "http://127.0.0.1:8915",
+        "embed_preset": "pro",         # "pro" (Qwen3-Embedding-0.6B-ONNX 1024d) | "light" (e5-small 384d)
+        "per_page": 10,                # Paginated document cards per page on /search/
+        "relative_score_cutoff": 0.55, # Drops noisy tail < 55% of top RRF leader
+        "vector_only_min_similarity": 0.56,
     },
     "FORMS": {
         "pow_difficulty": 14,          # WebCrypto SHA-256 Micro-PoW leading zero bits
@@ -280,7 +301,7 @@ Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_
 }
 ```
 
-Set `EDW_MCP_PROFILE` to `full` (`46` tools), `webmaster` (`37` tools), `journalist` (`15` tools), or `analyst` (`15` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
+Set `EDW_MCP_PROFILE` to `full` (`47` tools), `webmaster` (`38` tools), `journalist` (`16` tools), or `analyst` (`16` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
 
 By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and `publisher_transition_state` to keep AI-authored edits in `draft` / `on_editing` / `on_approval` states until a human editor approves them, unless `SiteSettings.mcp_publish_policy` is switched to `allow_publish` in Django Admin.
 
@@ -297,11 +318,21 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
     --onnx-path /var/lib/laya/stage-c-s1-onnx/laya_stage_c_fp32.onnx \
     --poll-seconds 0.7
   ```
+- **Optional Knowledge Embedding Daemon & Index Builder (`v0.2.1+`)** (shares one quantized ONNX embedding model across all Gunicorn workers in `~550–880 MiB` RAM):
+  ```bash
+  edw-publisher-knowledge-serve \
+    --host 127.0.0.1 --port 8915 \
+    --preset pro \
+    --model-dir /var/lib/models/Qwen3-Embedding-0.6B-ONNX \
+    --threads 4
+
+  python manage.py rebuild_knowledge_index
+  ```
 - **Transactional Social Crossposting Outbox (`VK / MAX`)**:
   ```bash
-  python manage.py publish_crosspost_outbox --limit 25
+  python manage.py sync_crosspost --limit 25
   ```
-- **Hourly Traffic Telemetry Flush**:
+- **Hourly Traffic Telemetry Rollup**:
   ```bash
-  python manage.py flush_publisher_telemetry
+  python manage.py publisher_telemetry_rollup
   ```

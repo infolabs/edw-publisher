@@ -1,6 +1,6 @@
 ---
 name: edw-webmaster
-description: Governed AI webmaster workflow for edw-publisher and django-edw portals — assembling typed 24-block pages, news/case-study workflows, team CV profiles with smart focal portraits, 9:16/16:9 chaptered video showcases, Shadow Draft revisions, 1-tap messenger approvals (/editorial/review/<token>/), semantic entity-ref gardening, public_reachability (Why-404) diagnostics, GEO 100/100, and multimodal Desktop/Mobile Visual QA via MCP.
+description: Governed AI webmaster workflow for edw-publisher and django-edw portals — assembling typed 24-block pages, news/case-study workflows, team CV profiles with smart focal portraits, 9:16/16:9 chaptered video showcases, Hybrid RAG knowledge retrieval (publisher_knowledge_search), Shadow Draft revisions, 1-tap messenger approvals (/editorial/review/<token>/), semantic entity-ref gardening, public_reachability (Why-404) diagnostics, GEO 100/100, and multimodal Desktop/Mobile Visual QA via MCP.
 ---
 
 # EDW Publisher — Governed AI Webmaster Skill (`edw-publisher` + `edw-mcp`)
@@ -10,8 +10,9 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 ## 1. Golden Rules (Read Before Mutating Content)
 
 1. **Inspect Policy, Active Profile & Design System First**:
-   - Call `publisher_get_mcp_policy` to check `mcp_publish_policy` (`draft_only` vs `allow_publish`), active role profile (`mcp_profile`: `full` = 46 tools, `webmaster` = 37, `journalist` = 15, `analyst` = 15 read-only), and live System-One worker telemetry (`s1_pull_worker.online`).
+   - Call `publisher_get_mcp_policy` to check `mcp_publish_policy` (`draft_only` vs `allow_publish`), active role profile (`mcp_profile`: `full` = 47 tools, `webmaster` = 38, `journalist` = 16, `analyst` = 16 read-only), and live System-One worker telemetry (`s1_pull_worker.online`).
    - Call `publisher_get_design_system` (or read MCP resource `publisher://design-system/catalog`) once per session to inspect all **24 typed `ContentBlock` schemas** and host CSS theme tokens.
+   - Use **`publisher_knowledge_search`** (`query`, optional `entity_kinds`, `term_ids`, `year`, `page`, `include_drafts=true|false`) to verify portal facts, software registry/patent numbers, prior case studies, or team competencies in `~300–500` tokens via Hybrid RAG (`FTS + ONNX Dense + RRF` with two-stage adaptive noise cutoff & extractive `answer_capsule`) instead of crawling full pages.
 2. **Typed Sections Over Raw `rich_text` Layout HTML**:
    - Never hand-code multi-column Bootstrap grids, tables, KPI cards, timelines, or video iframes inside `rich_text`.
    - Use dedicated typed blocks: `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`, `video` (`9:16` Split Showcase or `16:9` Stacked with clickable `chapters`), `metrics_kpi`, `faq`, `callout`, `datamart_embed` (with `date_filter: "auto" | "sidebar" | "toolbar" | "off"` and `date_label` for chronological year chips, logarithmic period slider, and SSR `?year=` / `?date_from=` / `?date_to=` GEO slices), `form_embed`, `poll_embed`, `official_comment`, `expert_quote`, and `cv_experience` / `cv_credentials` / `cv_education`.
@@ -35,7 +36,7 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 ## 2. Standard Editorial Playbooks
 
 ### A. Assembling or Upgrading a Product / Landing Page (`Page`)
-1. Inspect target page (`publisher_get_page`) and active marts/forms (`edw_list_datamarts`, `publisher_manage_form`).
+1. Ground facts via `publisher_knowledge_search(query=...)`, then inspect target page (`publisher_get_page`) and active marts/forms (`edw_list_datamarts`, `publisher_manage_form`).
 2. Populate structured GEO fields: `lead`, `geo_summary` (2–4 factual sentences), `key_facts` (3–5 verifiable bullets), and `meta_description`.
 3. Compose blocks cleanly (`feature_cards` → `video` or `step_timeline` → `comparison_table` → `datamart_embed` → `faq` → `doc_links` / `form_embed`).
 4. Run `publisher_semantic_gardener` (`path=...`, `apply=true` if appropriate) to bind unlinked product/team mentions via `<a data-entity-ref="ID">`.
