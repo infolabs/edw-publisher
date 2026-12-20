@@ -237,6 +237,7 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
                 "subtitle",
                 "lead",
                 ("section_path", "tags", "active", "pinned"),
+                "redirect_url",
             ),
         }),
         ("Классификация EDW и ИИ-авторазметка", {
@@ -264,6 +265,33 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
             "classes": ("collapse",),
         }),
     )
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        base_form = super().get_form(request, obj=obj, change=change, **kwargs)
+
+        class PublicationWithRedirectForm(base_form):
+            redirect_url = forms.CharField(
+                label="URL перенаправления (редирект-публикация / СМИ)",
+                required=False,
+                max_length=500,
+                help_text="Если указан (https://... или /media/...), карточка в витрине открывается в новой вкладке и перенаправляет на источник.",
+                widget=admin.widgets.AdminTextInputWidget(attrs={"class": "vTextField", "placeholder": "https://..."}),
+            )
+
+            def __init__(self, *f_args, **f_kwargs):
+                super().__init__(*f_args, **f_kwargs)
+                inst = getattr(self, "instance", None)
+                if inst is not None and getattr(inst, "pk", None) and hasattr(inst, "get_redirect_url"):
+                    self.fields["redirect_url"].initial = inst.get_redirect_url()
+
+            def clean_redirect_url(self):
+                val = self.cleaned_data.get("redirect_url") or ""
+                inst_cls = type(self.instance) if getattr(self, "instance", None) is not None else None
+                if inst_cls is not None and hasattr(inst_cls, "normalize_redirect_url"):
+                    return inst_cls.normalize_redirect_url(val, strict=True)
+                return str(val).strip()
+
+        return PublicationWithRedirectForm
 
     def get_inlines(self, request, obj=None):
         inlines = []
@@ -335,6 +363,14 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, PublicationBulkTransition
                     messages.WARNING,
                 )
         super().save_related(request, form, formsets, change)
+        if (
+            form.instance
+            and form.instance.pk
+            and hasattr(form.instance, "set_redirect_url")
+            and "redirect_url" in form.cleaned_data
+            and "redirect_url" in form.changed_data
+        ):
+            form.instance.set_redirect_url(form.cleaned_data.get("redirect_url") or "")
         if form.instance and form.instance.pk:
             from .ai import service as ai_service
 

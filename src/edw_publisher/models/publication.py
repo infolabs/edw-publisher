@@ -229,6 +229,128 @@ class PublicationMixin(models.Model):
         q.setdefault("erid", token)
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
 
+    @staticmethod
+    def normalize_redirect_url(raw_url: str, *, strict: bool = True) -> str:
+        """Validate and normalize an external or local redirect target URL."""
+        from urllib.parse import urlsplit, urlunsplit
+
+        val = str(raw_url or "").strip()
+        if not val:
+            return ""
+        # Strip trailing empty '#' fragment often left in CMS copy-pastes.
+        if val.endswith("#"):
+            val = val[:-1].strip()
+        if not val:
+            return ""
+        if val.startswith("/") and not val.startswith("//"):
+            return val
+        parts = urlsplit(val)
+        if parts.scheme.lower() in ("http", "https") and parts.netloc:
+            return urlunsplit((parts.scheme.lower(), parts.netloc, parts.path, parts.query, parts.fragment))
+        if strict:
+            raise ValidationError(
+                {"redirect_url": "Укажите полный URL (https://...) или локальный путь, начинающийся с «/»."}
+            )
+        return ""
+
+    @staticmethod
+    def ensure_redirect_url_term():
+        """Ensure ``entity/publication_wrapper/redirect-url`` characteristic term exists."""
+        from edw.models.term import TermModel
+
+        term = TermModel.objects.filter(path="entity/publication_wrapper/redirect-url").first()
+        if term is not None:
+            changed = False
+            if not term.attributes.is_characteristic:
+                term.attributes.is_characteristic = True
+                changed = True
+            if not term.active:
+                term.active = True
+                changed = True
+            if changed:
+                term.save()
+            return term
+
+        ent_root, _ = TermModel.objects.get_or_create(
+            slug="entity",
+            parent=None,
+            defaults={"name": "Объект", "semantic_rule": TermModel.OR_RULE, "active": True},
+        )
+        pub_wrapper, _ = TermModel.objects.get_or_create(
+            slug="publication_wrapper",
+            parent=ent_root,
+            defaults={
+                "name": "Публикация",
+                "semantic_rule": TermModel.AND_RULE,
+                "view_class": "hide-in-tree hide-in-ribbon hide-in-baloon",
+                "active": True,
+            },
+        )
+        term = TermModel.objects.filter(slug="redirect-url", parent=pub_wrapper).first()
+        if term is None:
+            term = TermModel(
+                slug="redirect-url",
+                parent=pub_wrapper,
+                name="Перенаправление",
+                semantic_rule=TermModel.OR_RULE,
+                view_class="hide-in-meta hide-in-characteristics hide-in-baloon hide-in-tree",
+                active=True,
+            )
+        term.attributes.is_characteristic = True
+        term.active = True
+        term.save()
+        return term
+
+    def get_redirect_url(self) -> str:
+        """Return validated ``redirect-url`` characteristic target if configured."""
+        if not self.pk:
+            return ""
+        cached = self.__dict__.get("_cached_redirect_url")
+        if cached is not None:
+            return cached
+        from edw.models.related import AdditionalEntityCharacteristicOrMarkModel
+
+        raw = (
+            AdditionalEntityCharacteristicOrMarkModel.objects.filter(
+                entity_id=self.pk,
+                term__slug="redirect-url",
+            )
+            .values_list("value", flat=True)
+            .first()
+            or ""
+        )
+        clean = self.normalize_redirect_url(raw, strict=False)
+        self.__dict__["_cached_redirect_url"] = clean
+        return clean
+
+    def set_redirect_url(self, raw_url: str) -> str:
+        """Create, update, or clear the ``entity/publication_wrapper/redirect-url`` characteristic."""
+        if not self.pk:
+            raise ValueError("Сохраните публикацию перед установкой redirect_url.")
+        from edw.models.related import AdditionalEntityCharacteristicOrMarkModel
+
+        clean = self.normalize_redirect_url(raw_url, strict=True)
+        if not clean:
+            AdditionalEntityCharacteristicOrMarkModel.objects.filter(
+                entity_id=self.pk,
+                term__slug="redirect-url",
+            ).delete()
+            self.__dict__["_cached_redirect_url"] = ""
+            return ""
+
+        term = self.ensure_redirect_url_term()
+        AdditionalEntityCharacteristicOrMarkModel.objects.filter(
+            entity_id=self.pk,
+            term__slug="redirect-url",
+        ).exclude(term_id=term.pk).delete()
+        AdditionalEntityCharacteristicOrMarkModel.objects.update_or_create(
+            entity_id=self.pk,
+            term_id=term.pk,
+            defaults={"value": clean},
+        )
+        self.__dict__["_cached_redirect_url"] = clean
+        return clean
+
     @property
     def effective_layout(self) -> str:
         return self.pinned_layout or self.layout_key
@@ -252,7 +374,12 @@ class PublicationMixin(models.Model):
         from django.utils.html import strip_tags
         from django.utils.text import Truncator
 
-        raw = strip_tags(self.subtitle or self.lead or self.geo_summary or self.meta_description or "").strip()
+        sub = strip_tags(self.subtitle or "").strip()
+        body = strip_tags(self.lead or self.geo_summary or self.meta_description or "").strip()
+        if sub and body and self.get_redirect_url() and len(sub) <= 56 and not body.lower().startswith(sub.lower()):
+            raw = f"{sub} — {body}"
+        else:
+            raw = sub or body
         raw = re.sub(r"\s+", " ", raw)
         letters = [ch for ch in raw if ch.isalpha()]
         if len(letters) >= 24 and (sum(1 for ch in letters if ch.isupper()) / len(letters)) > 0.72:
@@ -316,6 +443,19 @@ class PublicationMixin(models.Model):
             except Exception:
                 rubrics = []
 
+        redir_url = self.get_redirect_url()
+        redir_domain = ""
+        if redir_url:
+            if redir_url.startswith("/"):
+                redir_domain = "PDF" if redir_url.lower().endswith(".pdf") else ""
+            else:
+                from urllib.parse import urlsplit
+
+                host = (urlsplit(redir_url).hostname or "").lower()
+                if host.startswith("www."):
+                    host = host[4:]
+                redir_domain = host
+
         return {
             "url": self.get_detail_url(),
             "short_subtitle": self.get_short_subtitle(),
@@ -324,6 +464,8 @@ class PublicationMixin(models.Model):
             "rubrics": rubrics,
             "tags": list(self.tags or []),
             "section_path": self.section_path or "/",
+            "is_redirect": bool(redir_url),
+            "redirect_domain": redir_domain,
         }
 
     # --- Editorial FSM ------------------------------------------------------

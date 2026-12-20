@@ -110,6 +110,8 @@ def capture_snapshot(entity) -> dict[str, Any]:
     term_ids = sorted(
         real.terms.exclude(path__startswith="entity/").values_list("id", flat=True)
     ) if real.pk else []
+    if kind == "publication" and hasattr(real, "get_redirect_url"):
+        fields_out["redirect_url"] = real.get_redirect_url()
     return {
         "entity_id": real.pk,
         "entity_kind": kind,
@@ -339,6 +341,8 @@ def apply_snapshot_to_entity(
 
         real.full_clean()
         real.save()
+        if kind == "publication" and "redirect_url" in fields_data and hasattr(real, "set_redirect_url"):
+            real.set_redirect_url(str(fields_data.get("redirect_url") or ""))
 
         blocks_payload = snapshot.get("blocks") or []
         new_rows = []

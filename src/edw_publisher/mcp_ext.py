@@ -484,6 +484,10 @@ def register_extension(server, client) -> None:
                 "publish_at": {"type": "string"},
                 "unpublish_at": {"type": "string"},
                 "erid": {"type": "string"},
+                "redirect_url": {
+                    "type": "string",
+                    "description": "Внешний URL или локальный путь (/media/...) для редирект-публикации (например, упоминание в СМИ).",
+                },
                 "auto_analyze": {"type": "boolean"},
                 "publish": {"type": "boolean"},
                 "stage_revision": {"type": "boolean"},

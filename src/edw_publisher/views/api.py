@@ -269,6 +269,7 @@ def _serialize_pub(pub, request: HttpRequest, include_blocks: bool = False) -> d
         "geo_summary": pub.geo_summary,
         "key_facts": pub.key_facts,
         "erid": pub.erid,
+        "redirect_url": pub.get_redirect_url() if hasattr(pub, "get_redirect_url") else "",
         "origin_source": pub.origin_source,
         "published_at": pub.published_at.isoformat() if pub.published_at else None,
         "publish_at": pub.publish_at.isoformat() if pub.publish_at else None,
@@ -445,6 +446,10 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
                                     if val == "//":
                                         val = "/"
                                 snap["fields"][f] = val
+                        if "redirect_url" in body:
+                            snap["fields"]["redirect_url"] = Pub.normalize_redirect_url(
+                                str(body.get("redirect_url") or ""), strict=True
+                            )
                         if "tags" in body and isinstance(body["tags"], list):
                             snap["fields"]["tags"] = [str(t).strip() for t in body["tags"] if str(t).strip()]
                         if "key_facts" in body and isinstance(body["key_facts"], list):
@@ -517,6 +522,9 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
 
             pub.full_clean()
             pub.save()
+
+            if "redirect_url" in body and hasattr(pub, "set_redirect_url"):
+                changed["redirect_url"] = pub.set_redirect_url(str(body.get("redirect_url") or ""))
 
             if "blocks" in body and isinstance(body["blocks"], list):
                 changed["blocks_count"] = _replace_blocks(pub.pk, body["blocks"])

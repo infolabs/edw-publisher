@@ -522,6 +522,11 @@ def router(request, path=""):
                 publication_markdown(request, pub, preview=is_preview),
                 private_preview=is_preview,
             )
+        if not is_preview:
+            redir_target = pub.get_redirect_url()
+            if redir_target:
+                request._edwpub_route = "publication:redirect"
+                return HttpResponseRedirect(pub.with_erid_url(redir_target))
         request._edwpub_route = "preview" if is_preview else "publication"
         return render_publication(request, pub, preview=is_preview)
 
