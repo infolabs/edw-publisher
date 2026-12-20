@@ -226,8 +226,33 @@ def flush(*, schedule_bg_rollup: bool = False):
         items = list(_buffer.items())
         _buffer.clear()
         _last_flush[0] = time.monotonic()
+    if not items:
+        return
     r = _redis()
-    if r is None or not items:
+    if r is None:
+        # Fallback for Redis-less deployments (LocMemCache / SQLite / dev): persist directly to DB.
+        Rollup = _rollup_model()
+        if Rollup is None:
+            return
+        for (hour, route, audience, fmt), row in items:
+            if route in IGNORED_ROUTES:
+                continue
+            bucket_dt = _parse_hour_utc(hour)
+            if bucket_dt is None:
+                continue
+            if route.startswith("edw_publisher:mcp-") and audience == "human":
+                audience = "other"
+            try:
+                _upsert_rollup_row(
+                    Rollup,
+                    bucket_dt=bucket_dt,
+                    route=route,
+                    audience=audience,
+                    fmt=fmt,
+                    data=dict(row),
+                )
+            except Exception:
+                pass
         return
     pfx = _prefix()
     keys_set = f"{pfx}keys"
