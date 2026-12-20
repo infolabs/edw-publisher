@@ -507,6 +507,8 @@ def search_knowledge(
 
     # --- 1. Lexical Pass (PostgreSQL FTS + strict word-boundary token/acronym match) ---
     lexical_scores: dict[int, float] = {}
+    fts_and_ids: set[int] = set()
+    lexical_term_hits: dict[int, int] = {}
     if connection.vendor == "postgresql":
         # Strip lowercase 2-3 char prepositions before building FTS query so 'simple' dictionary
         # does not over-match common prepositions like 'по'/'на'/'и' when user typed uppercase 'ПО'
@@ -523,7 +525,9 @@ def search_knowledge(
             .values_list("id", "fts_rank")[:cand_limit]
         )
         for cid, r_val in fts_qs:
-            lexical_scores[int(cid)] = float(r_val or 0.0)
+            cid_int = int(cid)
+            lexical_scores[cid_int] = float(r_val or 0.0)
+            fts_and_ids.add(cid_int)
 
     # Word-boundary token & uppercase acronym scoring (never matches 'ПО' inside 'Пользователя')
     if qterms:
@@ -560,9 +564,17 @@ def search_knowledge(
                     bonus += 0.16
                     matched_terms += 1
             if matched_terms > 0:
+                lexical_term_hits[cid] = matched_terms
                 # Reward documents covering multiple distinct query concepts
                 coverage_ratio = matched_terms / max(1, len(qterms))
                 lexical_scores[cid] = lexical_scores.get(cid, 0.0) + bonus * (0.7 + 0.6 * coverage_ratio)
+
+    min_anchor_terms = min(2, max(1, len(qterms)))
+    anchored_lexical_ids = {
+        cid
+        for cid in lexical_scores
+        if cid in fts_and_ids or lexical_term_hits.get(cid, 0) >= min_anchor_terms
+    }
 
     lexical_ranked_ids = [
         cid for cid, _ in sorted(lexical_scores.items(), key=lambda kv: -kv[1])[:cand_limit]
@@ -600,12 +612,12 @@ def search_knowledge(
 
                     paired: list[tuple[int, float]] = []
                     for cid, sim in zip(cids, sims):
-                        if cid in lexical_rank_pos:
-                            # Chunks with lexical match gain dense boost above base floor
+                        if cid in anchored_lexical_ids:
+                            # Chunks anchored by multi-term/FTS lexical match gain dense boost above base floor
                             if sim >= base_min_sim:
                                 paired.append((cid, sim))
                         else:
-                            # Pure vector-only neighbors (0 lexical overlap): prevent anisotropic domain noise tail
+                            # Pure vector-only or single-token peripheral hits: require strong semantic proximity
                             eff_floor = (
                                 max(vec_only_min, max_sim - vec_max_drop)
                                 if has_lexical
@@ -656,11 +668,15 @@ def search_knowledge(
         r_lex = lexical_rank_pos.get(cid)
         r_vec = vector_rank_pos.get(cid)
         if r_lex is not None:
-            score += w_lex / (rrf_k + r_lex)
+            if cid in anchored_lexical_ids:
+                lex_cov_factor = 1.0
+            else:
+                lex_cov_factor = max(0.25, lexical_term_hits.get(cid, 1) / max(1, len(qterms)))
+            score += (w_lex * lex_cov_factor) / (rrf_k + r_lex)
         if r_vec is not None:
             score += w_vec / (rrf_k + r_vec)
             score += vector_scores[cid] * 0.008
-        if r_lex is not None and r_vec is not None:
+        if cid in anchored_lexical_ids and r_vec is not None:
             score += 0.007
         if q_low in (c_obj.title or "").lower():
             score += 0.009
