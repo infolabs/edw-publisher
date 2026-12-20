@@ -376,10 +376,10 @@ class PublicationMixin(models.Model):
 
         sub = strip_tags(self.subtitle or "").strip()
         body = strip_tags(self.lead or self.geo_summary or self.meta_description or "").strip()
-        if sub and body and self.get_redirect_url() and len(sub) <= 56 and not body.lower().startswith(sub.lower()):
+        if sub and body and self.get_redirect_url() and len(sub) <= 64 and not body.lower().startswith(sub.lower()):
             raw = f"{sub} — {body}"
         else:
-            raw = sub or body
+            raw = body or sub
         raw = re.sub(r"\s+", " ", raw)
         letters = [ch for ch in raw if ch.isalpha()]
         if len(letters) >= 24 and (sum(1 for ch in letters if ch.isupper()) / len(letters)) > 0.72:
@@ -427,19 +427,31 @@ class PublicationMixin(models.Model):
         rubrics: list[str] = []
         if self.pk and hasattr(self, "terms"):
             try:
+                primary_rubrics: list[str] = []
+                genre_rubrics: list[str] = []
+                origin_rubrics: list[str] = []
                 seen: set[str] = set()
                 for t in self.terms.all():
                     if not getattr(t, "active", True) or getattr(t, "parent_id", None) is None:
                         continue
                     t_path = str(getattr(t, "path", "") or "")
-                    if t_path.startswith(("entity/", "added-year", "added-month", "added-day", "person-")):
+                    if t_path.startswith((
+                        "entity/", "added-year", "added-month", "added-day",
+                        "person-", "view-layout/", "content-shape/", "publication-rel/",
+                    )):
                         continue
                     t_name = str(getattr(t, "name", "") or "").strip()
-                    if t_name and t_name not in seen:
-                        seen.add(t_name)
-                        rubrics.append(t_name)
-                        if len(rubrics) >= 3:
-                            break
+                    if not t_name or t_name in seen:
+                        continue
+                    seen.add(t_name)
+                    if t_path.startswith("publication-origin/"):
+                        if not t_path.endswith("/own"):
+                            origin_rubrics.append(t_name)
+                    elif t_path.startswith("publication-genre/"):
+                        genre_rubrics.append(t_name)
+                    else:
+                        primary_rubrics.append(t_name)
+                rubrics = (primary_rubrics + genre_rubrics + origin_rubrics)[:3]
             except Exception:
                 rubrics = []
 
