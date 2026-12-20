@@ -63,6 +63,7 @@ class TermSlot:
     names: dict[int, str]
     slugs: dict[int, str] | None = None
     descriptions: dict[int, str] | None = None
+    allow_empty: bool = False
 
 
 def _term_model():
@@ -92,12 +93,29 @@ def tree_version(root_ids: list[int]) -> str:
     return digest[:16]
 
 
-def resolve_roots(root_refs: list[str] | None = None, *, entity_kind: str = "publication"):
+def resolve_roots(
+    root_refs: list[str] | None = None,
+    *,
+    entity_kind: str = "publication",
+    layout_target: str = "",
+):
     TermModel = _term_model()
     if root_refs is not None:
         refs = root_refs
     elif entity_kind == "person":
         refs = conf.ai("person_tag_roots") or ["person-group", "person-competency"]
+    elif entity_kind == "layout":
+        configured = conf.ai("layout_tag_roots")
+        if configured:
+            refs = configured
+        else:
+            lt = (layout_target or "publication").strip().lower()
+            if lt == "person":
+                refs = ["view-layout", "content-shape", "person-group"]
+            elif lt == "page":
+                refs = ["view-layout", "content-shape", "publication-subject"]
+            else:
+                refs = ["view-layout", "content-shape", "publication-genre", "publication-subject"]
     else:
         refs = conf.ai("tag_roots") or []
     roots = []
@@ -114,10 +132,13 @@ def compile_questions(
     budget: int | None = None,
     *,
     entity_kind: str = "publication",
+    layout_target: str = "",
 ):
     TermModel = _term_model()
     budget = budget or conf.ai("max_questions") or 256
     is_person = entity_kind == "person"
+    is_layout = entity_kind == "layout"
+    lt_norm = (layout_target or "publication").strip().lower()
     questions: dict[str, Question] = {}
     slots: dict[str, TermSlot] = {}
 
@@ -131,7 +152,100 @@ def compile_questions(
                 leaves.append(ch)
         return leaves
 
+    def add_layout_folder(term):
+        children = _children(term)
+        if not children or len(questions) >= budget:
+            return
+        tslug = (term.slug or "").strip()
+
+        # 1. Presentation axis (view-layout): pick specific page sub-layout for pages, or top-level target node
+        if tslug == "view-layout":
+            opts = children
+            if lt_norm == "page":
+                page_node = next((c for c in children if c.slug in ("page-layout", "page")), None)
+                if page_node is not None:
+                    sub_opts = _children(page_node)
+                    if len(sub_opts) >= 2:
+                        opts = sub_opts
+            elif lt_norm == "publication":
+                pub_node = next((c for c in children if c.slug in ("publication-layout", "publication")), None)
+                if pub_node is not None:
+                    sub_opts = _children(pub_node)
+                    if len(sub_opts) >= 2:
+                        opts = sub_opts
+            if len(opts) >= 2:
+                key = f"t{term.pk}"
+                questions[key] = Question(
+                    "choice",
+                    "Какой тип представления портала лучше всего соответствует этому шаблону вёрстки?",
+                    {c.slug or f"t{c.pk}": _compact_criterion(c) for c in opts},
+                )
+                slots[key] = TermSlot(
+                    key,
+                    "choice",
+                    {(c.slug or f"t{c.pk}"): c.pk for c in opts},
+                    {c.pk: c.name for c in opts},
+                    {c.pk: c.slug for c in opts},
+                )
+            return
+
+        # 2. Content-shape container: descend into shape-length and shape-features
+        if tslug == "content-shape":
+            for sub in children:
+                if len(questions) < budget:
+                    add_layout_folder(sub)
+            return
+
+        leaves = _leaf_children(term, 2) or children
+        if len(leaves) >= 2:
+            key = f"tm{term.pk}"
+            if tslug == "shape-length":
+                prompt = "Для материалов какого объёма предназначен этот шаблон вёрстки?"
+                allow_empty = lt_norm != "publication"
+            elif tslug == "shape-features":
+                prompt = "Какие структурные блоки и медиа-элементы характерны для этого шаблона вёрстки?"
+                allow_empty = True
+            elif tslug == "publication-genre":
+                prompt = "Для каких жанров и категорий материалов применяется этот шаблон вёрстки?"
+                allow_empty = True
+            elif tslug == "publication-subject":
+                prompt = "Для каких программных продуктов или предметных направлений специализирован этот шаблон?"
+                allow_empty = True
+            else:
+                prompt = f"Какие характеристики раздела «{term.name}» подходят этому шаблону вёрстки?"
+                allow_empty = True
+            questions[key] = Question(
+                "choice",
+                prompt,
+                {c.slug or f"t{c.pk}": _compact_criterion(c) for c in leaves},
+            )
+            slots[key] = TermSlot(
+                key,
+                "choice_multi",
+                {(c.slug or f"t{c.pk}"): c.pk for c in leaves},
+                {c.pk: c.name for c in leaves},
+                {c.pk: c.slug for c in leaves},
+                {c.pk: _describe(c) for c in leaves},
+                allow_empty=allow_empty,
+            )
+            return
+
+        # Single-leaf folder (e.g. person-group -> team)
+        for child in leaves:
+            if len(questions) >= budget:
+                break
+            key = f"t{child.pk}"
+            q_text = (
+                f"Предназначен ли этот шаблон вёрстки для карточек и резюме раздела «{_describe(child)}» "
+                f"(ветвь «{term.name}»)?"
+            )
+            questions[key] = Question("noul", q_text)
+            slots[key] = TermSlot(key, "noul", {"yes": child.pk}, {child.pk: child.name}, {child.pk: child.slug})
+
     def add_folder(term, depth: int):
+        if is_layout:
+            add_layout_folder(term)
+            return
         children = _children(term)
         if not children or len(questions) >= budget:
             return
@@ -197,7 +311,7 @@ def compile_questions(
     for root in roots:
         add_folder(root, 1)
 
-    if with_quality and len(questions) < budget:
+    if with_quality and not is_layout and len(questions) < budget:
         q_prompt = (
             "Насколько профиль CV содержит конкретные проверяемые факты (стаж, проекты, роли, свидетельства)?"
             if is_person
@@ -252,13 +366,24 @@ def decode(
                 neural_rel = (p_raw / p_max) if p_max > 0 else 0.0
 
                 # Top neural winner with clear margin above uniform, plus multi-label domain evidence
-                score = 0.34 * (neural_rel ** 0.5) + 0.64 * min(1.0, cov)
-                if p_raw == p_max and p_raw >= uniform_p * 1.8:
-                    score = max(score, min(0.97, 0.70 + 0.27 * p_raw))
-                elif p_raw >= uniform_p * 1.6 and overlap >= 1:
-                    score = max(score, min(0.92, 0.54 + 0.35 * neural_rel))
-                elif overlap >= 2:
-                    score = max(score, min(0.91, 0.46 + 0.14 * overlap + 0.18 * (neural_rel ** 0.5)))
+                if slot.allow_empty:
+                    score = 0.24 * (neural_rel ** 0.5) + 0.44 * min(1.0, cov)
+                    # Guard short acronym "сми" in generic "упоминаний в СМИ" from triggering platform "СМИ" alone
+                    min_ov = 2 if (tslug == "smi" and c_stems & doc_stems == {"сми"}) else 1
+                    if p_raw == p_max and p_raw >= max(0.46, uniform_p * 2.1) and overlap >= min_ov:
+                        score = max(score, min(0.95, 0.66 + 0.28 * p_raw))
+                    elif p_raw >= uniform_p * 1.45 and overlap >= max(2, min_ov):
+                        score = max(score, min(0.92, 0.56 + 0.32 * neural_rel))
+                    elif overlap >= max(2, min_ov):
+                        score = max(score, min(0.90, 0.48 + 0.13 * overlap + 0.16 * (neural_rel ** 0.5)))
+                else:
+                    score = 0.34 * (neural_rel ** 0.5) + 0.64 * min(1.0, cov)
+                    if p_raw == p_max and p_raw >= uniform_p * 1.8:
+                        score = max(score, min(0.97, 0.70 + 0.27 * p_raw))
+                    elif p_raw >= uniform_p * 1.6 and overlap >= 1:
+                        score = max(score, min(0.92, 0.54 + 0.35 * neural_rel))
+                    elif overlap >= 2:
+                        score = max(score, min(0.91, 0.46 + 0.14 * overlap + 0.18 * (neural_rel ** 0.5)))
 
                 score_clamped = round(min(0.98, max(0.01, score)), 3)
                 suggestions.append({
@@ -274,7 +399,13 @@ def decode(
             tslug = (slot.slugs or {}).get(tid, "")
             raw_noul = float(ans.noul)
             if tslug == "team" and doc_stems:
-                if any(st in doc_stems for st in ("infola", "инфола", "стаж", "директ", "разраб", "менедж", "аналит", "владел", "модел", "харнес")):
+                if any(
+                    st in doc_stems
+                    for st in (
+                        "infola", "инфола", "стаж", "директ", "разраб", "менедж",
+                        "аналит", "владел", "модел", "харнес", "команд", "резюме", "экспер",
+                    )
+                ):
                     raw_noul = max(raw_noul, 0.94)
             suggestions.append({"term_id": tid, "slug": tslug, "name": slot.names[tid],
                                 "confidence": round(raw_noul, 3),

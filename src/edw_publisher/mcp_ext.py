@@ -388,20 +388,26 @@ def register_extension(server, client) -> None:
 
     server.register_tool(ToolSpec(
         name="publisher_analyze_draft",
-        title="ИИ-предразметка материала или профиля сотрудника (Laya / System-One)",
+        title="ИИ-предразметка материала, профиля сотрудника или шаблона вёрстки (Laya / System-One)",
         description=(
-            "Анализирует публикацию (`publication_id`), страницу (`page_id`), персону (`person_id`) "
-            "или черновик (`entity_kind='publication'|'page'|'person'`, `title`/`name`, `position`, `headline`, `bio`/`lead`, `blocks`) "
-            "через System-One (Laya) и подбирает термины EDW (включая компетенции сотрудников) и шаблон вёрстки."
+            "Анализирует публикацию (`publication_id`), страницу (`page_id`), персону (`person_id`), шаблон вёрстки (`layout_id`) "
+            "или черновик (`entity_kind='publication'|'page'|'person'|'layout'`, `title`/`name`, `description`/`lead`, `blocks`) "
+            "через System-One (Laya) и подбирает термины EDW (включая компетенции сотрудников и профиль маршрутизации шаблонов)."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "entity_kind": {"type": "string", "enum": ["publication", "page", "person"]},
+                "entity_kind": {"type": "string", "enum": ["publication", "page", "person", "layout"]},
                 "publication_id": {"type": "integer"},
                 "person_id": {"type": "integer"},
                 "page_id": {"type": "integer"},
+                "layout_id": {"type": "integer"},
                 "entity_id": {"type": "integer"},
+                "key": {"type": "string"},
+                "target": {"type": "string", "enum": ["publication", "page", "person"]},
+                "is_default": {"type": "boolean"},
+                "description": {"type": "string"},
+                "template_code": {"type": "string"},
                 "title": {"type": "string"},
                 "subtitle": {"type": "string"},
                 "lead": {"type": "string"},

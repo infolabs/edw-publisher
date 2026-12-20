@@ -2054,6 +2054,30 @@
       });
     });
 
+    if (entityKind === 'layout') {
+      const keyEl = document.getElementById('id_key');
+      const titleEl = document.getElementById('id_title');
+      const targetEl = document.getElementById('id_target');
+      const defEl = document.getElementById('id_is_default');
+      const descEl = document.getElementById('id_description');
+      const codeEl = document.getElementById('id_template_code');
+      const keyVal = keyEl ? keyEl.value.trim() : '';
+      const titleVal = titleEl ? titleEl.value.trim() : '';
+      const descVal = descEl ? descEl.value.trim() : '';
+      return {
+        entity_id: rawId > 0 ? rawId : null,
+        entity_kind: 'layout',
+        key: keyVal,
+        title: titleVal || keyVal,
+        target: targetEl ? targetEl.value : 'publication',
+        is_default: Boolean(defEl && defEl.checked),
+        description: descVal,
+        lead: descVal,
+        template_code: codeEl ? codeEl.value : '',
+        blocks: [],
+      };
+    }
+
     if (entityKind === 'person') {
       const nameEl = document.getElementById('id_name');
       const posEl = document.getElementById('id_position');
@@ -2179,7 +2203,9 @@
       type: 'button',
       id: 'edwpub-ai-btn',
       className: 'edwpub-ai-autotag-btn',
-      title: 'Проанализировать текущий текст и блоки на экране через System-One и сразу расставить отметки в дереве',
+      title: entityKind === 'layout'
+        ? 'Проанализировать название, тип, аннотацию «Когда применять» и код шаблона через System-One (Laya) и расставить профиль терминов маршрутизации'
+        : 'Проанализировать текущий текст и блоки на экране через System-One и сразу расставить отметки в дереве',
     }, [aiBtnIcon, aiBtnLabel]);
 
     const aiStatus = el('span', {
@@ -2520,7 +2546,7 @@
         );
       }
 
-      if (layouts.length) {
+      if (layouts.length && entityKind !== 'layout') {
         const layoutRow = el('div', { className: 'edwpub-ai-layout-row' }, [
           el('span', { className: 'edwpub-ai-layout-label' }, 'Шаблон вёрстки:'),
         ]);
@@ -2613,9 +2639,13 @@
       if (aiBtn.disabled) return;
       const draft = collectLiveDraftFromDom(metaEl);
       if (!draft.title.trim() && !draft.lead.trim() && !draft.blocks.length) {
-        aiStatus.textContent = entityKind === 'person'
-          ? 'Сначала заполните имя, должность, резюме или добавьте блок CV.'
-          : 'Сначала заполните заголовок, лид или добавьте блок контента.';
+        if (entityKind === 'layout') {
+          aiStatus.textContent = 'Сначала укажите название шаблона или заполните поле «Когда применять».';
+        } else if (entityKind === 'person') {
+          aiStatus.textContent = 'Сначала заполните имя, должность, резюме или добавьте блок CV.';
+        } else {
+          aiStatus.textContent = 'Сначала заполните заголовок, лид или добавьте блок контента.';
+        }
         return;
       }
       const preSnapshot = captureTreeSnapshot();

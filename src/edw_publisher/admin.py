@@ -128,7 +128,7 @@ class PublicationBulkTransitionMixin:
         )
 
 
-_PUB_ASSET_VERSION = "v=8"
+_PUB_ASSET_VERSION = "v=9"
 
 
 def _pub_static_v(rel_path: str) -> str:
@@ -638,6 +638,16 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
         super().save_model(request, obj, form, change)
         pub_cache.invalidate_entity(obj)
 
+    def save_related(self, request, form, formsets, change):
+        from .ai import resolver as ai_resolver, service as ai_service
+
+        super().save_related(request, form, formsets, change)
+        ai_resolver.invalidate()
+        try:
+            ai_service.record_gold(form.instance)
+        except Exception:
+            pass
+
     def delete_model(self, request, obj):
         pk = obj.pk
         super().delete_model(request, obj)
@@ -775,8 +785,9 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
         return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
 
 
-class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
+class BaseLayoutTemplateAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
     show_in_index = True
+    allow_xor_working_terms = True
     change_form_template = "admin/edw_publisher/layouttemplate/change_form.html"
     list_display = (
         "id", "preview_thumbnail", "key", "title", "target",
@@ -1094,6 +1105,16 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
                     "lines": len(new_code.splitlines()) if new_code else 0,
                 },
             )
+
+    def save_related(self, request, form, formsets, change):
+        from .ai import resolver as ai_resolver, service as ai_service
+
+        super().save_related(request, form, formsets, change)
+        ai_resolver.invalidate()
+        try:
+            ai_service.record_gold(form.instance)
+        except Exception:
+            pass
 
     def delete_model(self, request, obj):
         old_key = obj.key

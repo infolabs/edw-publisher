@@ -26,17 +26,23 @@ def _model(key):
 
 def infer_entity_kind(entity=None, explicit: str = "", payload: dict | None = None) -> str:
     exp = (explicit or "").strip().lower()
-    if exp in ("publication", "page", "person"):
+    if exp == "layouttemplate":
+        return "layout"
+    if exp in ("publication", "page", "person", "layout"):
         return exp
     if entity is not None:
         real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
         mname = getattr(getattr(real, "_meta", None), "model_name", "")
+        if mname == "layouttemplate" or (hasattr(real, "template_code") and hasattr(real, "target")):
+            return "layout"
         if mname == "person" or (hasattr(real, "bio") and hasattr(real, "position")):
             return "person"
         if mname == "page" or (hasattr(real, "path") and not hasattr(real, "status")):
             return "page"
         return "publication"
     if isinstance(payload, dict):
+        if payload.get("layout_id") or ("template_code" in payload and payload.get("target")):
+            return "layout"
         if payload.get("person_id") or (
             not payload.get("title")
             and any(payload.get(k) for k in ("name", "position", "bio", "headline", "experience_years"))
@@ -119,11 +125,99 @@ def build_person_state(
     }
 
 
+def build_layout_state(
+    *,
+    key: str = "",
+    title: str = "",
+    target: str = "publication",
+    is_default: bool = False,
+    description: str = "",
+    template_code: str = "",
+) -> dict:
+    """Build System-One input state for a ``LayoutTemplate`` from metadata, annotation, and DTL code signals."""
+    from ..template_sandbox import inspect_filesystem_chain
+
+    clean_key = (key or "").strip()
+    clean_title = (title or "").strip()
+    clean_target = (target or "publication").strip().lower()
+    if clean_target not in ("publication", "page", "person"):
+        clean_target = "publication"
+    target_labels = {
+        "publication": "Публикация",
+        "page": "Страница",
+        "person": "Персона / корпоративное резюме (CV)",
+    }
+    desc_txt = (description or "").strip()
+    code_sources: list[str] = []
+    if (template_code or "").strip():
+        code_sources.append(template_code.strip())
+    try:
+        chain_info = inspect_filesystem_chain(clean_target, clean_key)
+        chain = chain_info.get("chain") or []
+        if chain:
+            entry_src = str(chain[0].get("source") or "")
+            if entry_src:
+                code_sources.append(entry_src)
+            if len(chain) > 1 and len(entry_src.splitlines()) <= 5:
+                parent_src = str(chain[1].get("source") or "")
+                if parent_src and "block page_breadcrumbs %}{% endblock" not in entry_src:
+                    code_sources.append(parent_src[:4000])
+    except Exception:
+        pass
+
+    combined_code = "\n".join(code_sources).lower()
+    signals: list[str] = []
+    if "block page_breadcrumbs %}{% endblock" in combined_code or clean_key == "bez-hlebnyh-kroshek":
+        signals.append("Шапка раздела и хлебные крошки отключены (без хлебных крошек).")
+    elif "breadcrumbs.html" in combined_code:
+        signals.append("Верхняя шапка с хлебными крошками и заголовком.")
+    if 'id="index"' in combined_code or clean_key == "home":
+        signals.append("Главная корневая витринная страница портала на всю ширину.")
+    if "page-product" in combined_code or "программный продукт" in combined_code:
+        signals.append("Продуктовый лендинг с кнопками демонстрации и ссылкой на Реестр ПО.")
+    if "case-study" in combined_code or "кейс внедрения" in combined_code:
+        signals.append("Кейс внедрения информационного портала: команда проекта, ключевые факты и метрики KPI.")
+    if "person-cv" in combined_code or "mk-cv-hero" in combined_code:
+        signals.append("Персональная карточка сотрудника команды и печатное резюме CV в PDF.")
+    if "geo_capsule.html" in combined_code:
+        signals.append("Встроенная капсула ключевых фактов GEO.")
+    if "col-lg-8" in combined_code and "col-lg-4" in combined_code:
+        signals.append("Двухколоночная сетка 8/12 + правый сайдбар 4/12.")
+    if "'figure'" in combined_code or '"figure"' in combined_code:
+        signals.append("Поддержка ведущей иллюстрации figure и фотогалереи gallery.")
+
+    header_title = f"{clean_title} ({clean_key})" if (clean_title and clean_key) else (clean_title or clean_key)
+    sub_parts = [f"Тип представления: {target_labels.get(clean_target, clean_target)}"]
+    if is_default:
+        sub_parts.append("Базовый шаблон по умолчанию")
+    if clean_key:
+        sub_parts.append(f"Файл: layouts/{clean_key}.html")
+
+    return {
+        "title": header_title[:300],
+        "subtitle": " · ".join(sub_parts)[:260],
+        "lead": desc_txt[:2500],
+        "text": ("Структурные признаки кода шаблона: " + " ".join(signals))[:4000] if signals else "",
+        "layout_target": clean_target,
+        "layout_key": clean_key,
+    }
+
+
 def build_state(entity, blocks=None) -> dict:
     real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
+    kind = infer_entity_kind(real)
+    if kind == "layout":
+        return build_layout_state(
+            key=getattr(real, "key", ""),
+            title=getattr(real, "title", ""),
+            target=getattr(real, "target", "publication"),
+            is_default=bool(getattr(real, "is_default", False)),
+            description=getattr(real, "description", ""),
+            template_code=getattr(real, "template_code", ""),
+        )
     blocks = blocks if blocks is not None else load_blocks([real.pk], live_only=False).get(real.pk, [])
     text = blocks_text(blocks)
-    if infer_entity_kind(real) == "person":
+    if kind == "person":
         return build_person_state(
             name=getattr(real, "name", ""),
             position=getattr(real, "position", ""),
@@ -144,10 +238,25 @@ def build_state(entity, blocks=None) -> dict:
 
 
 def analyze_text(state: Any, roots=None, chain=None, *, entity_kind: str = "publication") -> dict:
-    roots = roots if roots is not None else compiler.resolve_roots(entity_kind=entity_kind)
-    questions, slots = compiler.compile_questions(roots, entity_kind=entity_kind)
+    layout_target = state.get("layout_target", "") if isinstance(state, dict) else ""
+    roots = (
+        roots
+        if roots is not None
+        else compiler.resolve_roots(entity_kind=entity_kind, layout_target=layout_target)
+    )
+    questions, slots = compiler.compile_questions(
+        roots,
+        with_quality=(entity_kind != "layout"),
+        entity_kind=entity_kind,
+        layout_target=layout_target,
+    )
     result = backends.decide_with_chain(state, questions, chain=chain)
-    noul_thr = float(conf.ai("person_min_confidence") or 0.54) if entity_kind == "person" else 0.5
+    if entity_kind == "person":
+        noul_thr = float(conf.ai("person_min_confidence") or 0.54)
+    elif entity_kind == "layout":
+        noul_thr = float(conf.ai("layout_min_confidence") or 0.54)
+    else:
+        noul_thr = 0.5
     decoded = compiler.decode(result, slots, noul_threshold=noul_thr, state=state)
     decoded["tree_version"] = compiler.tree_version([r.pk for r in roots])
     decoded["questions"] = {k: q.as_payload() for k, q in questions.items()}
@@ -213,7 +322,28 @@ def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = Tr
     if extra_text:
         blocks_body = f"{extra_text}\n\n{blocks_body}".strip() if blocks_body else extra_text
 
-    if entity_kind == "person":
+    if entity_kind == "layout":
+        shape = set()
+        shape_ids = []
+        state = build_layout_state(
+            key=str(data.get("key") or getattr(real_entity, "key", "") or ""),
+            title=str(data.get("title") or getattr(real_entity, "title", "") or ""),
+            target=str(data.get("target") or getattr(real_entity, "target", "publication") or "publication"),
+            is_default=(
+                bool(data.get("is_default"))
+                if "is_default" in data
+                else bool(getattr(real_entity, "is_default", False))
+            ),
+            description=str(
+                data.get("description") or data.get("lead") or getattr(real_entity, "description", "") or ""
+            ),
+            template_code=str(
+                data.get("template_code")
+                if "template_code" in data
+                else (getattr(real_entity, "template_code", "") or "")
+            ),
+        )
+    elif entity_kind == "person":
         shape: set[str] = set()
         shape_ids: list[int] = []
         raw_kf = data.get("key_facts")
@@ -254,7 +384,11 @@ def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = Tr
             decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
 
     accepted = [s["term_id"] for s in decoded.get("terms", ()) if s.get("accepted")]
-    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
+    layouts = (
+        []
+        if entity_kind == "layout"
+        else resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
+    )
     raw_meta = (decoded.get("raw") or {}).get("raw") or {}
     report = {
         "entity_id": ent_pk,
@@ -272,7 +406,7 @@ def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = Tr
         "error": decoded.get("error"),
         "analyzed_at": timezone.now().isoformat(),
     }
-    trace_kind = "person" if entity_kind == "person" else "publication"
+    trace_kind = entity_kind if entity_kind in ("person", "layout") else "publication"
     if record_trace and real_entity is not None and ent_pk and decoded.get("questions"):
         _record_trace(real_entity, decoded, trace_kind=trace_kind)
     if real_entity is not None and ent_pk:
@@ -332,8 +466,8 @@ def sync_entity_shape_and_layout(entity) -> None:
 def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
     real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
     entity_kind = infer_entity_kind(real)
-    blocks = load_blocks([real.pk], live_only=False).get(real.pk, [])
-    if entity_kind == "person":
+    blocks = [] if entity_kind == "layout" else load_blocks([real.pk], live_only=False).get(real.pk, [])
+    if entity_kind in ("person", "layout"):
         shape: set[str] = set()
         shape_ids: list[int] = []
     else:
@@ -348,7 +482,11 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
     finally:
         backends.set_current_entity_id(None)
     accepted = [s["term_id"] for s in decoded["terms"] if s["accepted"]]
-    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
+    layouts = (
+        []
+        if entity_kind == "layout"
+        else resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
+    )
     raw_meta = (decoded.get("raw") or {}).get("raw") or {}
     report = {
         "entity_id": real.pk,
@@ -366,7 +504,7 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
         "error": decoded.get("error"),
         "analyzed_at": timezone.now().isoformat(),
     }
-    trace_kind = "person" if entity_kind == "person" else "publication"
+    trace_kind = entity_kind if entity_kind in ("person", "layout") else "publication"
     if record_trace and decoded.get("questions"):
         _record_trace(real, decoded, trace_kind=trace_kind)
     _run_shadow(real, state, decoded)
@@ -387,7 +525,9 @@ def apply_analysis(entity, report: dict, replace_branches: bool = False) -> list
     ids.update(s["term_id"] for s in report.get("terms", []) if s.get("accepted"))
     if ids:
         entity.terms.add(*ids)
-    if report.get("layouts") and hasattr(entity, "layout_key"):
+    if infer_entity_kind(entity) == "layout":
+        resolver.invalidate()
+    elif report.get("layouts") and hasattr(entity, "layout_key"):
         entity.layout_key = report["layouts"][0]["key"]
         type(entity).objects.filter(pk=entity.pk).update(layout_key=entity.layout_key)
     return sorted(ids)
@@ -449,13 +589,16 @@ def agreement(teacher: dict, student: dict) -> float | None:
 
 
 def record_gold(entity):
-    """Called when an editor publishes a Publication or Person CV: freeze human-approved terms."""
+    """Called when an editor saves/publishes a Publication, Person CV, or LayoutTemplate: freeze human-approved terms."""
     Trace = _model("AI_TRACE_MODEL")
     if Trace is None or entity is None or not getattr(entity, "pk", None):
         return
     trace = Trace.objects.filter(entity_id=entity.pk).order_by("-created_at").first()
     if trace:
         trace.gold_terms = list(entity.terms.values_list("id", flat=True))
-        trace.gold_layout = getattr(entity, "effective_layout", "") or getattr(entity, "layout_key", "") or ""
+        if infer_entity_kind(entity) == "layout":
+            trace.gold_layout = getattr(entity, "key", "") or ""
+        else:
+            trace.gold_layout = getattr(entity, "effective_layout", "") or getattr(entity, "layout_key", "") or ""
         trace.gold_at = timezone.now()
         trace.save(update_fields=["gold_terms", "gold_layout", "gold_at"])

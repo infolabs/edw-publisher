@@ -14,6 +14,10 @@
 {% endblock %}
 
 {% block after_field_sets %}
+  <div id="edwpub-ai-form-meta"
+       data-entity-id="{{ original.pk|default:'' }}"
+       data-entity-kind="layout"
+       hidden></div>
   {{ block.super }}
 
   {% if layout_studio %}

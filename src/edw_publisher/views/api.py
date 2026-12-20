@@ -340,6 +340,7 @@ def analyze_draft(request: HttpRequest) -> JsonResponse:
         body.get("publication_id")
         or body.get("person_id")
         or body.get("page_id")
+        or body.get("layout_id")
         or body.get("entity_id")
     )
     if target_id:
