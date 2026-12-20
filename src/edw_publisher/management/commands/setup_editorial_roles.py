@@ -41,17 +41,22 @@ class Command(BaseCommand):
             "publisher_journalists": (
                 "add_publication", "change_publication", "view_publication",
                 "view_page", "view_layouttemplate", "view_person",
+                "view_datamart", "view_term",
             ),
             "publisher_editors": (
                 "add_publication", "change_publication", "view_publication",
                 "add_page", "change_page", "view_page",
                 "view_layouttemplate", "view_person", "view_editorialevent",
+                "add_datamart", "change_datamart", "delete_datamart", "view_datamart",
+                "add_term", "change_term", "delete_term", "view_term",
             ),
             "publisher_chiefs": (
                 "add_publication", "change_publication", "delete_publication", "view_publication",
                 "add_page", "change_page", "delete_page", "view_page",
                 "add_layouttemplate", "change_layouttemplate", "view_layouttemplate",
                 "add_person", "change_person", "view_person",
+                "add_datamart", "change_datamart", "delete_datamart", "view_datamart",
+                "add_term", "change_term", "delete_term", "view_term",
                 "view_editorialevent", "view_aidecisiontrace", "view_aijob",
             ),
         }
