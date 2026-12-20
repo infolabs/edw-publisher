@@ -756,16 +756,17 @@ class BaseLegacyRedirect(models.Model, metaclass=deferred.ForeignKeyBuilder):
 
     @staticmethod
     def normalize_old_path(raw: str) -> str:
+        from urllib.parse import unquote, urlparse
+
         s = (raw or "").strip()
         if not s:
             return "/"
         if "://" in s:
-            from urllib.parse import urlparse
-
             parsed = urlparse(s)
             s = parsed.path or "/"
         else:
             s = s.split("?", 1)[0].split("#", 1)[0]
+        s = unquote(s)
         return "/" + s.lstrip("/")
 
     def clean(self):

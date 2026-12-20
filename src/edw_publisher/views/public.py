@@ -381,7 +381,7 @@ def _build_redirect_response(dest: str, status_code: int = 301) -> HttpResponse:
 
 def _resolve_legacy_redirect(request, path: str) -> HttpResponse | None:
     """Resolve many-to-one ``BaseLegacyRedirect`` entries, WP ``/?p=<id>`` links, and ``legacy_url`` fields."""
-    from urllib.parse import unquote
+    from urllib.parse import quote, unquote
 
     RedirectModel = _legacy_redirect_model()
 
@@ -405,16 +405,21 @@ def _resolve_legacy_redirect(request, path: str) -> HttpResponse | None:
                         RedirectModel.objects.filter(pk=hit.pk).update(hits_count=F("hits_count") + 1)
                         return _build_redirect_response(dest, hit.http_status)
 
-    # 2. Path-based lookup (exact, trailing-slash normalized, and percent-decoded)
-    stripped = path.rstrip("/")
+    # 2. Path-based lookup (exact, trailing-slash normalized, decoded UTF-8, and upper/lower percent-encoded)
+    decoded_path = unquote(path)
+    stripped = decoded_path.rstrip("/")
+    pct_upper = quote(stripped, safe="/:@!$&'()*+,;=-._~") if stripped else ""
+    pct_lower = re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), pct_upper) if pct_upper else ""
     variants: list[str] = []
     for cand in (
         path,
+        decoded_path,
         f"{stripped}/" if stripped else "/",
         stripped or "/",
-        unquote(path),
-        f"{unquote(stripped)}/" if stripped else "/",
-        unquote(stripped) or "/",
+        f"{pct_upper}/" if pct_upper else "",
+        pct_upper,
+        f"{pct_lower}/" if pct_lower else "",
+        pct_lower,
     ):
         if cand and cand not in variants:
             variants.append(cand)
