@@ -1,4 +1,4 @@
-{% load publisher_tags %}{% with vf=files|file_of:data.file_id pf=files|file_of:data.poster_file_id %}
+{% load publisher_tags %}{% with fid=data.file_id pid=data.poster_file_id %}{% with vf=files|file_of:fid pf=files|file_of:pid %}
 <section class="blk blk-video py-4{% if data.layout == 'split' or data.layout != 'stacked' and data.aspect == '9:16' %} blk-video--split{% else %} blk-video--stacked{% endif %} blk-video--aspect-{{ data.aspect|default:'16:9'|cut:':' }}"{% if data.anchor %} id="{{ data.anchor }}"{% endif %} data-edw-video-block aria-label="{{ data.title|default:'Видеодемонстрация' }}">
   <div class="container">
     <div class="mk-video-showcase">
@@ -157,4 +157,4 @@
   }, true);
 })();
 </script>
-{% endwith %}
+{% endwith %}{% endwith %}

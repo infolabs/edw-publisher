@@ -1,5 +1,5 @@
 {% load publisher_tags %}
-{% with spk=entities|entity_of:data.person_id logo=files|file_of:data.logo_file_id %}
+{% with pid=data.person_id lid=data.logo_file_id %}{% with spk=entities|entity_of:pid logo=files|file_of:lid %}
 <blockquote class="blk blk-official">
   <div class="blk-official__head">
     <span class="blk-official__label">Официальный комментарий</span>
@@ -23,4 +23,4 @@
     </footer>
   {% endif %}
 </blockquote>
-{% endwith %}
+{% endwith %}{% endwith %}

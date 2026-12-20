@@ -496,6 +496,25 @@ def esc(value):
     return escape(value)
 
 
+@register.filter
+def accent_quotes(value):
+    """Wrap quoted «…» phrases inside display headlines in <em class='bb-title-accent'> for editorial serif contrast."""
+    import re
+
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    escaped = escape(raw)
+    if raw.startswith("«") and raw.endswith("»") and raw.count("«") == 1:
+        return mark_safe(escaped)
+    accented = re.sub(
+        r"(«[^«»]{2,120}»)",
+        r'<em class="bb-title-accent">\1</em>',
+        escaped,
+    )
+    return mark_safe(accented)
+
+
 @register.simple_tag
 def knowledge_search_config():
     from ..knowledge import get_portal_knowledge_settings

@@ -10,7 +10,7 @@
       {% endif %}
       <div class="d-flex flex-column gap-2">
         {% for it in data.items %}
-          {% with f=files|file_of:it.file_id %}
+          {% with fid=it.file_id %}{% with f=files|file_of:fid %}
           {% if f %}
             <a class="mk-doc-link" href="{{ f.url }}" target="_blank" rel="noopener">
               <i class="fa {{ it.icon|default:'fa-file-pdf-o' }}" aria-hidden="true"></i>
@@ -30,7 +30,7 @@
               {% if it.badge %}<span class="mk-badge ms-auto">{{ it.badge }}</span>{% endif %}
             </div>
           {% endif %}
-          {% endwith %}
+          {% endwith %}{% endwith %}
         {% endfor %}
       </div>
     </div>

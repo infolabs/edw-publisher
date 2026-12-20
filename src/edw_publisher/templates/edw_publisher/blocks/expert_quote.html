@@ -1,7 +1,7 @@
 {% load publisher_tags %}
 <figure class="blk blk-quote">
   <blockquote><p>{{ data.text|linebreaksbr }}</p></blockquote>
-  {% with p=entities|entity_of:data.person_id %}
+  {% with pid=data.person_id %}{% with p=entities|entity_of:pid %}
   <figcaption>{% if p %}{{ p.name }}{% if p.position %}, {{ p.position }}{% endif %}{% else %}{{ data.name }}{% if data.position %}, {{ data.position }}{% endif %}{% endif %}</figcaption>
-  {% endwith %}
+  {% endwith %}{% endwith %}
 </figure>

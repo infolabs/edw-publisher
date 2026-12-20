@@ -105,6 +105,14 @@ def _page_for_path(path):
     return Page.objects.filter(path=path, active=True).first()
 
 
+def _ensure_home_crumb(crumbs: list[tuple[str, str]], *, is_home: bool = False) -> list[tuple[str, str]]:
+    if is_home or not crumbs:
+        return crumbs
+    if crumbs[0][1] != "/":
+        return [("Главная", "/"), *crumbs]
+    return [("Главная", "/"), *crumbs[1:]]
+
+
 def _nav_roots():
     Page = _model("PAGE_MODEL")
     home = Page.objects.filter(path="/").first()
@@ -133,6 +141,7 @@ def publication_context(request, pub, preview: bool = False, *, blocks_override=
     section = _page_for_path(pub.section_path) if pub.section_path else None
     crumbs = [(p.menu_title or p.title, p.path) for p in (section.breadcrumbs if section else [])]
     crumbs.append((pub.title, pub.get_detail_url()))
+    crumbs = _ensure_home_crumb(crumbs)
 
     registry = related.ShownRegistry(pub.pk, *referenced_publication_ids(blocks))
     story = related.story_relations(pub, registry)
@@ -202,7 +211,10 @@ def page_context(request, page, *, blocks_override=None) -> dict:
     blocks = blocks_override if blocks_override is not None else load_blocks([page.pk]).get(page.pk, [])
     page_has_h1 = any("<h1" in str(b.data.get("html", "")).lower() for b in blocks)
     url = absolute(page.path, request)
-    crumbs = [(p.menu_title or p.title, p.path) for p in page.breadcrumbs]
+    crumbs = _ensure_home_crumb(
+        [(p.menu_title or p.title, p.path) for p in page.breadcrumbs],
+        is_home=page.is_home,
+    )
     page_up_iso = page.updated_at.isoformat() if getattr(page, "updated_at", None) else ""
     nodes = [jsonld.breadcrumbs(crumbs, request) if not page.is_home else None,
              {"@type": "WebPage", "@id": url + "#webpage", "url": url, "name": page.seo_title or page.title,
@@ -281,6 +293,7 @@ def person_context(request, person, preview: bool = False, *, blocks_override=No
     section = _page_for_path(person.effective_section_path)
     crumbs = [(p.menu_title or p.title, p.path) for p in (section.breadcrumbs if section else [])]
     crumbs.append((person.name, person.get_detail_url()))
+    crumbs = _ensure_home_crumb(crumbs)
 
     comp_terms = _person_competency_terms(person)
     comp_names = [t.name for t in comp_terms]

@@ -3,7 +3,7 @@
   <h2 class="cv-block__title">{{ data.title|default:"Опыт и ключевые роли в проектах" }}</h2>
   <div class="cv-timeline">
     {% for it in data.items %}
-      {% with proj=entities|entity_of:it.project_entity_id %}
+      {% with peid=it.project_entity_id %}{% with proj=entities|entity_of:peid %}
       <article class="cv-timeline__item">
         <div class="cv-timeline__marker" aria-hidden="true"></div>
         <div class="cv-timeline__body">
@@ -31,7 +31,7 @@
           {% endif %}
         </div>
       </article>
-      {% endwith %}
+      {% endwith %}{% endwith %}
     {% endfor %}
   </div>
 </section>
