@@ -145,7 +145,16 @@ class ContentRevision(BaseContentRevision):
         abstract = False
 ```
 
-Register the corresponding Admin classes from `edw_publisher.admin` (`BasePageAdmin`, `BasePublicationAdmin`, `BasePersonAdmin`, `BaseLayoutTemplateAdmin`, `BaseSiteSettingsAdmin`, `BaseFormDefinitionAdmin`, `BaseFormSubmissionAdmin`, etc.).
+Register the corresponding Admin classes from `edw_publisher.admin` (`BasePageAdmin`, `BasePublicationAdmin`, `BasePersonAdmin`, `BaseLayoutTemplateAdmin`, `BaseSiteSettingsAdmin`, `BaseFormDefinitionAdmin`, `BaseFormSubmissionAdmin`, etc.) and enable the zero-dependency **Editorial Command Center Dashboard** + logical 4-section menu grouping in `portal/admin.py`:
+
+```python
+from django.contrib import admin
+from edw_publisher.admin import configure_publisher_admin_dashboard
+
+configure_publisher_admin_dashboard(admin.site, app_label="portal")
+```
+
+To render your portal's favicon and vector brand logo in the Django Admin header across all pages, create `templates/admin/base_site.html` with `{% extends "admin/edw_publisher/base_site.html" %}`.
 
 ---
 
@@ -190,6 +199,9 @@ EDW_PUBLISHER = {
     "REVISION_MODEL": "portal.ContentRevision",
     "SITE_NAME": "Example Portal",
     "SITE_URL": "https://portal.example.org",
+    "ADMIN_FAVICON_URL": "/media/favicon.ico",
+    "ADMIN_LOGO_URL": "/static/brand/logo-white.svg",
+    "ADMIN_BRAND_BADGE": "Newsroom",
     "LANGUAGE": "ru",
     "TEMPLATE_DIRS_PREFIX": "layouts",
     "DEFAULT_LAYOUT": "article",
