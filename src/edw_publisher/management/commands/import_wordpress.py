@@ -94,10 +94,19 @@ class Command(BaseCommand):
         ent_root, _ = TermModel.objects.get_or_create(
             slug="entity", parent=None, defaults={"name": "Объект", "semantic_rule": TermModel.OR_RULE, "active": True}
         )
-        for eslug, ename in (("page", "Страница"), ("publication", "Публикация"), ("person", "Персона")):
+        for eslug, ename in (
+            ("page", "Страница"),
+            ("publication", "Публикация"),
+            ("person", "Персона"),
+            ("layouttemplate", "Шаблон"),
+        ):
             TermModel.objects.get_or_create(
                 slug=eslug, parent=ent_root, defaults={"name": ename, "semantic_rule": TermModel.OR_RULE, "active": True}
             )
+        TermModel.objects.rebuild()
+        from edw.models.entity import EntityModel
+
+        EntityModel.materialized.get_entities_types(from_cache=False)
 
         # Pre-seed declarative taxonomy roots/terms from ia_cfg["taxonomy_terms"]
         for tax_root in ia_cfg.get("taxonomy_terms", []):
