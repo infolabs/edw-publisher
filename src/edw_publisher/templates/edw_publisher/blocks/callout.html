@@ -1,4 +1,4 @@
-<aside class="blk blk-callout blk-callout--{{ data.style }}">
+{% load publisher_tags %}<aside class="blk blk-callout blk-callout--{{ data.style }}">
   {% if data.title %}<p class="blk-callout__title">{{ data.title }}</p>{% endif %}
-  <p>{{ data.text|linebreaksbr }}</p>
+  <p>{{ data.text|inline_links_br }}</p>
 </aside>

@@ -1,9 +1,9 @@
-<section class="blk blk-faq" aria-label="{{ data.title|default:'Вопросы и ответы' }}">
+{% load publisher_tags %}<section class="blk blk-faq" aria-label="{{ data.title|default:'Вопросы и ответы' }}">
   <h2>{{ data.title|default:"Вопросы и ответы" }}</h2>
   {% for it in data.items %}
   <details class="blk-faq__item"{% if forloop.first %} open{% endif %}>
     <summary>{{ it.question }}</summary>
-    <div>{{ it.answer|linebreaks }}</div>
+    <div>{{ it.answer|inline_links_p }}</div>
   </details>
   {% endfor %}
 </section>

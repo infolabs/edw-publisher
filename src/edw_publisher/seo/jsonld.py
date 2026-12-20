@@ -180,12 +180,16 @@ def article(pub, url: str, *, article_type: str = "Article", authors=(), image_u
 
 
 def faq_page(blocks) -> dict | None:
+    import re
+
+    md_pat = re.compile(r"\[([^\[\]]{1,240})\]\((?:/(?!/)[^\s()]+|https?://[^\s()]+|mailto:[^\s()]+|tel:[^\s()]+)\)")
     items = []
     for b in blocks:
         if b.block_type == "faq":
             for it in b.data.get("items", []):
+                clean_ans = md_pat.sub(r"\1", str(it.get("answer") or ""))
                 items.append({"@type": "Question", "name": it["question"],
-                              "acceptedAnswer": {"@type": "Answer", "text": it["answer"]}})
+                              "acceptedAnswer": {"@type": "Answer", "text": clean_ans}})
     return {"@type": "FAQPage", "mainEntity": items} if items else None
 
 

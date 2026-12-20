@@ -520,3 +520,68 @@ def knowledge_search_config():
     from ..knowledge import get_portal_knowledge_settings
 
     return get_portal_knowledge_settings()
+
+
+def _linkify_escaped_line(raw_line: str) -> str:
+    import re
+
+    md_pat = re.compile(r"\[([^\[\]]{1,240})\]\(((?:/(?!/)[^\s()]+|https?://[^\s()]+|mailto:[^\s()]+|tel:[^\s()]+))\)")
+    bare_pat = re.compile(
+        r"(?<![a-zA-Z0-9=/\"'])(https?://[^\s<>()]+|/(?:[a-z0-9][a-z0-9._-]*/)+[a-z0-9._-]*)"
+    )
+
+    def _anchor(href: str, label: str) -> str:
+        ext = ' target="_blank" rel="noopener"' if href.startswith(("http://", "https://")) else ""
+        return f'<a href="{escape(href)}"{ext}>{escape(label)}</a>'
+
+    tokens: list[str] = []
+    pos = 0
+    for m in md_pat.finditer(raw_line):
+        if m.start() > pos:
+            tokens.append(_linkify_bare_chunk(raw_line[pos:m.start()], bare_pat, _anchor))
+        tokens.append(_anchor(m.group(2), m.group(1)))
+        pos = m.end()
+    if pos < len(raw_line):
+        tokens.append(_linkify_bare_chunk(raw_line[pos:], bare_pat, _anchor))
+    return "".join(tokens)
+
+
+def _linkify_bare_chunk(chunk: str, bare_pat, anchor_fn) -> str:
+    out: list[str] = []
+    pos = 0
+    for m in bare_pat.finditer(chunk):
+        if m.start() > pos:
+            out.append(escape(chunk[pos:m.start()]))
+        url = m.group(1)
+        trail = ""
+        while url and url[-1] in ".,;:!?)":
+            trail = url[-1] + trail
+            url = url[:-1]
+        out.append(anchor_fn(url, url))
+        if trail:
+            out.append(escape(trail))
+        pos = m.end()
+    if pos < len(chunk):
+        out.append(escape(chunk[pos:]))
+    return "".join(out)
+
+
+@register.filter
+def inline_links_br(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    lines = [_linkify_escaped_line(line) for line in raw.splitlines()]
+    return mark_safe("<br>".join(lines))
+
+
+@register.filter
+def inline_links_p(value):
+    import re
+
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    paras = [p.strip() for p in re.split(r"\n\s*\n", raw) if p.strip()]
+    rendered = ["<p>" + "<br>".join(_linkify_escaped_line(line) for line in p.splitlines()) + "</p>" for p in paras]
+    return mark_safe("".join(rendered))
