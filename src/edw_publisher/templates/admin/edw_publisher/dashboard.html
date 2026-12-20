@@ -3,7 +3,7 @@
 
 {% block extrastyle %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'edw_publisher/admin/dashboard.css' %}?v=2" {% csp_nonce_attr %}>
+  <link rel="stylesheet" href="{% static 'edw_publisher/admin/dashboard.css' %}?v=3" {% csp_nonce_attr %}>
 {% endblock %}
 
 {% block coltype %}colM{% endblock %}
@@ -231,8 +231,8 @@
         {% if d.telemetry.has_data %}
           <div class="edwpub-aud-bar" role="img" aria-label="Распределение трафика по типам аудитории">
             {% for seg in d.telemetry.audiences_7d %}
-              {% if seg.pct > 0 %}
-                <div class="edwpub-aud-seg {{ seg.cls }}" style="width:{{ seg.pct|floatformat:1 }}%;" title="{{ seg.label }}: {{ seg.hits }} ({{ seg.pct }}%)"></div>
+              {% if seg.hits > 0 %}
+                <div class="edwpub-aud-seg {{ seg.cls }}" style="width:{{ seg.css_width }}%;" title="{{ seg.label }}: {{ seg.hits }} ({{ seg.pct }}%)"></div>
               {% endif %}
             {% endfor %}
           </div>
@@ -246,16 +246,48 @@
             {% endfor %}
           </div>
 
-          <div class="edwpub-daily-chart">
-            {% for b in d.telemetry.daily_bars %}
-              <div class="edwpub-day-col" title="{{ b.label }}: {{ b.hits }} запр.">
-                <div class="edwpub-day-count">{{ b.hits }}</div>
-                <div class="edwpub-day-track">
-                  <div class="edwpub-day-fill{% if b.is_today %} is-today{% endif %}" style="height:{{ b.height_pct }}%;"></div>
-                </div>
-                <div class="edwpub-day-lbl">{{ b.label }}</div>
+          {% if d.telemetry.formats_7d %}
+            <div class="edwpub-fmt-row">
+              {% for f in d.telemetry.formats_7d %}
+                <span class="edwpub-fmt-chip">{{ f.label }}: <strong>{{ f.hits }}</strong></span>
+              {% endfor %}
+            </div>
+          {% endif %}
+
+          {% if d.telemetry.top_contours_7d %}
+            <div class="edwpub-contours-box">
+              <div class="edwpub-subkicker">Нагрузка по контурам сайта (7 дн.)</div>
+              <div class="edwpub-contour-list">
+                {% for c in d.telemetry.top_contours_7d %}
+                  <div class="edwpub-contour-row">
+                    <div class="edwpub-contour-head">
+                      <span class="edwpub-contour-name">{{ c.label }}</span>
+                      <span class="edwpub-contour-stats"><strong>{{ c.hits }}</strong> · {{ c.avg_ms }} мс</span>
+                    </div>
+                    <div class="edwpub-contour-track">
+                      <div class="edwpub-contour-fill" style="width:{{ c.css_width }}%;"></div>
+                    </div>
+                  </div>
+                {% endfor %}
               </div>
-            {% endfor %}
+            </div>
+          {% endif %}
+
+          <div class="edwpub-daily-wrap">
+            <div class="edwpub-subkicker">Динамика запросов по дням</div>
+            <div class="edwpub-daily-chart">
+              {% for b in d.telemetry.daily_bars %}
+                <div class="edwpub-day-col{% if b.is_zero %} is-zero{% endif %}" title="{{ b.label }}: {{ b.hits }} запр.">
+                  <div class="edwpub-day-count">{{ b.hits }}</div>
+                  <div class="edwpub-day-track">
+                    {% if not b.is_zero %}
+                      <div class="edwpub-day-fill{% if b.is_today %} is-today{% endif %}" style="height:{{ b.height_pct }}%;"></div>
+                    {% endif %}
+                  </div>
+                  <div class="edwpub-day-lbl">{{ b.label }}</div>
+                </div>
+              {% endfor %}
+            </div>
           </div>
         {% else %}
           <p class="edwpub-empty-note">Агрегаты телеметрии появятся после накопления часовых срезов запросов.</p>

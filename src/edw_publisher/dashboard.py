@@ -350,6 +350,8 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         "errors_5xx_24h": 0,
         "errors_4xx_24h": 0,
         "audiences_7d": [],
+        "formats_7d": [],
+        "top_contours_7d": [],
         "daily_bars": [],
     }
     if Telemetry is not None:
@@ -375,8 +377,13 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
             .values("audience")
             .annotate(h=Sum("hits"))
         }
-        md_agg = Telemetry.objects.filter(bucket__gte=since_7d, fmt__in=("md", "llms")).aggregate(h=Sum("hits"))
-        telemetry["md_hits_7d"] = int(md_agg.get("h") or 0)
+        fmt_rows = {
+            r["fmt"]: int(r["h"] or 0)
+            for r in Telemetry.objects.filter(bucket__gte=since_7d)
+            .values("fmt")
+            .annotate(h=Sum("hits"))
+        }
+        telemetry["md_hits_7d"] = int(fmt_rows.get("md", 0) + fmt_rows.get("llms", 0))
 
         total_7d = sum(aud_rows.values())
         telemetry["hits_7d"] = total_7d
@@ -392,33 +399,114 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         for akey, alabel, acls in aud_specs:
             cnt = aud_rows.get(akey, 0)
             known_sum += cnt
-            pct = round((cnt * 100.0) / total_7d, 1) if total_7d > 0 else 0.0
-            telemetry["audiences_7d"].append({"key": akey, "label": alabel, "hits": cnt, "pct": pct, "cls": acls})
+            raw_pct = (cnt * 100.0) / total_7d if total_7d > 0 else 0.0
+            pct = round(raw_pct, 1)
+            if cnt > 0 or akey in ("human", "search", "llm"):
+                telemetry["audiences_7d"].append({
+                    "key": akey,
+                    "label": alabel,
+                    "hits": cnt,
+                    "pct": pct,
+                    "css_width": f"{max(0.8, raw_pct):.2f}" if cnt > 0 else "0",
+                    "cls": acls,
+                })
         other_cnt = max(0, total_7d - known_sum)
         if other_cnt > 0:
-            pct = round((other_cnt * 100.0) / total_7d, 1) if total_7d > 0 else 0.0
-            telemetry["audiences_7d"].append(
-                {"key": "other", "label": "Прочие запросы", "hits": other_cnt, "pct": pct, "cls": "is-other"}
-            )
+            raw_pct = (other_cnt * 100.0) / total_7d if total_7d > 0 else 0.0
+            pct = round(raw_pct, 1)
+            telemetry["audiences_7d"].append({
+                "key": "other",
+                "label": "API и служебные клиенты",
+                "hits": other_cnt,
+                "pct": pct,
+                "css_width": f"{max(0.8, raw_pct):.2f}",
+                "cls": "is-other",
+            })
+
+        fmt_specs = (
+            ("html", "HTML"),
+            ("api", "JSON API"),
+            ("md", "Markdown (.md)"),
+            ("llms", "llms.txt"),
+            ("feed", "RSS / XML"),
+        )
+        for fkey, flabel in fmt_specs:
+            fcnt = int(fmt_rows.get(fkey, 0))
+            if fcnt > 0:
+                telemetry["formats_7d"].append({"key": fkey, "label": flabel, "hits": fcnt})
+
+        # Group 7-day routes into human-readable portal contours so the middle of the card is informative
+        def _contour_name(route_val: str, fmt_val: str) -> str:
+            rv = (route_val or "").strip()
+            if fmt_val in ("md", "llms") or rv.endswith(":md") or rv == "edw_publisher:llms":
+                return "GEO: Markdown (.md) и llms.txt"
+            if fmt_val == "feed" or "feed" in rv or "rss" in rv:
+                return "RSS и фиды синдикации"
+            if rv == "page":
+                return "Страницы портала"
+            if rv == "publication":
+                return "Публикации и кейсы"
+            if rv == "person":
+                return "Карточки команды (CV)"
+            if rv == "edw_publisher:router":
+                return "Маршрутизатор разделов"
+            if rv.startswith("edw:") or rv.startswith("/edw/api/"):
+                return "API витрин данных EDW"
+            if rv.startswith("edw_publisher:mcp-"):
+                return "MCP-контур ИИ-агентов"
+            if rv in ("edw_publisher:robots", "edw_publisher:sitemap", "sitemap", "edw_publisher:sitemap-section"):
+                return "Индексация (robots / sitemap)"
+            if rv.startswith("edw_publisher:form-") or "feedback" in rv or "poll" in rv:
+                return "Формы и опросы"
+            if rv.startswith("admin:") or rv.startswith("/admin/") or rv.startswith("edw_publisher:block-editor") or rv.startswith("edw_publisher:ai-"):
+                return "Редакция и S1-виджеты"
+            return rv[:38] or "Прочие маршруты"
+
+        contour_agg: dict[str, list[float]] = {}
+        for rrow in (
+            Telemetry.objects.filter(bucket__gte=since_7d)
+            .values("route", "fmt")
+            .annotate(h=Sum("hits"), ms=Sum("total_ms"))
+        ):
+            cname = _contour_name(rrow["route"], rrow["fmt"])
+            slot = contour_agg.setdefault(cname, [0.0, 0.0])
+            slot[0] += float(rrow["h"] or 0)
+            slot[1] += float(rrow["ms"] or 0.0)
+
+        sorted_contours = sorted(contour_agg.items(), key=lambda kv: kv[1][0], reverse=True)[:5]
+        max_contour_hits = max([1.0, *(v[0] for _, v in sorted_contours)])
+        for cname, (chits_f, cms_f) in sorted_contours:
+            chits = int(round(chits_f))
+            if chits <= 0:
+                continue
+            avg_c_ms = int(round(cms_f / chits))
+            rel_w = max(4.0, (chits_f * 100.0) / max_contour_hits)
+            telemetry["top_contours_7d"].append({
+                "label": cname,
+                "hits": chits,
+                "avg_ms": avg_c_ms,
+                "css_width": f"{min(100.0, rel_w):.1f}",
+            })
 
         local_today = timezone.localdate(now)
         start_day = local_today - timedelta(days=6)
         day_map = {
             r["day"]: int(r["h"] or 0)
-            for r in Telemetry.objects.filter(bucket__date__gte=start_day)
+            for r in Telemetry.objects.filter(bucket__gte=now - timedelta(days=8))
             .annotate(day=TruncDate("bucket"))
             .values("day")
             .annotate(h=Sum("hits"))
         }
-        max_day_hits = max([1, *day_map.values()])
+        max_day_hits = max([1, *(day_map.get(start_day + timedelta(days=i), 0) for i in range(7))])
         for offset in range(7):
             d = start_day + timedelta(days=offset)
             dh = day_map.get(d, 0)
-            bar_pct = max(6, int(round((dh * 100.0) / max_day_hits))) if dh > 0 else 4
+            bar_pct = max(10, int(round((dh * 100.0) / max_day_hits))) if dh > 0 else 0
             telemetry["daily_bars"].append({
                 "label": d.strftime("%d.%m"),
                 "hits": dh,
                 "height_pct": bar_pct,
+                "is_zero": dh == 0,
                 "is_today": d == local_today,
             })
 
