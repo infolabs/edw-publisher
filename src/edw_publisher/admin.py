@@ -825,13 +825,13 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
                     url,
                     obj.title,
                 )
-        return format_html('<span style="color:#64748b;font-size:12px;">—</span>')
+        return format_html('<span style="color:#64748b;font-size:12px;">{}</span>', "—")
 
     @admin.display(description="Когда применять")
     def usage_summary(self, obj):
         desc = (obj.description or "").strip()
         if not desc:
-            return format_html('<span style="color:#64748b;font-size:12px;">—</span>')
+            return format_html('<span style="color:#64748b;font-size:12px;">{}</span>', "—")
         short = desc if len(desc) <= 135 else (desc[:132].rstrip() + "…")
         return format_html(
             '<div title="{}" style="max-width:340px;font-size:12.5px;line-height:1.38;color:var(--body-quiet-color,#94a3b8);">{}</div>',
@@ -843,7 +843,8 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
     def preview_showcase(self, obj):
         if obj is None or not getattr(obj, "pk", None):
             return format_html(
-                '<span style="color:#94a3b8;font-size:12.5px;">Сохраните карточку, чтобы прикрепить или сгенерировать превью шаблона.</span>'
+                '<span style="color:#94a3b8;font-size:12.5px;">{}</span>',
+                "Сохраните карточку, чтобы прикрепить или сгенерировать превью шаблона.",
             )
         info = f"{self.opts.app_label}_{self.opts.model_name}"
         live_url = reverse(f"admin:{info}_preview", args=[obj.pk])
