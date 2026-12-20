@@ -48,7 +48,7 @@ from .template_sandbox import (
     inspect_filesystem_chain,
     select_filesystem_template,
 )
-from .views.public import preview_markdown_url, preview_url, render_page, render_publication
+from .views.public import preview_markdown_url, preview_url, render_page, render_person, render_publication
 
 
 class BulkPublicationTransitionForm(forms.Form):
@@ -778,15 +778,19 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
 class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
     show_in_index = True
     change_form_template = "admin/edw_publisher/layouttemplate/change_form.html"
-    list_display = ("id", "key", "title", "target", "template_source_badge", "is_default", "active")
+    list_display = (
+        "id", "preview_thumbnail", "key", "title", "target",
+        "usage_summary", "template_source_badge", "is_default", "active",
+    )
     list_display_links = ("id", "key", "title")
+    list_select_related = ("preview",)
     list_filter = (EntityTermsTreeFilter, "target", "is_default", EntityActiveListFilter, EntityRelationListFilter)
     search_fields = ("=id", "key", "title", "description")
-    readonly_fields = ("created_at", "updated_at", "template_updated_at", "template_updated_by")
+    readonly_fields = ("preview_showcase", "created_at", "updated_at", "template_updated_at", "template_updated_by")
     fieldsets = (
         ("Шаблон вёрстки и правила семантической маршрутизации", {
             "fields": (
-                "key", "title", "target", "is_default", "preview", "description",
+                "key", "title", "target", "is_default", "preview", "preview_showcase", "description",
                 "active", "working_terms",
             ),
         }),
@@ -800,6 +804,78 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
             "classes": ("collapse",),
         }),
     )
+
+    @admin.display(description="Превью")
+    def preview_thumbnail(self, obj):
+        if getattr(obj, "preview_id", None) and obj.preview:
+            try:
+                url = obj.preview.url
+            except Exception:
+                url = ""
+            if url:
+                return format_html(
+                    '<a href="{}" target="_blank" rel="noopener" class="edwpub-lt-thumb-link" '
+                    'title="Открыть полноразмерное превью «{}»">'
+                    '<img src="{}" alt="{}" loading="lazy" '
+                    'style="width:112px;height:72px;object-fit:cover;border-radius:6px;'
+                    'border:1px solid rgba(148,163,184,0.35);display:block;background:#0f172a;">'
+                    '</a>',
+                    url,
+                    obj.title,
+                    url,
+                    obj.title,
+                )
+        return format_html('<span style="color:#64748b;font-size:12px;">—</span>')
+
+    @admin.display(description="Когда применять")
+    def usage_summary(self, obj):
+        desc = (obj.description or "").strip()
+        if not desc:
+            return format_html('<span style="color:#64748b;font-size:12px;">—</span>')
+        short = desc if len(desc) <= 135 else (desc[:132].rstrip() + "…")
+        return format_html(
+            '<div title="{}" style="max-width:340px;font-size:12.5px;line-height:1.38;color:var(--body-quiet-color,#94a3b8);">{}</div>',
+            desc,
+            short,
+        )
+
+    @admin.display(description="Визуальный макет")
+    def preview_showcase(self, obj):
+        if obj is None or not getattr(obj, "pk", None):
+            return format_html(
+                '<span style="color:#94a3b8;font-size:12.5px;">Сохраните карточку, чтобы прикрепить или сгенерировать превью шаблона.</span>'
+            )
+        info = f"{self.opts.app_label}_{self.opts.model_name}"
+        live_url = reverse(f"admin:{info}_preview", args=[obj.pk])
+        if getattr(obj, "preview_id", None) and obj.preview:
+            try:
+                img_url = obj.preview.url
+            except Exception:
+                img_url = ""
+            if img_url:
+                return format_html(
+                    '<div class="edwpub-lt-showcase">'
+                    '<a href="{}" target="_blank" rel="noopener" class="edwpub-lt-showcase__frame" '
+                    'title="Открыть полноразмерное изображение превью в новой вкладке">'
+                    '<img src="{}" alt="Превью шаблона {}" loading="lazy">'
+                    '</a>'
+                    '<div class="edwpub-lt-showcase__actions">'
+                    '<a href="{}" target="_blank" rel="noopener" class="edwpub-btn">🔍 Полный размер превью ↗</a>'
+                    '<a href="{}" target="_blank" rel="noopener" class="edwpub-btn edwpub-btn--primary">▶ Живой предпросмотр шаблона ↗</a>'
+                    '</div></div>',
+                    img_url,
+                    img_url,
+                    obj.title,
+                    img_url,
+                    live_url,
+                )
+        return format_html(
+            '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
+            '<span style="color:#94a3b8;font-size:12.5px;">Изображение превью не выбрано.</span>'
+            '<a href="{}" target="_blank" rel="noopener" class="edwpub-btn">▶ Живой предпросмотр шаблона ↗</a>'
+            '</div>',
+            live_url,
+        )
 
     @admin.display(description="Источник кода")
     def template_source_badge(self, obj):
@@ -921,6 +997,19 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
                     "layout_key": eff,
                     "label": f"#{pg.pk} · {pg.path} — {pg.title[:55]} [{eff}]",
                 })
+
+        person_model_name = conf.get("PERSON_MODEL")
+        if person_model_name:
+            Person = apps.get_model(person_model_name)
+            p_qs = Person.objects.filter(active=True, is_anonymous=False).order_by("-is_published", "sort_order", "id")
+            for per in p_qs[:20]:
+                eff = per.effective_layout or "person"
+                samples.append({
+                    "id": per.pk,
+                    "kind": "person",
+                    "layout_key": eff,
+                    "label": f"#{per.pk} · {per.name[:55]} [{eff}]",
+                })
         return samples
 
     def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
@@ -1036,7 +1125,7 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
         if not self.has_view_or_change_permission(request):
             raise PermissionDenied
         target = (request.GET.get("target") or "publication").strip()
-        if target not in ("publication", "page"):
+        if target not in ("publication", "page", "person"):
             target = "publication"
         key = slugify(request.GET.get("key") or "")[:64]
         return JsonResponse(inspect_filesystem_chain(target, key))
@@ -1073,7 +1162,12 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
         return HttpResponseRedirect(reverse(f"admin:{info}_change", args=[obj.pk]))
 
     def _pick_sample_entity(self, target: str, key: str, raw_sample_id: str):
-        model_key = "PAGE_MODEL" if target == "page" else "PUBLICATION_MODEL"
+        model_map = {
+            "page": "PAGE_MODEL",
+            "person": "PERSON_MODEL",
+            "publication": "PUBLICATION_MODEL",
+        }
+        model_key = model_map.get(target, "PUBLICATION_MODEL")
         model_name = conf.get(model_key)
         if not model_name:
             return None
@@ -1086,6 +1180,15 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
                     return found
             except ValueError:
                 pass
+        if target == "person":
+            if key and hasattr(Model, "layout_key"):
+                matched = Model.objects.filter(active=True, is_anonymous=False, layout_key=key).order_by("-is_published", "sort_order", "id").first()
+                if matched is not None:
+                    return matched
+            return (
+                Model.objects.filter(active=True, is_anonymous=False).order_by("-is_published", "sort_order", "id").first()
+                or Model.objects.order_by("id").first()
+            )
         if target == "page":
             if key == "home":
                 home = Model.objects.filter(path="/").first()
@@ -1173,6 +1276,9 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
             if target == "page":
                 resp = render_page(request, sample, preview=True, template_override=tpl, layout_key_override=key)
                 sample_label = f"#{sample.pk} ({sample.path})"
+            elif target == "person":
+                resp = render_person(request, sample, preview=True, template_override=tpl, layout_key_override=key)
+                sample_label = f"#{sample.pk} «{sample.name[:45]}»"
             else:
                 resp = render_publication(request, sample, preview=True, template_override=tpl, layout_key_override=key)
                 sample_label = f"#{sample.pk} «{sample.title[:45]}»"
@@ -1202,7 +1308,7 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
                 raise PermissionDenied("Предпросмотр черновика кода доступен только суперпользователю.")
             draft_code = (request.POST.get("draft_code") or "").strip()
             target = (request.POST.get("target") or obj.target).strip()
-            if target not in ("publication", "page"):
+            if target not in ("publication", "page", "person"):
                 target = obj.target
             key = slugify(request.POST.get("key") or obj.key)[:64] or obj.key
             if not draft_code:
@@ -1230,7 +1336,7 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
         if not self.can_edit_template_code(request):
             raise PermissionDenied("Предпросмотр черновика кода доступен только суперпользователю.")
         target = (request.POST.get("target") or "publication").strip()
-        if target not in ("publication", "page"):
+        if target not in ("publication", "page", "person"):
             target = "publication"
         key = slugify(request.POST.get("key") or "")[:64]
         raw_sample_id = (request.POST.get("sample_id") or "").strip()
