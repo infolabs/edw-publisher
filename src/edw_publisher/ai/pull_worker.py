@@ -62,6 +62,79 @@ def compute_onnx_sha256(onnx_path: str) -> str:
     return h.hexdigest()
 
 
+DEFAULT_HF_REPO = "EagerBeager/laya-edw-s1"
+
+
+def resolve_hf_onnx_bundle(
+    repo_id: str = DEFAULT_HF_REPO,
+    *,
+    variant: str = "fp32",
+    revision: str = "main",
+    cache_dir: str = "",
+    snapshot_fn: Callable[..., str] | None = None,
+) -> tuple[str, str, str]:
+    """Download & SHA-256-verify an ONNX System-One checkpoint from Hugging Face Hub.
+
+    Downloads only the tokenizer, config, and the selected ONNX variant (`fp32` or `int8`),
+    skipping the duplicate PyTorch `model.safetensors` weights to save ~1.23 GB of bandwidth.
+    Returns ``(ckpt_dir, onnx_file, version_tag)``.
+    """
+    clean_repo = (repo_id or DEFAULT_HF_REPO).strip()
+    norm_variant = (variant or "fp32").strip().lower()
+    if norm_variant not in ("fp32", "int8"):
+        raise ValueError(f"Unsupported --hf-onnx-variant {variant!r}; expected 'fp32' or 'int8'.")
+
+    onnx_rel = "onnx/laya_s1_quant.onnx" if norm_variant == "int8" else "onnx/laya_s1_fp32.onnx"
+    onnx_glob = onnx_rel if norm_variant == "int8" else f"{onnx_rel}*"
+    allow_patterns = [
+        "rl_agent_config.json",
+        "encoder/*",
+        "tokenizer/*",
+        "onnx/manifest.json",
+        onnx_glob,
+    ]
+
+    if snapshot_fn is None:
+        try:
+            from huggingface_hub import snapshot_download  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError(
+                "huggingface_hub is required for --hf-repo; install with: pip install 'edw-publisher[onnx]'"
+            ) from exc
+        snapshot_fn = snapshot_download
+
+    dl_kwargs: dict[str, Any] = {
+        "repo_id": clean_repo,
+        "revision": (revision or "main").strip(),
+        "allow_patterns": allow_patterns,
+    }
+    if cache_dir:
+        dl_kwargs["cache_dir"] = cache_dir
+
+    snap_dir = Path(snapshot_fn(**dl_kwargs))
+    onnx_file = snap_dir / onnx_rel
+    if not onnx_file.is_file():
+        raise FileNotFoundError(f"ONNX file {onnx_rel!r} not found in snapshot {snap_dir}")
+
+    version_str = (revision or "main").strip()
+    manifest_file = snap_dir / "onnx" / "manifest.json"
+    if manifest_file.is_file():
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        version_str = str(manifest.get("version") or version_str)
+        art_key = "onnx_int8" if norm_variant == "int8" else "onnx_fp32"
+        expected_sha = str(((manifest.get("artifacts") or {}).get(art_key) or {}).get("combined_bundle_sha256") or "").strip()
+        if expected_sha:
+            actual_sha = compute_onnx_sha256(str(onnx_file))
+            if actual_sha.lower() != expected_sha.lower():
+                raise ValueError(
+                    f"SHA-256 verification failed for {clean_repo} ({art_key}): "
+                    f"expected {expected_sha[:16]}..., got {actual_sha[:16]}..."
+                )
+
+    version_tag = f"{clean_repo}@{version_str}-{norm_variant}"
+    return str(snap_dir), str(onnx_file), version_tag
+
+
 _CANON_STATE_KEYS = ("title", "subtitle", "lead", "text")
 _CANON_CHOICE_ORDERS: dict[str, tuple[str, ...]] = {
     "spam_class": ("legitimate", "commercial_promo", "flood_gibberish", "toxic_abuse"),
@@ -443,7 +516,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--laya-url", default=os.environ.get("LAYA_URL", "http://127.0.0.1:8911"))
     p.add_argument("--onnx-ckpt", default="")
     p.add_argument("--onnx-path", default="")
-    p.add_argument("--model", default="convaiinnovations/laya-multilingual")
+    p.add_argument(
+        "--hf-repo",
+        default=os.environ.get("LAYA_HF_REPO", ""),
+        help=f"Автоматически скачать и проверить по SHA-256 ONNX-чекпоинт с Hugging Face (например {DEFAULT_HF_REPO}).",
+    )
+    p.add_argument(
+        "--hf-onnx-variant",
+        choices=("fp32", "int8"),
+        default=os.environ.get("LAYA_HF_ONNX_VARIANT", "fp32"),
+        help="Вариант ONNX при загрузке из --hf-repo: 'fp32' (точная калибровка ECE, по умолчанию) или 'int8' (~872 МБ).",
+    )
+    p.add_argument("--hf-revision", default=os.environ.get("LAYA_HF_REVISION", "main"))
+    p.add_argument("--hf-cache-dir", default=os.environ.get("LAYA_HF_CACHE_DIR", ""))
+    p.add_argument("--model", default="EagerBeager/laya-edw-s1")
     p.add_argument("--trainer-script", default=os.environ.get("S1_DISTILL_TRAINER_SCRIPT", ""))
     p.add_argument("--worker-id", default=os.environ.get("AI_WORKER_ID", f"s1-worker-{socket.gethostname()}"))
     p.add_argument("--poll-seconds", type=float, default=1.5)
@@ -456,6 +542,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.onnx_ckpt and args.onnx_path:
         runner = InProcessOnnxRunner(args.onnx_ckpt, args.onnx_path, model=args.model)
+    elif args.hf_repo:
+        ckpt_dir, onnx_file, ver_tag = resolve_hf_onnx_bundle(
+            args.hf_repo,
+            variant=args.hf_onnx_variant,
+            revision=args.hf_revision,
+            cache_dir=args.hf_cache_dir,
+        )
+        print(f"[laya-worker] Resolved HF ONNX bundle -> {ver_tag}", flush=True)
+        runner = InProcessOnnxRunner(ckpt_dir, onnx_file, model=args.model, version_tag=ver_tag)
     else:
         runner = SidecarRunner(args.laya_url, model=args.model)
 

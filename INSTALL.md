@@ -318,13 +318,12 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
 
 ## 7. Running Optional Background Workers
 
-- **Outbound System-One Pull-Worker & Continuous Distillation Trainer (`v0.4+`)** (runs on an internal inference/GPU node with zero inbound ports, performing Double-Buffered `< 1 s` ONNX Hot-Swap, `SHA-256` verification, Self-Healing Auto-Rollback, and isolated low-priority background GPU fine-tuning via `edw-publisher-distill-trainer` when `AIJob(kind="distill_train")` is queued):
+- **Outbound System-One Pull-Worker & Continuous Distillation Trainer (`v0.4+`)** (runs on an internal inference/GPU node with zero inbound ports; auto-downloads and `SHA-256`-verifies the open **[`EagerBeager/laya-edw-s1`](https://huggingface.co/EagerBeager/laya-edw-s1)** CPU ONNX checkpoint from Hugging Face Hub via `--hf-repo`, or loads local `--onnx-ckpt` / `--onnx-path` files, performing Double-Buffered `< 1 s` ONNX Hot-Swap, Self-Healing Auto-Rollback, and isolated background GPU fine-tuning via `edw-publisher-distill-trainer` when `AIJob(kind="distill_train")` is queued):
   ```bash
   EDW_PUBLISHER_SITE_URL=https://portal.example.org \
   AI_WORKER_TOKEN="$(cat /run/secrets/ai_worker_token)" \
   edw-publisher-ai-worker \
-    --onnx-ckpt /var/lib/laya/ckpt-stage-c-s1 \
-    --onnx-path /var/lib/laya/stage-c-s1-onnx/laya_stage_c_fp32.onnx \
+    --hf-repo EagerBeager/laya-edw-s1 \
     --poll-seconds 0.7
   ```
 - **Optional Knowledge Embedding Daemon & Index Builder (`v0.2.1+`)** (shares one quantized ONNX embedding model across all Gunicorn workers in `~550–880 MiB` RAM):

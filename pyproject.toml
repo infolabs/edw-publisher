@@ -56,7 +56,7 @@ Documentation = "https://github.com/infolabs/edw-publisher#readme"
 
 [project.optional-dependencies]
 jev = ["typesafe-sdk>=0.7.5,<0.8"]
-onnx = ["onnxruntime>=1.20"]
+onnx = ["onnxruntime>=1.20", "huggingface_hub>=0.25"]
 rag = ["numpy>=2.0", "onnxruntime>=1.20", "tokenizers>=0.20"]
 visual = ["playwright>=1.48"]
 test = ["pytest>=8", "pytest-django>=4.9"]
