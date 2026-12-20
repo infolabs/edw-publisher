@@ -34,6 +34,8 @@ DEFAULTS: dict[str, Any] = {
     # Public site.
     "SITE_NAME": "",
     "SITE_URL": "",
+    "ADMIN_FAVICON_URL": "",
+    "ADMIN_LOGO_URL": "",
     "LANGUAGE": "ru",
     "PREVIEW_SALT": "edw-publisher-preview",
     "PREVIEW_MAX_AGE": 7 * 24 * 3600,

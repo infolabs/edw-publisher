@@ -1,0 +1,638 @@
+"""Zero-dependency Editorial Command Center Dashboard & Logical Menu Grouping for Django 6.1 Admin."""
+from __future__ import annotations
+
+import time
+from datetime import timedelta
+from typing import Any
+
+from django.apps import apps
+from django.conf import settings
+from django.contrib import admin
+from django.contrib.admin.models import LogEntry
+from django.core.cache import cache
+from django.db.models import Avg, Count, Q, Sum
+from django.db.models.functions import TruncDate
+from django.urls import NoReverseMatch, reverse
+from django.utils import timezone
+
+from edw.admin.modern import configure_edw_admin_grouping
+
+from . import conf
+from .views.public import preview_url
+
+# Logical grouping of publisher models (matched by concrete model_name lowercase)
+_PUBLISHER_SECTION_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "publisher_content",
+        "Редакция и контент",
+        ("publication", "page", "person", "formdefinition", "formsubmission", "poll"),
+    ),
+    (
+        "publisher_distribution",
+        "Шаблоны, дистрибуция и настройки",
+        ("layouttemplate", "syndicationfeed", "externalpublicationsync", "sitesettings", "siteportalsettings"),
+    ),
+    (
+        "publisher_observability",
+        "ИИ-контур, аудит и телеметрия",
+        ("contentrevision", "aidecisiontrace", "aijob", "editorialevent", "telemetryrollup"),
+    ),
+)
+
+
+def _opt_model(conf_key: str):
+    name = conf.get(conf_key)
+    if not name:
+        return None
+    try:
+        return apps.get_model(name)
+    except (LookupError, ValueError):
+        return None
+
+
+def _admin_url_if_permitted(admin_site: admin.AdminSite, request, model, action: str = "changelist", args=None) -> str:
+    if model is None or model not in admin_site._registry:
+        return ""
+    ma = admin_site._registry[model]
+    if action == "add":
+        if not ma.has_add_permission(request):
+            return ""
+    else:
+        if not ma.has_view_or_change_permission(request):
+            return ""
+    opts = model._meta
+    try:
+        return reverse(f"{admin_site.name}:{opts.app_label}_{opts.model_name}_{action}", args=args or ())
+    except NoReverseMatch:
+        return ""
+
+
+def _resolve_admin_favicon_url() -> str:
+    configured = str(conf.get("ADMIN_FAVICON_URL") or "").strip()
+    if configured:
+        return configured
+    base = (getattr(settings, "STATIC_URL", None) or "/static/").rstrip("/")
+    return f"{base}/edw_publisher/admin/favicon.svg"
+
+
+def _resolve_admin_logo_url() -> str:
+    return str(conf.get("ADMIN_LOGO_URL") or "").strip()
+
+
+def _configured_publisher_model_map() -> tuple[str | None, dict[str, tuple[str, int]]]:
+    """Map concrete ``model_name`` -> ``(section_key, sort_rank)`` for the host publisher app."""
+    key_map: dict[str, str] = {
+        "PUBLICATION_MODEL": "publication",
+        "PAGE_MODEL": "page",
+        "PERSON_MODEL": "person",
+        "FORM_DEFINITION_MODEL": "formdefinition",
+        "FORM_SUBMISSION_MODEL": "formsubmission",
+        "POLL_MODEL": "poll",
+        "LAYOUT_MODEL": "layouttemplate",
+        "FEED_MODEL": "syndicationfeed",
+        "EXTERNAL_SYNC_MODEL": "externalpublicationsync",
+        "SITE_SETTINGS_MODEL": "sitesettings",
+        "REVISION_MODEL": "contentrevision",
+        "AI_TRACE_MODEL": "aidecisiontrace",
+        "AI_JOB_MODEL": "aijob",
+        "EDITORIAL_EVENT_MODEL": "editorialevent",
+        "TELEMETRY_MODEL": "telemetryrollup",
+    }
+    canonical_to_concrete: dict[str, str] = {}
+    host_app_label: str | None = None
+    for ckey, canonical in key_map.items():
+        mdl = _opt_model(ckey)
+        if mdl is not None:
+            canonical_to_concrete[canonical] = mdl._meta.model_name
+            if host_app_label is None:
+                host_app_label = mdl._meta.app_label
+
+    lookup: dict[str, tuple[str, int]] = {}
+    for sec_key, _sec_title, canonical_names in _PUBLISHER_SECTION_SPECS:
+        for idx, cname in enumerate(canonical_names):
+            concrete = canonical_to_concrete.get(cname, cname)
+            lookup[concrete] = (sec_key, idx)
+    return host_app_label, lookup
+
+
+def regroup_publisher_app_list(apps_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Split a flat 15-model host app into logical editorial sections for sidebar & dashboard."""
+    host_app_label, model_lookup = _configured_publisher_model_map()
+    if not host_app_label:
+        return apps_list
+
+    buckets: dict[str, list[tuple[int, dict[str, Any]]]] = {k: [] for k, _, _ in _PUBLISHER_SECTION_SPECS}
+    edw_section: dict[str, Any] | None = None
+    other_apps: list[dict[str, Any]] = []
+    leftover_host_models: list[dict[str, Any]] = []
+    host_template: dict[str, Any] | None = None
+
+    for app_dict in apps_list:
+        alabel = app_dict.get("app_label")
+        if alabel == "edw":
+            edw_section = app_dict
+            continue
+        if alabel != host_app_label:
+            other_apps.append(app_dict)
+            continue
+        host_template = app_dict
+        for m in app_dict.get("models", ()):
+            mname = str(m.get("object_name") or "").lower()
+            spec = model_lookup.get(mname)
+            if spec is not None:
+                sec_key, rank = spec
+                buckets[sec_key].append((rank, m))
+            else:
+                leftover_host_models.append(m)
+
+    built_sections: dict[str, dict[str, Any]] = {}
+    for sec_key, sec_title, _ in _PUBLISHER_SECTION_SPECS:
+        items = buckets.get(sec_key) or []
+        if not items:
+            continue
+        items.sort(key=lambda pair: (pair[0], str(pair[1].get("name") or "")))
+        ordered_models = [pair[1] for pair in items]
+        built_sections[sec_key] = {
+            "name": sec_title,
+            "app_label": sec_key,
+            "app_url": ordered_models[0].get("admin_url") or "/admin/",
+            "has_module_perms": True,
+            "models": ordered_models,
+        }
+
+    # Final intuitive top-to-bottom order:
+    # 1) Редакция и контент -> 2) Хранилище данных (EDW) -> 3) Шаблоны/дистрибуция -> 4) ИИ-контур/телеметрия -> 5) Filer / Auth / etc.
+    result: list[dict[str, Any]] = []
+    if "publisher_content" in built_sections:
+        result.append(built_sections["publisher_content"])
+    if edw_section is not None:
+        result.append(edw_section)
+    if "publisher_distribution" in built_sections:
+        result.append(built_sections["publisher_distribution"])
+    if "publisher_observability" in built_sections:
+        result.append(built_sections["publisher_observability"])
+    if leftover_host_models and host_template is not None:
+        rem = dict(host_template)
+        rem["models"] = leftover_host_models
+        result.append(rem)
+    result.extend(other_apps)
+    return result
+
+
+def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, Any]:
+    """Assemble fast, Zero-PII live KPIs, S1 telemetry, GEO traffic, and queues for `/admin/`."""
+    now = timezone.now()
+    since_24h = now - timedelta(hours=24)
+    since_7d = now - timedelta(days=6)
+    since_30d = now - timedelta(days=30)
+
+    Pub = _opt_model("PUBLICATION_MODEL")
+    Page = _opt_model("PAGE_MODEL")
+    Person = _opt_model("PERSON_MODEL")
+    FormDef = _opt_model("FORM_DEFINITION_MODEL")
+    FormSub = _opt_model("FORM_SUBMISSION_MODEL")
+    Revision = _opt_model("REVISION_MODEL")
+    Telemetry = _opt_model("TELEMETRY_MODEL")
+    Trace = _opt_model("AI_TRACE_MODEL")
+    Job = _opt_model("AI_JOB_MODEL")
+    SiteSettings = _opt_model("SITE_SETTINGS_MODEL")
+    ExtSync = _opt_model("EXTERNAL_SYNC_MODEL")
+
+    # 1. Publications & Editorial FSM Funnel
+    pub_url = _admin_url_if_permitted(admin_site, request, Pub, "changelist")
+    pub_add_url = _admin_url_if_permitted(admin_site, request, Pub, "add")
+    pub_stats = {"total": 0, "published": 0, "on_approval": 0, "on_editing": 0, "draft": 0, "views_total": 0}
+    if Pub is not None:
+        agg = Pub.objects.aggregate(
+            total=Count("id"),
+            published=Count("id", filter=Q(status="published", active=True)),
+            on_approval=Count("id", filter=Q(status="on_approval")),
+            on_editing=Count("id", filter=Q(status="on_editing")),
+            draft=Count("id", filter=Q(status="draft")),
+            views_total=Sum("statistic"),
+        )
+        pub_stats = {k: int(agg.get(k) or 0) for k in pub_stats}
+
+    # 2. Pages & Team Persons
+    page_url = _admin_url_if_permitted(admin_site, request, Page, "changelist")
+    page_tree_url = f"{page_url}?view=tree" if page_url else ""
+    page_add_url = _admin_url_if_permitted(admin_site, request, Page, "add")
+    page_stats = {"total": 0, "published": 0, "in_nav": 0}
+    if Page is not None:
+        p_agg = Page.objects.aggregate(
+            total=Count("id"),
+            published=Count("id", filter=Q(is_published=True, active=True)),
+            in_nav=Count("id", filter=Q(is_published=True, active=True, in_navigation=True)),
+        )
+        page_stats = {k: int(p_agg.get(k) or 0) for k in page_stats}
+
+    person_url = _admin_url_if_permitted(admin_site, request, Person, "changelist")
+    person_add_url = _admin_url_if_permitted(admin_site, request, Person, "add")
+    person_stats = {"total": 0, "published": 0}
+    if Person is not None:
+        pe_qs = Person.objects.filter(is_service_agent=False, is_anonymous=False)
+        pe_agg = pe_qs.aggregate(
+            total=Count("id"),
+            published=Count("id", filter=Q(is_published=True, active=True)),
+        )
+        person_stats = {k: int(pe_agg.get(k) or 0) for k in person_stats}
+
+    # 3. EDW Semantic Warehouse & Filer Media
+    warehouse_stats = {
+        "terms_active": 0,
+        "datamarts_active": 0,
+        "filer_files": 0,
+        "terms_url": "",
+        "datamarts_url": "",
+        "filer_url": "",
+    }
+    try:
+        from edw.models.data_mart import DataMartModel
+        from edw.models.term import TermModel
+
+        TermM = TermModel.materialized
+        DataMartM = DataMartModel.materialized
+        warehouse_stats["terms_active"] = int(TermM.objects.filter(active=True).count())
+        warehouse_stats["datamarts_active"] = int(DataMartM.objects.filter(active=True).count())
+        warehouse_stats["terms_url"] = _admin_url_if_permitted(admin_site, request, TermM, "changelist")
+        warehouse_stats["datamarts_url"] = _admin_url_if_permitted(admin_site, request, DataMartM, "changelist")
+    except Exception:
+        pass
+    try:
+        from filer.models import File as FilerFile, Folder as FilerFolder
+
+        warehouse_stats["filer_files"] = int(FilerFile.objects.count())
+        warehouse_stats["filer_url"] = _admin_url_if_permitted(admin_site, request, FilerFolder, "changelist")
+    except Exception:
+        pass
+
+    # 4. Revisions, Crosspost Outbox & Site Settings Singleton
+    rev_url = _admin_url_if_permitted(admin_site, request, Revision, "changelist")
+    staged_revisions = int(Revision.objects.filter(state="staged").count()) if Revision is not None else 0
+
+    sync_url = _admin_url_if_permitted(admin_site, request, ExtSync, "changelist")
+    sync_failed = int(ExtSync.objects.filter(sync_state="failed").count()) if ExtSync is not None else 0
+
+    settings_url = _admin_url_if_permitted(admin_site, request, SiteSettings, "changelist")
+    mcp_policy = str(conf.get("MCP_PUBLISH_POLICY") or "draft_only")
+    site_public_url = str(conf.get("SITE_URL") or "/").strip() or "/"
+    if SiteSettings is not None:
+        ss_obj = SiteSettings.objects.order_by("id").first()
+        if ss_obj is not None:
+            mcp_policy = getattr(ss_obj, "mcp_publish_policy", mcp_policy) or mcp_policy
+            if getattr(ss_obj, "site_url", ""):
+                site_public_url = ss_obj.site_url
+            edit_ss = _admin_url_if_permitted(admin_site, request, SiteSettings, "change", args=[ss_obj.pk])
+            if edit_ss:
+                settings_url = edit_ss
+
+    # 5. Forms & Local System-One Anti-Spam (Strictly Zero-PII Aggregates)
+    forms_url = _admin_url_if_permitted(admin_site, request, FormDef, "changelist")
+    subs_url = _admin_url_if_permitted(admin_site, request, FormSub, "changelist")
+    forms_s1 = {
+        "active_forms": 0,
+        "s1_forms": 0,
+        "total_all": 0,
+        "new_count": 0,
+        "clean_30d": 0,
+        "quarantined_30d": 0,
+        "delivery_errors": 0,
+        "spam_share_pct": 0,
+        "forms_url": forms_url,
+        "journal_url": subs_url,
+        "new_url": f"{subs_url}?status__exact=new" if subs_url else "",
+        "quarantine_url": f"{subs_url}?status__exact=spam_quarantine" if subs_url else "",
+    }
+    if FormDef is not None:
+        fd_agg = FormDef.objects.aggregate(
+            active=Count("id", filter=Q(is_active=True)),
+            s1=Count("id", filter=Q(is_active=True, ai_triage_enabled=True)),
+        )
+        forms_s1["active_forms"] = int(fd_agg.get("active") or 0)
+        forms_s1["s1_forms"] = int(fd_agg.get("s1") or 0)
+    if FormSub is not None:
+        fs_agg = FormSub.objects.aggregate(
+            total_all=Count("id"),
+            new_count=Count("id", filter=Q(status="new")),
+            clean_30d=Count(
+                "id",
+                filter=Q(created_at__gte=since_30d, status__in=("new", "delivered", "processed")),
+            ),
+            quarantined_30d=Count(
+                "id",
+                filter=Q(created_at__gte=since_30d, status__in=("spam", "spam_quarantine")),
+            ),
+            delivery_errors=Count(
+                "id",
+                filter=~Q(delivery_error="") & Q(status__in=("new", "delivered", "processed")),
+            ),
+        )
+        for k in ("total_all", "new_count", "clean_30d", "quarantined_30d", "delivery_errors"):
+            forms_s1[k] = int(fs_agg.get(k) or 0)
+        tot_30 = forms_s1["clean_30d"] + forms_s1["quarantined_30d"]
+        if tot_30 > 0:
+            forms_s1["spam_share_pct"] = int(round((forms_s1["quarantined_30d"] * 100.0) / tot_30))
+
+    # 6. Traffic & GEO Audience Telemetry (`TelemetryRollup` 24h & 7d)
+    telemetry_url = _admin_url_if_permitted(admin_site, request, Telemetry, "changelist")
+    telemetry = {
+        "has_data": False,
+        "url": telemetry_url,
+        "hits_24h": 0,
+        "hits_7d": 0,
+        "md_hits_7d": 0,
+        "avg_ms_24h": 0.0,
+        "errors_5xx_24h": 0,
+        "errors_4xx_24h": 0,
+        "audiences_7d": [],
+        "daily_bars": [],
+    }
+    if Telemetry is not None:
+        t24 = Telemetry.objects.filter(bucket__gte=since_24h).aggregate(
+            hits=Sum("hits"),
+            total_ms=Sum("total_ms"),
+            e4=Sum("errors_4xx"),
+            e5=Sum("errors_5xx"),
+        )
+        hits_24h = int(t24.get("hits") or 0)
+        total_ms_24h = float(t24.get("total_ms") or 0.0)
+        telemetry["hits_24h"] = hits_24h
+        telemetry["avg_ms_24h"] = round(total_ms_24h / hits_24h, 1) if hits_24h > 0 else 0.0
+        telemetry["errors_4xx_24h"] = int(t24.get("e4") or 0)
+        telemetry["errors_5xx_24h"] = int(t24.get("e5") or 0)
+
+        aud_rows = {
+            r["audience"]: int(r["h"] or 0)
+            for r in Telemetry.objects.filter(bucket__gte=since_7d)
+            .values("audience")
+            .annotate(h=Sum("hits"))
+        }
+        md_agg = Telemetry.objects.filter(bucket__gte=since_7d, fmt__in=("md", "llms")).aggregate(h=Sum("hits"))
+        telemetry["md_hits_7d"] = int(md_agg.get("h") or 0)
+
+        total_7d = sum(aud_rows.values())
+        telemetry["hits_7d"] = total_7d
+        telemetry["has_data"] = total_7d > 0 or hits_24h > 0
+
+        aud_specs = (
+            ("human", "Люди (браузеры)", "is-human"),
+            ("search", "Поисковые боты", "is-search"),
+            ("llm", "ИИ-агенты и LLM (GEO)", "is-llm"),
+            ("rss", "RSS и синдикация", "is-rss"),
+        )
+        known_sum = 0
+        for akey, alabel, acls in aud_specs:
+            cnt = aud_rows.get(akey, 0)
+            known_sum += cnt
+            pct = round((cnt * 100.0) / total_7d, 1) if total_7d > 0 else 0.0
+            telemetry["audiences_7d"].append({"key": akey, "label": alabel, "hits": cnt, "pct": pct, "cls": acls})
+        other_cnt = max(0, total_7d - known_sum)
+        if other_cnt > 0:
+            pct = round((other_cnt * 100.0) / total_7d, 1) if total_7d > 0 else 0.0
+            telemetry["audiences_7d"].append(
+                {"key": "other", "label": "Прочие запросы", "hits": other_cnt, "pct": pct, "cls": "is-other"}
+            )
+
+        local_today = timezone.localdate(now)
+        start_day = local_today - timedelta(days=6)
+        day_map = {
+            r["day"]: int(r["h"] or 0)
+            for r in Telemetry.objects.filter(bucket__date__gte=start_day)
+            .annotate(day=TruncDate("bucket"))
+            .values("day")
+            .annotate(h=Sum("hits"))
+        }
+        max_day_hits = max([1, *day_map.values()])
+        for offset in range(7):
+            d = start_day + timedelta(days=offset)
+            dh = day_map.get(d, 0)
+            bar_pct = max(6, int(round((dh * 100.0) / max_day_hits))) if dh > 0 else 4
+            telemetry["daily_bars"].append({
+                "label": d.strftime("%d.%m"),
+                "hits": dh,
+                "height_pct": bar_pct,
+                "is_today": d == local_today,
+            })
+
+    # 7. System-One (`Laya S1`) Pull-Worker & MCP Status
+    hb = cache.get("edwpub:ai:worker_heartbeat")
+    ttl = float(conf.ai("pull_worker_heartbeat_ttl") or 20.0)
+    hb_age = (time.time() - float(hb.get("ts") or 0.0)) if isinstance(hb, dict) and hb.get("ts") else None
+    worker_online = bool(hb_age is not None and hb_age <= ttl)
+    traces_url = _admin_url_if_permitted(admin_site, request, Trace, "changelist")
+    jobs_url = _admin_url_if_permitted(admin_site, request, Job, "changelist")
+
+    ai_stats = {
+        "worker_online": worker_online,
+        "worker_name": (hb.get("worker") if isinstance(hb, dict) else "") or "pull-worker",
+        "heartbeat_age_s": int(round(hb_age)) if hb_age is not None else None,
+        "decision_chain": " → ".join(conf.ai("decision_chain") or ()),
+        "mcp_policy": mcp_policy,
+        "mcp_policy_label": (
+            "Прямая публикация (allow_publish)" if mcp_policy == "allow_publish" else "Через черновик (draft_only)"
+        ),
+        "settings_url": settings_url,
+        "traces_total": 0,
+        "traces_gold": 0,
+        "traces_form": 0,
+        "avg_agreement_pct": None,
+        "queued_jobs": 0,
+        "traces_url": traces_url,
+        "jobs_url": jobs_url,
+        "revisions_url": rev_url,
+        "staged_revisions": staged_revisions,
+    }
+    if Trace is not None:
+        tr_agg = Trace.objects.aggregate(
+            total=Count("id"),
+            gold=Count("id", filter=Q(gold_at__isnull=False)),
+            forms=Count("id", filter=Q(trace_kind="form_triage")),
+            avg_agr=Avg("agreement"),
+        )
+        ai_stats["traces_total"] = int(tr_agg.get("total") or 0)
+        ai_stats["traces_gold"] = int(tr_agg.get("gold") or 0)
+        ai_stats["traces_form"] = int(tr_agg.get("forms") or 0)
+        if tr_agg.get("avg_agr") is not None:
+            ai_stats["avg_agreement_pct"] = round(float(tr_agg["avg_agr"]) * 100.0, 1)
+    if Job is not None:
+        ai_stats["queued_jobs"] = int(Job.objects.filter(state__in=("queued", "taken")).count())
+
+    # 8. Attention Queue Banners
+    attention_items: list[dict[str, Any]] = []
+    if pub_stats["on_approval"] > 0 and pub_url:
+        attention_items.append({
+            "tone": "warn",
+            "label": f"Ожидают утверждения главреда: {pub_stats['on_approval']}",
+            "url": f"{pub_url}?status__exact=on_approval",
+        })
+    if staged_revisions > 0 and rev_url:
+        attention_items.append({
+            "tone": "warn",
+            "label": f"Теневые ревизии ИИ на приёмке: {staged_revisions}",
+            "url": f"{rev_url}?state__exact=staged",
+        })
+    if forms_s1["new_count"] > 0 and forms_s1["new_url"]:
+        attention_items.append({
+            "tone": "info",
+            "label": f"Новые заявки из форм: {forms_s1['new_count']}",
+            "url": forms_s1["new_url"],
+        })
+    if forms_s1["delivery_errors"] > 0 and subs_url:
+        attention_items.append({
+            "tone": "danger",
+            "label": f"Ошибки доставки заявок: {forms_s1['delivery_errors']}",
+            "url": subs_url,
+        })
+    if sync_failed > 0 and sync_url:
+        attention_items.append({
+            "tone": "danger",
+            "label": f"Ошибки кросспостинга: {sync_failed}",
+            "url": f"{sync_url}?sync_state__exact=failed",
+        })
+
+    # 9. Quick Actions Bar
+    quick_actions: list[dict[str, str]] = []
+    if pub_add_url:
+        quick_actions.append({"label": "+ Новая публикация", "url": pub_add_url, "primary": "1"})
+    if page_tree_url:
+        quick_actions.append({"label": "Дерево страниц", "url": page_tree_url, "primary": ""})
+    if person_add_url:
+        quick_actions.append({"label": "+ Персона команды", "url": person_add_url, "primary": ""})
+    if warehouse_stats["filer_url"]:
+        quick_actions.append({"label": "Медиатека Filer", "url": warehouse_stats["filer_url"], "primary": ""})
+    if forms_url:
+        quick_actions.append({"label": "Дизайнер форм", "url": forms_url, "primary": ""})
+    if settings_url:
+        quick_actions.append({"label": "Настройки сайта", "url": settings_url, "primary": ""})
+
+    # 10. Recent Materials (`Publication` & `Page` combined by `updated_at DESC`)
+    recent_materials: list[dict[str, Any]] = []
+    status_tones = {
+        "published": "ok",
+        "on_approval": "warn",
+        "on_editing": "info",
+        "draft": "muted",
+    }
+    if Pub is not None and pub_url:
+        for p in Pub.objects.order_by("-updated_at", "-id")[:6]:
+            is_live = p.is_live()
+            recent_materials.append({
+                "id": p.pk,
+                "kind": "Публикация",
+                "title": p.title,
+                "path": p.get_detail_url(),
+                "status_label": p.get_status_display(),
+                "tone": status_tones.get(p.status, "muted"),
+                "updated_at": p.updated_at,
+                "edit_url": _admin_url_if_permitted(admin_site, request, Pub, "change", args=[p.pk]),
+                "view_url": p.get_detail_url() if is_live else preview_url(p),
+            })
+    if Page is not None and page_url:
+        for pg in Page.objects.order_by("-updated_at", "-id")[:5]:
+            is_live = bool(pg.is_published and pg.active)
+            recent_materials.append({
+                "id": pg.pk,
+                "kind": "Страница",
+                "title": pg.title,
+                "path": pg.path,
+                "status_label": "Опубликована" if is_live else "Скрыта",
+                "tone": "ok" if is_live else "muted",
+                "updated_at": pg.updated_at,
+                "edit_url": _admin_url_if_permitted(admin_site, request, Page, "change", args=[pg.pk]),
+                "view_url": pg.path if is_live else preview_url(pg),
+            })
+    recent_materials.sort(key=lambda item: item["updated_at"], reverse=True)
+    recent_materials = recent_materials[:7]
+
+    # 11. Cleaned Recent Admin Log Entries (normalizes legacy bare "/" page repr)
+    recent_actions: list[dict[str, Any]] = []
+    log_qs = (
+        LogEntry.objects.select_related("content_type", "user")
+        .order_by("-action_time")[:8]
+    )
+    for entry in log_qs:
+        repr_txt = str(entry.object_repr or "").strip()
+        if repr_txt == "/":
+            repr_txt = "Главная страница (/)"
+        action_kind = "add" if entry.is_addition() else ("delete" if entry.is_deletion() else "change")
+        admin_link = ""
+        if not entry.is_deletion():
+            try:
+                admin_link = entry.get_admin_url() or ""
+            except Exception:
+                admin_link = ""
+        recent_actions.append({
+            "title": repr_txt or f"Объект #{entry.object_id}",
+            "model_name": (entry.content_type.name if entry.content_type else "").capitalize(),
+            "actor": getattr(entry.user, "username", ""),
+            "action_time": entry.action_time,
+            "kind": action_kind,
+            "url": admin_link,
+        })
+
+    return {
+        "quick_actions": quick_actions,
+        "site_public_url": site_public_url,
+        "attention_items": attention_items,
+        "publications": {
+            **pub_stats,
+            "url_all": pub_url,
+            "url_published": f"{pub_url}?status__exact=published" if pub_url else "",
+            "url_approval": f"{pub_url}?status__exact=on_approval" if pub_url else "",
+            "url_editing": f"{pub_url}?status__exact=on_editing" if pub_url else "",
+            "url_draft": f"{pub_url}?status__exact=draft" if pub_url else "",
+        },
+        "pages": {**page_stats, "url": page_url, "tree_url": page_tree_url},
+        "persons": {**person_stats, "url": person_url},
+        "warehouse": warehouse_stats,
+        "forms_s1": forms_s1,
+        "telemetry": telemetry,
+        "ai_system": ai_stats,
+        "recent_materials": recent_materials,
+        "recent_actions": recent_actions,
+    }
+
+
+def configure_publisher_admin_dashboard(
+    admin_site: admin.AdminSite | None = None,
+    *,
+    app_label: str | None = None,
+) -> None:
+    """Install the zero-dependency Editorial Command Center Dashboard, menu grouping & favicon context."""
+    site = admin_site or admin.site
+    configure_edw_admin_grouping(site, app_label=app_label)
+    if getattr(site, "_edw_publisher_dashboard_configured", False):
+        return
+
+    site.index_template = "admin/edw_publisher/dashboard.html"
+
+    orig_get_app_list = site.get_app_list
+
+    def get_app_list(request, app_label_arg=None):
+        apps_list = orig_get_app_list(request, app_label_arg)
+        if app_label_arg is not None:
+            return apps_list
+        return regroup_publisher_app_list(apps_list)
+
+    orig_each_context = site.each_context
+
+    def each_context(request):
+        ctx = orig_each_context(request)
+        ctx["publisher_admin_favicon_url"] = _resolve_admin_favicon_url()
+        ctx["publisher_admin_logo_url"] = _resolve_admin_logo_url()
+        return ctx
+
+    orig_index = site.index
+
+    def index(request, extra_context=None):
+        extra = dict(extra_context or {})
+        try:
+            extra["publisher_dashboard"] = build_dashboard_context(request, site)
+        except Exception:
+            extra.setdefault("publisher_dashboard", None)
+        return orig_index(request, extra_context=extra)
+
+    site.get_app_list = get_app_list
+    site.each_context = each_context
+    site.index = index
+    site._edw_publisher_dashboard_configured = True

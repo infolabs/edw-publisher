@@ -1,0 +1,379 @@
+{% extends "admin/base_site.html" %}
+{% load i18n static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'edw_publisher/admin/dashboard.css' %}?v=1" {% csp_nonce_attr %}>
+{% endblock %}
+
+{% block coltype %}colM{% endblock %}
+{% block bodyclass %}{{ block.super }} dashboard edwpub-dashboard-page{% endblock %}
+{% block nav-breadcrumbs %}{% endblock %}
+{% block nav-sidebar %}{% endblock %}
+{% block sidebar %}{% endblock %}
+
+{% block content %}
+<div id="content-main" class="edwpub-dash">
+  {% if publisher_dashboard %}
+    {% with d=publisher_dashboard %}
+
+    {# 1. Quick Actions & External Portal Shortcuts #}
+    <section class="edwpub-dash-topbar">
+      <div class="edwpub-dash-quick">
+        {% for act in d.quick_actions %}
+          <a href="{{ act.url }}" class="edwpub-qbtn{% if act.primary %} is-primary{% endif %}">{{ act.label }}</a>
+        {% endfor %}
+      </div>
+      <div class="edwpub-dash-ext">
+        <a href="/" target="_blank" rel="noopener" class="edwpub-ext-link">Сайт ↗</a>
+        <a href="/llms.txt" target="_blank" rel="noopener" class="edwpub-ext-link">llms.txt ↗</a>
+        <a href="/sitemap.xml" target="_blank" rel="noopener" class="edwpub-ext-link">sitemap.xml ↗</a>
+      </div>
+    </section>
+
+    {# Attention Queue Strip #}
+    {% if d.attention_items %}
+      <section class="edwpub-attention-bar">
+        <span class="edwpub-attention-title">Требует внимания:</span>
+        {% for item in d.attention_items %}
+          <a href="{{ item.url }}" class="edwpub-att-chip is-{{ item.tone }}">{{ item.label }} →</a>
+        {% endfor %}
+      </section>
+    {% endif %}
+
+    {# 2. Top 4 KPI Summary Cards #}
+    <section class="edwpub-kpi-grid">
+      {# Card 1: Publications & Editorial Funnel #}
+      <article class="edwpub-card">
+        <div class="edwpub-card-head">
+          <span class="edwpub-card-kicker">Редакционный выпуск</span>
+          {% if d.publications.url_all %}
+            <a href="{{ d.publications.url_all }}" class="edwpub-card-more">Все ({{ d.publications.total }}) →</a>
+          {% endif %}
+        </div>
+        <div class="edwpub-kpi-hero">
+          <span class="edwpub-kpi-num">{{ d.publications.published }}</span>
+          <span class="edwpub-kpi-sub">опубликовано на сайте</span>
+        </div>
+        <div class="edwpub-pill-row">
+          {% if d.publications.url_approval %}
+            <a href="{{ d.publications.url_approval }}" class="edwpub-stat-pill{% if d.publications.on_approval %} is-warn{% endif %}">
+              На утверждении: <strong>{{ d.publications.on_approval }}</strong>
+            </a>
+          {% endif %}
+          {% if d.publications.url_editing %}
+            <a href="{{ d.publications.url_editing }}" class="edwpub-stat-pill">
+              На редактуре: <strong>{{ d.publications.on_editing }}</strong>
+            </a>
+          {% endif %}
+          {% if d.publications.url_draft %}
+            <a href="{{ d.publications.url_draft }}" class="edwpub-stat-pill">
+              Черновики: <strong>{{ d.publications.draft }}</strong>
+            </a>
+          {% endif %}
+        </div>
+        <div class="edwpub-card-foot">
+          Суммарно просмотров статей: <strong>{{ d.publications.views_total }}</strong>
+        </div>
+      </article>
+
+      {# Card 2: Structure, Team & Semantic Warehouse #}
+      <article class="edwpub-card">
+        <div class="edwpub-card-head">
+          <span class="edwpub-card-kicker">Структура портала и EDW</span>
+          {% if d.pages.tree_url %}
+            <a href="{{ d.pages.tree_url }}" class="edwpub-card-more">Дерево →</a>
+          {% endif %}
+        </div>
+        <div class="edwpub-kpi-hero">
+          <span class="edwpub-kpi-num">{{ d.pages.published }}</span>
+          <span class="edwpub-kpi-sub">активных страниц ({{ d.pages.in_nav }} в меню)</span>
+        </div>
+        <div class="edwpub-pill-row">
+          {% if d.persons.url %}
+            <a href="{{ d.persons.url }}" class="edwpub-stat-pill">
+              Команда (CV): <strong>{{ d.persons.published }} / {{ d.persons.total }}</strong>
+            </a>
+          {% endif %}
+          {% if d.warehouse.datamarts_url %}
+            <a href="{{ d.warehouse.datamarts_url }}" class="edwpub-stat-pill">
+              Витрины: <strong>{{ d.warehouse.datamarts_active }}</strong>
+            </a>
+          {% endif %}
+          {% if d.warehouse.terms_url %}
+            <a href="{{ d.warehouse.terms_url }}" class="edwpub-stat-pill">
+              Термины: <strong>{{ d.warehouse.terms_active }}</strong>
+            </a>
+          {% endif %}
+        </div>
+        <div class="edwpub-card-foot">
+          Медиатека Filer:
+          {% if d.warehouse.filer_url %}
+            <a href="{{ d.warehouse.filer_url }}"><strong>{{ d.warehouse.filer_files }} файлов</strong></a>
+          {% else %}
+            <strong>{{ d.warehouse.filer_files }} файлов</strong>
+          {% endif %}
+        </div>
+      </article>
+
+      {# Card 3: Forms & Local S1 Anti-Spam #}
+      <article class="edwpub-card">
+        <div class="edwpub-card-head">
+          <span class="edwpub-card-kicker">Формы и S1-антиспам (30 дн.)</span>
+          {% if d.forms_s1.journal_url %}
+            <a href="{{ d.forms_s1.journal_url }}" class="edwpub-card-more">Журнал →</a>
+          {% endif %}
+        </div>
+        <div class="edwpub-kpi-hero">
+          <span class="edwpub-kpi-num">{{ d.forms_s1.clean_30d }}</span>
+          <span class="edwpub-kpi-sub">целевых обращений за 30 дней</span>
+        </div>
+        <div class="edwpub-pill-row">
+          {% if d.forms_s1.new_url %}
+            <a href="{{ d.forms_s1.new_url }}" class="edwpub-stat-pill{% if d.forms_s1.new_count %} is-info{% endif %}">
+              Новые: <strong>{{ d.forms_s1.new_count }}</strong>
+            </a>
+          {% endif %}
+          {% if d.forms_s1.quarantine_url %}
+            <a href="{{ d.forms_s1.quarantine_url }}" class="edwpub-stat-pill">
+              Отбито спама: <strong>{{ d.forms_s1.quarantined_30d }}</strong> ({{ d.forms_s1.spam_share_pct }}%)
+            </a>
+          {% endif %}
+        </div>
+        <div class="edwpub-card-foot">
+          Активных форм: <strong>{{ d.forms_s1.active_forms }}</strong> (с S1-триажем: <strong>{{ d.forms_s1.s1_forms }}</strong>)
+        </div>
+      </article>
+
+      {# Card 4: System-One AI Worker & MCP Governance #}
+      <article class="edwpub-card">
+        <div class="edwpub-card-head">
+          <span class="edwpub-card-kicker">Контур System-One и MCP</span>
+          {% if d.ai_system.traces_url %}
+            <a href="{{ d.ai_system.traces_url }}" class="edwpub-card-more">Трассы →</a>
+          {% endif %}
+        </div>
+        <div class="edwpub-ai-hero">
+          <span class="edwpub-dot {% if d.ai_system.worker_online %}is-online{% else %}is-offline{% endif %}"></span>
+          <div>
+            <div class="edwpub-ai-state">
+              {% if d.ai_system.worker_online %}
+                S1-воркер онлайн · <code>{{ d.ai_system.worker_name }}</code>
+              {% else %}
+                Локальный фолбэк · <code>{{ d.ai_system.decision_chain }}</code>
+              {% endif %}
+            </div>
+            <div class="edwpub-ai-sub">
+              Политика MCP:
+              {% if d.ai_system.settings_url %}
+                <a href="{{ d.ai_system.settings_url }}">{{ d.ai_system.mcp_policy_label }}</a>
+              {% else %}
+                {{ d.ai_system.mcp_policy_label }}
+              {% endif %}
+            </div>
+          </div>
+        </div>
+        <div class="edwpub-pill-row">
+          <span class="edwpub-stat-pill">
+            Эталонов Gold: <strong>{{ d.ai_system.traces_gold }}</strong> / {{ d.ai_system.traces_total }}
+          </span>
+          {% if d.ai_system.avg_agreement_pct is not None %}
+            <span class="edwpub-stat-pill">
+              Согласие: <strong>{{ d.ai_system.avg_agreement_pct }}%</strong>
+            </span>
+          {% endif %}
+          {% if d.ai_system.revisions_url %}
+            <a href="{{ d.ai_system.revisions_url }}?state__exact=staged" class="edwpub-stat-pill{% if d.ai_system.staged_revisions %} is-warn{% endif %}">
+              Staged-ревизии: <strong>{{ d.ai_system.staged_revisions }}</strong>
+            </a>
+          {% endif %}
+        </div>
+        <div class="edwpub-card-foot">
+          Очередь S1-задач: <strong>{{ d.ai_system.queued_jobs }}</strong> · Форм-эталонов: <strong>{{ d.ai_system.traces_form }}</strong>
+        </div>
+      </article>
+    </section>
+
+    {# 3. Analytical Telemetry + Recent Content + Recent Actions #}
+    <section class="edwpub-mid-grid">
+      {# Panel A: Traffic & GEO Audience Telemetry #}
+      <article class="edwpub-card edwpub-telemetry-card">
+        <div class="edwpub-card-head">
+          <span class="edwpub-card-kicker">Телеметрия трафика и GEO-аудитории (7 дней)</span>
+          {% if d.telemetry.url %}
+            <a href="{{ d.telemetry.url }}" class="edwpub-card-more">Подробно →</a>
+          {% endif %}
+        </div>
+
+        <div class="edwpub-tele-metrics">
+          <div>
+            <div class="edwpub-tele-val">{{ d.telemetry.hits_24h }}</div>
+            <div class="edwpub-tele-lbl">запросов за 24 ч</div>
+          </div>
+          <div>
+            <div class="edwpub-tele-val">{{ d.telemetry.hits_7d }}</div>
+            <div class="edwpub-tele-lbl">запросов за 7 дн.</div>
+          </div>
+          <div>
+            <div class="edwpub-tele-val">{{ d.telemetry.md_hits_7d }}</div>
+            <div class="edwpub-tele-lbl">.md / llms.txt</div>
+          </div>
+          <div>
+            <div class="edwpub-tele-val">{{ d.telemetry.avg_ms_24h }} <small>мс</small></div>
+            <div class="edwpub-tele-lbl">средний ответ</div>
+          </div>
+          <div>
+            <div class="edwpub-tele-val{% if d.telemetry.errors_5xx_24h %} is-danger{% endif %}">{{ d.telemetry.errors_5xx_24h }}</div>
+            <div class="edwpub-tele-lbl">ошибок 5xx (24 ч)</div>
+          </div>
+        </div>
+
+        {% if d.telemetry.has_data %}
+          <div class="edwpub-aud-bar" role="img" aria-label="Распределение трафика по типам аудитории">
+            {% for seg in d.telemetry.audiences_7d %}
+              {% if seg.pct > 0 %}
+                <div class="edwpub-aud-seg {{ seg.cls }}" style="width:{{ seg.pct|floatformat:1 }}%;" title="{{ seg.label }}: {{ seg.hits }} ({{ seg.pct }}%)"></div>
+              {% endif %}
+            {% endfor %}
+          </div>
+
+          <div class="edwpub-aud-legend">
+            {% for seg in d.telemetry.audiences_7d %}
+              <div class="edwpub-aud-item">
+                <span class="edwpub-aud-swatch {{ seg.cls }}"></span>
+                <span>{{ seg.label }}: <strong>{{ seg.hits }}</strong> ({{ seg.pct }}%)</span>
+              </div>
+            {% endfor %}
+          </div>
+
+          <div class="edwpub-daily-chart">
+            {% for b in d.telemetry.daily_bars %}
+              <div class="edwpub-day-col" title="{{ b.label }}: {{ b.hits }} запр.">
+                <div class="edwpub-day-count">{{ b.hits }}</div>
+                <div class="edwpub-day-track">
+                  <div class="edwpub-day-fill{% if b.is_today %} is-today{% endif %}" style="height:{{ b.height_pct }}%;"></div>
+                </div>
+                <div class="edwpub-day-lbl">{{ b.label }}</div>
+              </div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <p class="edwpub-empty-note">Агрегаты телеметрии появятся после накопления часовых срезов запросов.</p>
+        {% endif %}
+      </article>
+
+      {# Panel B: Recent Editorial Materials #}
+      <article class="edwpub-card">
+        <div class="edwpub-card-head">
+          <span class="edwpub-card-kicker">Недавно обновлённые материалы</span>
+          {% if d.publications.url_all %}
+            <a href="{{ d.publications.url_all }}" class="edwpub-card-more">Все материалы →</a>
+          {% endif %}
+        </div>
+        {% if d.recent_materials %}
+          <ul class="edwpub-feed-list">
+            {% for m in d.recent_materials %}
+              <li class="edwpub-feed-row">
+                <div class="edwpub-feed-main">
+                  <div class="edwpub-feed-title-line">
+                    <span class="edwpub-kind-tag">{{ m.kind }}</span>
+                    {% if m.edit_url %}
+                      <a href="{{ m.edit_url }}" class="edwpub-feed-link">{{ m.title }}</a>
+                    {% else %}
+                      <span class="edwpub-feed-link">{{ m.title }}</span>
+                    {% endif %}
+                  </div>
+                  <div class="edwpub-feed-meta">
+                    <code>{{ m.path }}</code> · {{ m.updated_at|date:"d.m.Y H:i" }}
+                  </div>
+                </div>
+                <div class="edwpub-feed-side">
+                  <span class="edwpub-tone-badge is-{{ m.tone }}">{{ m.status_label }}</span>
+                  <a href="{{ m.view_url }}" target="_blank" rel="noopener" class="edwpub-mini-open" title="Открыть материал / превью">↗</a>
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="edwpub-empty-note">Материалы ещё не созданы.</p>
+        {% endif %}
+      </article>
+
+      {# Panel C: Recent Admin Actions (Cleaned) #}
+      <article class="edwpub-card">
+        <div class="edwpub-card-head">
+          <span class="edwpub-card-kicker">{% translate 'Recent actions' %}</span>
+        </div>
+        {% if d.recent_actions %}
+          <ul class="edwpub-feed-list">
+            {% for a in d.recent_actions %}
+              <li class="edwpub-feed-row">
+                <div class="edwpub-feed-main">
+                  <div class="edwpub-feed-title-line">
+                    <span class="edwpub-act-icon is-{{ a.kind }}" aria-hidden="true">
+                      {% if a.kind == 'add' %}+{% elif a.kind == 'delete' %}×{% else %}✎{% endif %}
+                    </span>
+                    {% if a.url %}
+                      <a href="{{ a.url }}" class="edwpub-feed-link">{{ a.title }}</a>
+                    {% else %}
+                      <span class="edwpub-feed-link">{{ a.title }}</span>
+                    {% endif %}
+                  </div>
+                  <div class="edwpub-feed-meta">
+                    {{ a.model_name }}{% if a.actor %} · {{ a.actor }}{% endif %} · {{ a.action_time|date:"d.m H:i" }}
+                  </div>
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="edwpub-empty-note">{% translate 'None available' %}</p>
+        {% endif %}
+      </article>
+    </section>
+
+    {% endwith %}
+  {% endif %}
+
+  {# 4. Grouped Administration Modules Grid #}
+  <section class="edwpub-modules-section">
+    <h2 class="edwpub-section-heading">Разделы управления порталом</h2>
+    <div class="edwpub-modules-grid">
+      {% for app in app_list %}
+        <div class="edwpub-module-card app-{{ app.app_label }}">
+          <div class="edwpub-module-head">
+            <h3>{{ app.name }}</h3>
+          </div>
+          <ul class="edwpub-module-list">
+            {% for model in app.models %}
+              <li class="edwpub-module-row model-{{ model.object_name|lower }}">
+                <div class="edwpub-module-name">
+                  {% if model.admin_url %}
+                    <a href="{{ model.admin_url }}">{{ model.name }}</a>
+                  {% else %}
+                    <span>{{ model.name }}</span>
+                  {% endif %}
+                </div>
+                <div class="edwpub-module-actions">
+                  {% if model.add_url %}
+                    <a href="{{ model.add_url }}" class="addlink">{% translate 'Add' %}</a>
+                  {% endif %}
+                  {% if model.admin_url and show_changelinks|default:True %}
+                    {% if model.view_only %}
+                      <a href="{{ model.admin_url }}" class="viewlink">{% translate 'View' %}</a>
+                    {% else %}
+                      <a href="{{ model.admin_url }}" class="changelink">{% translate 'Change' %}</a>
+                    {% endif %}
+                  {% endif %}
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% empty %}
+        <p>{% translate "You don’t have permission to view or edit anything." %}</p>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}

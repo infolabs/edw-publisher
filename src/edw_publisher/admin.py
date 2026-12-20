@@ -37,6 +37,7 @@ from edw.admin.modern import (
 )
 
 from . import cache as pub_cache, conf, editorial, roles
+from .dashboard import configure_publisher_admin_dashboard
 from .blocks import registry as block_registry
 from .models.publication import COMMENT_REQUIRED
 from .seo.og import ensure_og_cover
@@ -1237,6 +1238,11 @@ class BaseSiteSettingsAdmin(admin.ModelAdmin):
         }),
     )
 
+    def has_add_permission(self, request):
+        if not super().has_add_permission(request):
+            return False
+        return not self.model.objects.exists()
+
     def get_readonly_fields(self, request, obj=None):
         ro = list(super().get_readonly_fields(request, obj))
         if not request.user.is_superuser:
@@ -1268,6 +1274,9 @@ class BaseAIJobAdmin(admin.ModelAdmin):
     list_display = ("id", "entity", "kind", "state", "backend", "taken_by", "created_at")
     list_filter = ("state", "kind", "backend")
     readonly_fields = ("created_at", "updated_at")
+
+    def has_add_permission(self, request):
+        return False
 
 
 class BaseAIDecisionTraceAdmin(admin.ModelAdmin):
@@ -1328,6 +1337,9 @@ class BaseExternalPublicationSyncAdmin(admin.ModelAdmin):
     list_filter = ("channel", "direction", "sync_state")
     search_fields = ("external_id", "external_url", "last_error")
     readonly_fields = ("updated_at",)
+
+    def has_add_permission(self, request):
+        return False
 
 
 def make_form_field_inline(field_model):
@@ -1415,6 +1427,9 @@ class BaseFormSubmissionAdmin(admin.ModelAdmin):
         "mark_as_spam",
         "restore_from_spam",
     )
+
+    def has_add_permission(self, request):
+        return False
 
     @admin.display(description="Статус")
     def status_badge_col(self, obj):

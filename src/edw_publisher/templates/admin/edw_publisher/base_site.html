@@ -1,0 +1,30 @@
+{% extends "admin/base.html" %}
+{% load i18n static %}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:_('Django site admin') }}{% endblock %}
+
+{% block extrahead %}
+  {{ block.super }}
+  {% if publisher_admin_favicon_url %}
+    <link rel="icon" href="{{ publisher_admin_favicon_url }}">
+    <link rel="shortcut icon" href="{{ publisher_admin_favicon_url }}">
+  {% else %}
+    <link rel="icon" href="{% static 'edw_publisher/admin/favicon.svg' %}" type="image/svg+xml">
+  {% endif %}
+{% endblock %}
+
+{% block branding %}
+<div id="site-name" style="display:flex;align-items:center;gap:10px;">
+  {% if publisher_admin_logo_url %}
+    <a href="{% url 'admin:index' %}" style="display:inline-flex;align-items:center;line-height:0;">
+      <img src="{{ publisher_admin_logo_url }}" alt="" style="height:22px;width:auto;display:block;">
+    </a>
+  {% endif %}
+  <a href="{% url 'admin:index' %}">{{ site_header|default:_('Django administration') }}</a>
+</div>
+{% if user.is_anonymous %}
+  {% include "admin/color_theme_toggle.html" %}
+{% endif %}
+{% endblock %}
+
+{% block nav-global %}{% endblock %}

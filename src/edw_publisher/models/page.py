@@ -43,7 +43,9 @@ class PageMixin(models.Model):
         return self.title
 
     def __str__(self):
-        return self.path or self.title
+        if self.title and self.path:
+            return f"{self.title} ({self.path})"
+        return self.title or self.path or f"Page #{self.pk}"
 
     @property
     def is_home(self) -> bool:
