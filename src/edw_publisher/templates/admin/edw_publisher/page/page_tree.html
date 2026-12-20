@@ -1,20 +1,24 @@
 {% extends 'admin/base_site.html' %}{% load static %}
-{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'edw/admin/modern/theme_tree.css' %}?v=5"><style>
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'edw/admin/modern/theme_tree.css' %}?v=9"><style>
   /* Extra right inset on page rows so 'На сайте ↗' + edit + add buttons never overlap long titles */
   #theme-admin.page-tree-admin .theme-name { padding-inline-end: 11.5rem; }
   #theme-admin.page-tree-admin .theme-actions { inset-inline-end: 3.8rem; }
 </style>{% endblock %}
-{% block extrahead %}{{ block.super }}<script defer src="{% static 'edw/admin/modern/theme_tree.js' %}?v=5"></script>{% endblock %}
-{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Начало</a> › Страницы</div>{% endblock %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'edw/admin/modern/theme_tree.js' %}?v=9"></script>{% endblock %}
+{% block breadcrumbs %}
+<ol class="breadcrumbs">
+  <li><a href="{% url 'admin:index' %}">Начало</a></li>
+  <li aria-current="page">Страницы</li>
+</ol>
+{% endblock %}
+{% block object-tools %}
+  <ul class="object-tools theme-tools" aria-label="Управление деревом страниц">
+    {% if can_add %}<li><a href="{{ add_url }}" class="addlink">Добавить страницу</a></li>{% endif %}
+    <li><a href="?view=list{% if query %}&amp;q={{ query|urlencode }}{% endif %}" class="viewsitelink">В виде таблицы (массовые операции и фильтры)</a></li>
+  </ul>
+{% endblock %}
 {% block content %}
 <div id="theme-admin" class="page-tree-admin">
-  <div class="theme-header-bar">
-    <nav class="theme-tools" aria-label="Управление деревом страниц">
-      {% if can_add %}<a href="{{ add_url }}">Добавить страницу ＋</a>{% endif %}
-      <a href="?view=list{% if query %}&amp;q={{ query|urlencode }}{% endif %}">В виде таблицы (массовые операции и фильтры)</a>
-    </nav>
-  </div>
-
   <form method="get" class="theme-search">
     <input type="hidden" name="view" value="tree">
     <label for="page-tree-query">Поиск по заголовку, меню, URL-пути или шаблону</label>
