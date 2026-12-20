@@ -13,6 +13,7 @@ from django.utils.text import slugify
 from edw_publisher import conf
 from edw_publisher.knowledge.signals import suspend_knowledge_signals
 from edw_publisher.models.publication import PUBLISHED
+from edw_publisher.typograph import typograph_text
 from edw_publisher.wordpress_importer import (
     FilerMediaImporter,
     WordPressClient,
@@ -466,6 +467,19 @@ def _replace_entity_blocks(BlockModel, entity, blocks: list[tuple[str, dict[str,
             blk.save()
 
 
+def _split_long_headline(raw_title: str) -> tuple[str, str]:
+    """Ensure ``title`` fits ``PublicationMixin``'s 120-char editorial cap after typography,
+    preserving full text in ``subtitle`` when overflow occurs."""
+    cleaned = typograph_text((raw_title or "").strip())
+    if len(cleaned) <= 120:
+        return cleaned, ""
+    cut = cleaned[:116].rsplit(" ", 1)[0].rstrip(" ,;:-—")
+    if len(cut) < 40:
+        cut = cleaned[:116]
+    short_title = typograph_text(cut + "…")[:120]
+    return short_title, cleaned[:250]
+
+
 def _upsert_migrated_publication(
     *,
     Pub,
@@ -483,14 +497,16 @@ def _upsert_migrated_publication(
     term_objs: list[Any] | None = None,
     TermModel=None,
 ):
+    safe_title, overflow_sub = _split_long_headline(title)
     pub = None
     if old_path and old_path != "/":
         pub = Pub.objects.filter(legacy_url=old_path).first()
     if pub is None:
         pub = Pub(
-            title=title[:250],
+            title=safe_title,
+            subtitle=overflow_sub,
             lead=(lead or "")[:500],
-            geo_summary=(lead or title)[:400],
+            geo_summary=(lead or safe_title)[:400],
             key_facts=facts[:5],
             status=PUBLISHED,
             published_at=published_at,
@@ -501,9 +517,11 @@ def _upsert_migrated_publication(
             active=True,
         )
     else:
-        pub.title = title[:250]
+        pub.title = safe_title
+        if overflow_sub and not pub.subtitle:
+            pub.subtitle = overflow_sub
         pub.lead = (lead or pub.lead)[:500]
-        pub.geo_summary = (lead or pub.geo_summary or title)[:400]
+        pub.geo_summary = (lead or pub.geo_summary or safe_title)[:400]
         if facts:
             pub.key_facts = facts[:5]
         pub.published_at = published_at
