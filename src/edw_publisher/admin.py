@@ -128,7 +128,7 @@ class PublicationBulkTransitionMixin:
         )
 
 
-_PUB_ASSET_VERSION = "v=7"
+_PUB_ASSET_VERSION = "v=8"
 
 
 def _pub_static_v(rel_path: str) -> str:
@@ -666,6 +666,7 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
 
 class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
     show_in_index = True
+    change_form_template = "admin/edw_publisher/person/change_form.html"
     list_display = (
         "id", "name", "slug", "position", "experience_years", "is_published", "sort_order",
         "role", "is_service_agent", "active",
@@ -688,8 +689,10 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
                 "photo",
                 "bio",
                 "person_urls_preview",
-                "working_terms",
             ),
+        }),
+        ("Классификация EDW и ИИ-авторазметка", {
+            "fields": ("working_terms",),
         }),
         ("GEO-капсула и SEO профиля CV", {
             "fields": ("geo_summary", "key_facts", ("seo_title", "no_index"), "meta_description"),
@@ -733,6 +736,15 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
         super().save_model(request, obj, form, change)
         pub_cache.invalidate_entity(obj)
 
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        obj = form.instance
+        if obj and getattr(obj, "pk", None) and obj.is_published and obj.active:
+            from .ai import service as ai_service
+
+            ai_service.record_gold(obj)
+        pub_cache.invalidate_entity(obj)
+
     def get_inlines(self, request, obj=None):
         inlines = []
         block_name = conf.get("BLOCK_MODEL")
@@ -740,6 +752,27 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin):
             inlines.append(make_block_inline(apps.get_model(block_name)))
         inlines.extend(edw_entity_inlines())
         return inlines
+
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        context["publisher_entity_kind"] = "person"
+        if obj is not None and getattr(obj, "pk", None):
+            from .views.public import person_preview_url
+
+            is_live = bool(obj.has_public_cv())
+            prev_url = person_preview_url(obj)
+            context["publisher_is_live"] = is_live
+            context["publisher_preview_url"] = prev_url
+            context["publisher_live_url"] = obj.get_detail_url() if is_live else prev_url
+            context["publisher_md_url"] = obj.get_markdown_url() if is_live else ""
+            ev_name = conf.get("EDITORIAL_EVENT_MODEL")
+            if ev_name:
+                Event = apps.get_model(ev_name)
+                context["publisher_editorial_events"] = list(
+                    Event.objects.filter(entity_id=obj.pk)
+                    .select_related("actor")
+                    .order_by("-created_at")[:10]
+                )
+        return super().render_change_form(request, context, add=add, change=change, form_url=form_url, obj=obj)
 
 
 class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):

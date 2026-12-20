@@ -336,57 +336,38 @@ def analyze_draft(request: HttpRequest) -> JsonResponse:
     except ValueError as exc:
         return _json_error(str(exc))
 
-    entity_id = body.get("publication_id") or body.get("entity_id")
-    if entity_id:
-        Pub = _model("PUBLICATION_MODEL")
-        pub = get_object_or_404(Pub, pk=int(entity_id))
-        report = ai_service.analyze_entity(pub, record_trace=bool(body.get("record_trace", True)))
+    target_id = (
+        body.get("publication_id")
+        or body.get("person_id")
+        or body.get("page_id")
+        or body.get("entity_id")
+    )
+    if target_id:
+        from edw.models.entity import EntityModel
+
+        base_ent = get_object_or_404(EntityModel, pk=int(target_id))
+        ent = base_ent.get_real_instance() if hasattr(base_ent, "get_real_instance") else base_ent
+        report = ai_service.analyze_entity(ent, record_trace=bool(body.get("record_trace", True)))
         if body.get("apply"):
-            applied = ai_service.apply_analysis(pub, report)
+            applied = ai_service.apply_analysis(ent, report)
             report["applied_term_ids"] = applied
         return _json_ok({"report": report})
 
     raw_blocks = body.get("blocks") or []
-    pseudo_blocks = []
-    texts: list[str] = []
-    for idx, b in enumerate(raw_blocks):
-        btype = b.get("block_type", "rich_text")
+    validated_blocks: list[dict[str, Any]] = []
+    for b in raw_blocks:
+        if not isinstance(b, dict):
+            continue
+        btype = str(b.get("block_type") or "rich_text")
         bdata = block_registry.validate(btype, b.get("data") or {})
-        pseudo_blocks.append(
-            type("_B", (), {"block_type": btype, "data": bdata, "skip_routing": bool(b.get("skip_routing", False)),
-                            "position": idx})()
-        )
-        for key in ("html", "markdown", "text", "quote"):
-            if bdata.get(key):
-                texts.append(str(bdata[key]))
-    lead = str(body.get("lead") or "")
-    shape = structural.shape_slugs(pseudo_blocks, lead)
-    shape_ids = structural.shape_term_ids(shape)
-    state = {
-        "title": str(body.get("title") or ""),
-        "subtitle": str(body.get("subtitle") or ""),
-        "lead": lead,
-        "text": (str(body.get("text") or "") or "\n\n".join(texts))[:12000],
-    }
-    try:
-        decoded = ai_service.analyze_text(state)
-    except RuntimeError as exc:
-        decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc)}
-    accepted = [s["term_id"] for s in decoded.get("terms", []) if s.get("accepted")]
-    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), limit=3)
-    return _json_ok({
-        "report": {
-            "entity_id": None,
-            "shape": sorted(shape),
-            "shape_term_ids": shape_ids,
-            "terms": decoded.get("terms", []),
-            "quality": decoded.get("quality"),
-            "backend": decoded.get("backend"),
-            "latency_ms": decoded.get("latency_ms"),
-            "layouts": layouts,
-            "error": decoded.get("error"),
-        }
-    })
+        validated_blocks.append({
+            "block_type": btype,
+            "data": bdata,
+            "skip_routing": bool(b.get("skip_routing", False)),
+        })
+    draft_payload = {**body, "blocks": validated_blocks}
+    report = ai_service.analyze_draft_payload(draft_payload, entity=None, record_trace=False)
+    return _json_ok({"report": report})
 
 
 def _resolve_term_ids(refs: list[Any]) -> list[int]:

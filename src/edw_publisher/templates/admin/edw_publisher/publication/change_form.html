@@ -8,7 +8,9 @@
     {% else %}
       <li><a href="{{ publisher_live_url }}" target="_blank" rel="noopener" title="Материал снят или в черновике — откроется в режиме редакционного превью">На сайте (превью)</a></li>
     {% endif %}
-    <li><a href="{{ publisher_md_url }}" target="_blank" rel="noopener">Markdown (.md)</a></li>
+    {% if publisher_md_url %}
+      <li><a href="{{ publisher_md_url }}" target="_blank" rel="noopener">Markdown (.md)</a></li>
+    {% endif %}
   {% endif %}
   {{ block.super }}
 {% endblock %}

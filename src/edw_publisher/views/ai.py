@@ -28,7 +28,8 @@ from ..blocks.loader import load_blocks
 def _entity(pk):
     from edw.models.entity import EntityModel
 
-    return get_object_or_404(EntityModel, pk=pk)
+    ent = get_object_or_404(EntityModel, pk=pk)
+    return ent.get_real_instance() if hasattr(ent, "get_real_instance") else ent
 
 
 def _job_model():
@@ -91,12 +92,15 @@ def apply(request, pk):
 # --- queue (pull worker) ----------------------------------------------------------
 
 def enqueue_analysis(entity):
-    roots = compiler.resolve_roots()
-    questions, slots = compiler.compile_questions(roots)
-    state = service.build_state(entity)
+    real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
+    entity_kind = service.infer_entity_kind(real)
+    roots = compiler.resolve_roots(entity_kind=entity_kind)
+    questions, slots = compiler.compile_questions(roots, entity_kind=entity_kind)
+    state = service.build_state(real)
     return _job_model().objects.create(
-        entity_id=entity.pk, kind="analyze",
-        payload={"state": state, "questions": {k: q.as_payload() for k, q in questions.items()},
+        entity_id=real.pk, kind="analyze",
+        payload={"state": state, "entity_kind": entity_kind,
+                 "questions": {k: q.as_payload() for k, q in questions.items()},
                  "slots": {k: asdict(s) for k, s in slots.items()},
                  "tree_version": compiler.tree_version([r.pk for r in roots])},
     )

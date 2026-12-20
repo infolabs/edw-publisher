@@ -2030,9 +2030,6 @@
   function collectLiveDraftFromDom(metaEl) {
     const entityKind = (metaEl && metaEl.dataset.entityKind) || 'publication';
     const rawId = metaEl && metaEl.dataset.entityId ? parseInt(metaEl.dataset.entityId, 10) : 0;
-    const titleEl = document.getElementById('id_title');
-    const subEl = document.getElementById('id_subtitle') || document.getElementById('id_menu_title');
-    const leadEl = document.getElementById('id_lead');
 
     const blocks = [];
     document.querySelectorAll('.inline-related').forEach((row) => {
@@ -2056,6 +2053,50 @@
         skip_routing: !!(skipCb && skipCb.checked),
       });
     });
+
+    if (entityKind === 'person') {
+      const nameEl = document.getElementById('id_name');
+      const posEl = document.getElementById('id_position');
+      const expEl = document.getElementById('id_experience_years');
+      const headEl = document.getElementById('id_headline');
+      const bioEl = document.getElementById('id_bio');
+      const geoEl = document.getElementById('id_geo_summary');
+      const kfEl = document.getElementById('id_key_facts');
+      let keyFacts = [];
+      if (kfEl && kfEl.value) {
+        try {
+          const parsedKf = JSON.parse(kfEl.value);
+          if (Array.isArray(parsedKf)) keyFacts = parsedKf;
+        } catch (_e) {
+          keyFacts = [];
+        }
+      }
+      const nameVal = nameEl ? nameEl.value : '';
+      const posVal = posEl ? posEl.value : '';
+      const headVal = headEl ? headEl.value : '';
+      const bioVal = bioEl ? bioEl.value : '';
+      const geoVal = geoEl ? geoEl.value : '';
+      const expVal = expEl && expEl.value !== '' ? parseInt(expEl.value, 10) : null;
+      return {
+        entity_id: rawId > 0 ? rawId : null,
+        entity_kind: 'person',
+        name: nameVal,
+        position: posVal,
+        experience_years: Number.isFinite(expVal) ? expVal : null,
+        headline: headVal,
+        bio: bioVal,
+        geo_summary: geoVal,
+        key_facts: keyFacts,
+        title: (nameVal || posVal),
+        subtitle: headVal,
+        lead: (bioVal || geoVal),
+        blocks: blocks,
+      };
+    }
+
+    const titleEl = document.getElementById('id_title');
+    const subEl = document.getElementById('id_subtitle') || document.getElementById('id_menu_title');
+    const leadEl = document.getElementById('id_lead');
 
     return {
       entity_id: rawId > 0 ? rawId : null,
@@ -2316,7 +2357,7 @@
 
       // Auto-preview routed layout on Publication when pinned_layout is empty
       const layouts = Array.isArray(report.layouts) ? report.layouts : [];
-      if (layouts.length && entityKind !== 'page') {
+      if (layouts.length && entityKind === 'publication') {
         const pinInput = document.getElementById('id_pinned_layout');
         const autoReadonly = document.querySelector('.field-layout_key .readonly');
         if ((!pinInput || !pinInput.value.trim()) && autoReadonly) {
@@ -2485,7 +2526,7 @@
         ]);
 
         const applyLayoutChoice = (val) => {
-          if (entityKind === 'page') {
+          if (entityKind === 'page' || entityKind === 'person') {
             const pageLayoutInput = document.getElementById('id_layout_key');
             if (pageLayoutInput) {
               pageLayoutInput.value = val === '__keep__' ? preSnapshot.pageLayout : val;
@@ -2504,7 +2545,7 @@
           }
         };
 
-        if (entityKind === 'page') {
+        if (entityKind === 'page' || entityKind === 'person') {
           const curVal = preSnapshot.pageLayout.trim();
           if (curVal) {
             const keepRb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: '__keep__' });
@@ -2572,7 +2613,9 @@
       if (aiBtn.disabled) return;
       const draft = collectLiveDraftFromDom(metaEl);
       if (!draft.title.trim() && !draft.lead.trim() && !draft.blocks.length) {
-        aiStatus.textContent = 'Сначала заполните заголовок, лид или добавьте блок контента.';
+        aiStatus.textContent = entityKind === 'person'
+          ? 'Сначала заполните имя, должность, резюме или добавьте блок CV.'
+          : 'Сначала заполните заголовок, лид или добавьте блок контента.';
         return;
       }
       const preSnapshot = captureTreeSnapshot();

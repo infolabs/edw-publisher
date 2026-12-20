@@ -59,9 +59,14 @@ def tree_version(root_ids: list[int]) -> str:
     return digest[:16]
 
 
-def resolve_roots(root_refs: list[str] | None = None):
+def resolve_roots(root_refs: list[str] | None = None, *, entity_kind: str = "publication"):
     TermModel = _term_model()
-    refs = root_refs if root_refs is not None else (conf.ai("tag_roots") or [])
+    if root_refs is not None:
+        refs = root_refs
+    elif entity_kind == "person":
+        refs = conf.ai("person_tag_roots") or ["person-group", "person-competency"]
+    else:
+        refs = conf.ai("tag_roots") or []
     roots = []
     for ref in refs:
         term = TermModel.objects.filter(path=ref).first() or TermModel.objects.filter(slug=ref).first()
@@ -70,9 +75,16 @@ def resolve_roots(root_refs: list[str] | None = None):
     return roots
 
 
-def compile_questions(roots, with_quality: bool = True, budget: int | None = None):
+def compile_questions(
+    roots,
+    with_quality: bool = True,
+    budget: int | None = None,
+    *,
+    entity_kind: str = "publication",
+):
     TermModel = _term_model()
     budget = budget or conf.ai("max_questions") or 256
+    is_person = entity_kind == "person"
     questions: dict[str, Question] = {}
     slots: dict[str, TermSlot] = {}
 
@@ -95,7 +107,12 @@ def compile_questions(roots, with_quality: bool = True, budget: int | None = Non
             if len(leaves) >= 2:
                 key = f"t{term.pk}"
                 criteria = {c.slug or f"t{c.pk}": _describe(c) for c in leaves}
-                questions[key] = Question("choice", f"Выбери вариант для «{term.name}»", criteria)
+                prompt = (
+                    f"Выбери подходящую характеристику сотрудника для раздела «{term.name}»"
+                    if is_person
+                    else f"Выбери вариант для «{term.name}»"
+                )
+                questions[key] = Question("choice", prompt, criteria)
                 slots[key] = TermSlot(
                     key, "choice",
                     {(c.slug or f"t{c.pk}"): c.pk for c in leaves},
@@ -111,16 +128,30 @@ def compile_questions(roots, with_quality: bool = True, budget: int | None = Non
                 add_folder(child, depth + 1)
                 continue
             key = f"t{child.pk}"
-            questions[key] = Question("noul", f"Материал относится к теме «{_describe(child)}» (раздел «{term.name}»)?")
+            if is_person:
+                is_group = term.slug == "person-group" or "групп" in (term.name or "").lower()
+                if is_group:
+                    q_text = f"Относится ли сотрудник к группе «{_describe(child)}» (раздел «{term.name}»)?"
+                else:
+                    q_text = (
+                        f"Подтверждается ли у специалиста компетенция «{_describe(child)}» "
+                        f"по должности, резюме и опыту в проектах?"
+                    )
+            else:
+                q_text = f"Материал относится к теме «{_describe(child)}» (раздел «{term.name}»)?"
+            questions[key] = Question("noul", q_text)
             slots[key] = TermSlot(key, "noul", {"yes": child.pk}, {child.pk: child.name}, {child.pk: child.slug})
 
     for root in roots:
         add_folder(root, 1)
 
     if with_quality and len(questions) < budget:
-        questions[QUALITY_KEY] = Question(
-            "score", "Насколько текст содержит проверяемые измеримые факты (для цитирования в поиске)?",
-            QUALITY_LEVELS)
+        q_prompt = (
+            "Насколько профиль CV содержит конкретные проверяемые факты (стаж, проекты, роли, свидетельства)?"
+            if is_person
+            else "Насколько текст содержит проверяемые измеримые факты (для цитирования в поиске)?"
+        )
+        questions[QUALITY_KEY] = Question("score", q_prompt, QUALITY_LEVELS)
     return questions, slots
 
 

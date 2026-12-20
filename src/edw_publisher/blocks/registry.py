@@ -498,9 +498,10 @@ register(BlockType(
     "CV: Опыт и ключевые роли в проектах",
     {"title": _str(255), "items": _list(_CV_EXP_ITEM, max_items=30, required=True)},
     to_text=lambda d: "\n".join(
-        f"{it['period']} — {it['role']} ({it.get('organization') or ''}): {it.get('summary') or ''} "
-        + "; ".join(it.get("highlights") or [])
-        for it in d["items"]
+        f"{it.get('period') or ''} — {it.get('role') or ''} ({it.get('organization') or ''}): {it.get('summary') or ''} "
+        + "; ".join(str(h) for h in (it.get("highlights") or ()))
+        for it in (d.get("items") or ())
+        if isinstance(it, dict)
     ).strip(),
     to_markdown=lambda d: (
         (f"## {d['title']}\n\n" if d.get("title") else "## Опыт и роли в проектах\n\n")
@@ -521,8 +522,9 @@ register(BlockType(
     "CV: Патенты, свидетельства Реестра ПО и сертификаты",
     {"title": _str(255), "items": _list(_CV_CRED_ITEM, max_items=40, required=True)},
     to_text=lambda d: "\n".join(
-        f"{it['title']} ({it.get('number') or ''}, {it.get('issuer') or ''}, {it.get('year') or ''})"
-        for it in d["items"]
+        f"{it.get('title') or ''} ({it.get('number') or ''}, {it.get('issuer') or ''}, {it.get('year') or ''}, {it.get('role') or ''})"
+        for it in (d.get("items") or ())
+        if isinstance(it, dict)
     ).strip(),
     to_markdown=lambda d: (
         (f"## {d['title']}\n\n" if d.get("title") else "## Патенты, свидетельства ЭВМ / Реестра ПО и сертификаты\n\n")
@@ -542,8 +544,9 @@ register(BlockType(
     "CV: Образование и научные публикации",
     {"title": _str(255), "items": _list(_CV_EDU_ITEM, max_items=30, required=True)},
     to_text=lambda d: "\n".join(
-        f"{it['title']} — {it.get('organization') or ''} ({it.get('year') or ''}) {it.get('details') or ''}"
-        for it in d["items"]
+        f"{it.get('title') or ''} — {it.get('organization') or ''} ({it.get('year') or ''}) {it.get('details') or ''}"
+        for it in (d.get("items") or ())
+        if isinstance(it, dict)
     ).strip(),
     to_markdown=lambda d: (
         (f"## {d['title']}\n\n" if d.get("title") else "## Образование и научные публикации\n\n")

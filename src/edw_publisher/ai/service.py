@@ -24,22 +24,134 @@ def _model(key):
     return apps.get_model(name) if name else None
 
 
-def build_state(entity, blocks=None) -> dict:
-    blocks = blocks if blocks is not None else load_blocks([entity.pk], live_only=False).get(entity.pk, [])
-    text = blocks_text(blocks)
+def infer_entity_kind(entity=None, explicit: str = "", payload: dict | None = None) -> str:
+    exp = (explicit or "").strip().lower()
+    if exp in ("publication", "page", "person"):
+        return exp
+    if entity is not None:
+        real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
+        mname = getattr(getattr(real, "_meta", None), "model_name", "")
+        if mname == "person" or (hasattr(real, "bio") and hasattr(real, "position")):
+            return "person"
+        if mname == "page" or (hasattr(real, "path") and not hasattr(real, "status")):
+            return "page"
+        return "publication"
+    if isinstance(payload, dict):
+        if payload.get("person_id") or (
+            not payload.get("title")
+            and any(payload.get(k) for k in ("name", "position", "bio", "headline", "experience_years"))
+        ):
+            return "person"
+        if payload.get("page_id"):
+            return "page"
+    return "publication"
+
+
+def _linked_person_projects_text(person_pk: int | None) -> str:
+    if not person_pk:
+        return ""
+    try:
+        from edw.models.entity import EntityModel
+        from edw.models.related import EntityRelationModel
+
+        pub_ids = list(
+            EntityRelationModel.objects.filter(to_entity_id=int(person_pk))
+            .values_list("from_entity_id", flat=True)
+            .distinct()[:10]
+        )
+        if not pub_ids:
+            return ""
+        snippets: list[str] = []
+        for ent in EntityModel.objects.filter(pk__in=pub_ids, active=True):
+            real = ent.get_real_instance() if hasattr(ent, "get_real_instance") else ent
+            t = str(getattr(real, "title", "") or "").strip()
+            ld = str(getattr(real, "lead", "") or "").strip()[:180]
+            if t:
+                snippets.append(f"{t} ({ld})" if ld else t)
+        return ("Участие в проектах и публикациях портала: " + "; ".join(snippets)) if snippets else ""
+    except Exception:
+        return ""
+
+
+def build_person_state(
+    *,
+    name: str = "",
+    position: str = "",
+    experience_years: Any = None,
+    headline: str = "",
+    bio: str = "",
+    geo_summary: str = "",
+    key_facts: Any = None,
+    blocks_body: str = "",
+    person_pk: int | None = None,
+) -> dict:
+    nm = (name or "").strip()
+    pos = (position or "").strip()
+    hd = (headline or "").strip()
+    bio_txt = (bio or "").strip()
+    geo_txt = (geo_summary or "").strip()
+
+    header_title = f"{nm} — {pos}" if (nm and pos) else (nm or pos)
+    sub_parts: list[str] = []
+    if hd:
+        sub_parts.append(hd)
+    if experience_years not in (None, ""):
+        sub_parts.append(f"Стаж в ИТ: {experience_years} лет")
+
+    lead_txt = bio_txt or geo_txt
+    body_parts: list[str] = []
+    if geo_txt and geo_txt != lead_txt:
+        body_parts.append(geo_txt)
+    if isinstance(key_facts, (list, tuple)):
+        facts_clean = [str(f).strip() for f in key_facts if str(f).strip()]
+        if facts_clean:
+            body_parts.append("Ключевые факты: " + "; ".join(facts_clean))
+    elif isinstance(key_facts, str) and key_facts.strip():
+        body_parts.append("Ключевые факты: " + key_facts.strip())
+    if blocks_body:
+        body_parts.append(blocks_body)
+    proj_txt = _linked_person_projects_text(person_pk)
+    if proj_txt:
+        body_parts.append(proj_txt)
+
     return {
-        "title": getattr(entity, "title", ""),
-        "subtitle": getattr(entity, "subtitle", ""),
-        "lead": getattr(entity, "lead", ""),
+        "title": header_title[:300],
+        "subtitle": " · ".join(sub_parts)[:260],
+        "lead": lead_txt[:2000],
+        "text": "\n\n".join(body_parts)[:12000],
+    }
+
+
+def build_state(entity, blocks=None) -> dict:
+    real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
+    blocks = blocks if blocks is not None else load_blocks([real.pk], live_only=False).get(real.pk, [])
+    text = blocks_text(blocks)
+    if infer_entity_kind(real) == "person":
+        return build_person_state(
+            name=getattr(real, "name", ""),
+            position=getattr(real, "position", ""),
+            experience_years=getattr(real, "experience_years", None),
+            headline=getattr(real, "headline", ""),
+            bio=getattr(real, "bio", ""),
+            geo_summary=getattr(real, "geo_summary", ""),
+            key_facts=getattr(real, "key_facts", None),
+            blocks_body=text,
+            person_pk=getattr(real, "pk", None),
+        )
+    return {
+        "title": getattr(real, "title", ""),
+        "subtitle": getattr(real, "subtitle", ""),
+        "lead": getattr(real, "lead", ""),
         "text": text[:12000],
     }
 
 
-def analyze_text(state: Any, roots=None, chain=None) -> dict:
-    roots = roots if roots is not None else compiler.resolve_roots()
-    questions, slots = compiler.compile_questions(roots)
+def analyze_text(state: Any, roots=None, chain=None, *, entity_kind: str = "publication") -> dict:
+    roots = roots if roots is not None else compiler.resolve_roots(entity_kind=entity_kind)
+    questions, slots = compiler.compile_questions(roots, entity_kind=entity_kind)
     result = backends.decide_with_chain(state, questions, chain=chain)
-    decoded = compiler.decode(result, slots)
+    noul_thr = float(conf.ai("person_min_confidence") or 0.50) if entity_kind == "person" else 0.5
+    decoded = compiler.decode(result, slots, noul_threshold=noul_thr)
     decoded["tree_version"] = compiler.tree_version([r.pk for r in roots])
     decoded["questions"] = {k: q.as_payload() for k, q in questions.items()}
     decoded["raw"] = result.as_dict()
@@ -80,39 +192,76 @@ def build_rendered_blocks_from_raw(raw_blocks: list[dict] | None) -> tuple[list[
 
 
 def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = True) -> dict:
-    """Analyze an unsaved live draft (title, subtitle, lead, blocks) from Admin DOM via System-One."""
-    title = str((payload or {}).get("title") or "").strip()[:300]
-    subtitle = str((payload or {}).get("subtitle") or "").strip()[:240]
-    lead = str((payload or {}).get("lead") or "").strip()[:1500]
-    raw_blocks = (payload or {}).get("blocks")
+    """Analyze an unsaved live draft (Publication, Page, or Person CV) from Admin DOM or MCP via System-One."""
+    data = payload or {}
+    real_entity = (
+        entity.get_real_instance()
+        if entity is not None and hasattr(entity, "get_real_instance")
+        else entity
+    )
+    entity_kind = infer_entity_kind(real_entity, str(data.get("entity_kind") or ""), payload=data)
+    ent_pk = getattr(real_entity, "pk", None)
+
+    raw_blocks = data.get("blocks")
     if isinstance(raw_blocks, list):
         all_blocks, routed_blocks = build_rendered_blocks_from_raw(raw_blocks)
-    elif entity is not None and getattr(entity, "pk", None):
-        db_blocks = load_blocks([entity.pk], live_only=False).get(entity.pk, [])
+    elif real_entity is not None and ent_pk:
+        db_blocks = load_blocks([ent_pk], live_only=False).get(ent_pk, [])
         all_blocks, routed_blocks = db_blocks, db_blocks
     else:
         all_blocks, routed_blocks = [], []
 
-    shape = structural.shape_slugs(routed_blocks, lead)
-    shape_ids = structural.shape_term_ids(shape)
-    state = {
-        "title": title,
-        "subtitle": subtitle,
-        "lead": lead,
-        "text": blocks_text(all_blocks)[:12000],
-    }
-    ent_pk = getattr(entity, "pk", None)
+    blocks_body = blocks_text(all_blocks)
+    extra_text = str(data.get("text") or "").strip()
+    if extra_text:
+        blocks_body = f"{extra_text}\n\n{blocks_body}".strip() if blocks_body else extra_text
+
+    if entity_kind == "person":
+        shape: set[str] = set()
+        shape_ids: list[int] = []
+        raw_kf = data.get("key_facts")
+        if raw_kf is None and real_entity is not None:
+            raw_kf = getattr(real_entity, "key_facts", None)
+        state = build_person_state(
+            name=str(data.get("name") or data.get("title") or getattr(real_entity, "name", "") or ""),
+            position=str(data.get("position") or getattr(real_entity, "position", "") or ""),
+            experience_years=(
+                data.get("experience_years")
+                if "experience_years" in data
+                else getattr(real_entity, "experience_years", None)
+            ),
+            headline=str(data.get("headline") or data.get("subtitle") or getattr(real_entity, "headline", "") or ""),
+            bio=str(data.get("bio") or data.get("lead") or getattr(real_entity, "bio", "") or ""),
+            geo_summary=str(data.get("geo_summary") or getattr(real_entity, "geo_summary", "") or ""),
+            key_facts=raw_kf,
+            blocks_body=blocks_body,
+            person_pk=ent_pk,
+        )
+    else:
+        title = str(data.get("title") or getattr(real_entity, "title", "") or "").strip()[:300]
+        subtitle = str(data.get("subtitle") or getattr(real_entity, "subtitle", "") or "").strip()[:240]
+        lead = str(data.get("lead") or getattr(real_entity, "lead", "") or "").strip()[:1500]
+        shape = structural.shape_slugs(routed_blocks, lead)
+        shape_ids = structural.shape_term_ids(shape)
+        state = {
+            "title": title,
+            "subtitle": subtitle,
+            "lead": lead,
+            "text": blocks_body[:12000],
+        }
+
     with backends.entity_context(ent_pk):
         try:
-            decoded = analyze_text(state)
+            decoded = analyze_text(state, entity_kind=entity_kind)
         except RuntimeError as exc:
             decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
 
     accepted = [s["term_id"] for s in decoded.get("terms", ()) if s.get("accepted")]
-    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), limit=3)
+    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
     raw_meta = (decoded.get("raw") or {}).get("raw") or {}
     report = {
         "entity_id": ent_pk,
+        "entity_kind": entity_kind,
         "shape": sorted(shape),
         "shape_labels": [structural.NAMES.get(s, s) for s in sorted(shape)],
         "shape_term_ids": shape_ids,
@@ -126,10 +275,11 @@ def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = Tr
         "error": decoded.get("error"),
         "analyzed_at": timezone.now().isoformat(),
     }
-    if record_trace and entity is not None and ent_pk and decoded.get("questions"):
-        _record_trace(entity, decoded)
-    if entity is not None and ent_pk:
-        _run_shadow(entity, state, decoded)
+    trace_kind = "person" if entity_kind == "person" else "publication"
+    if record_trace and real_entity is not None and ent_pk and decoded.get("questions"):
+        _record_trace(real_entity, decoded, trace_kind=trace_kind)
+    if real_entity is not None and ent_pk:
+        _run_shadow(real_entity, state, decoded)
     return report
 
 
@@ -183,35 +333,46 @@ def sync_entity_shape_and_layout(entity) -> None:
 
 
 def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
-    blocks = load_blocks([entity.pk], live_only=False).get(entity.pk, [])
-    shape = structural.shape_slugs([b for b in blocks], getattr(entity, "lead", ""))
-    shape_ids = structural.shape_term_ids(shape)
-    state = build_state(entity, blocks)
-    backends.set_current_entity_id(entity.pk)
+    real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
+    entity_kind = infer_entity_kind(real)
+    blocks = load_blocks([real.pk], live_only=False).get(real.pk, [])
+    if entity_kind == "person":
+        shape: set[str] = set()
+        shape_ids: list[int] = []
+    else:
+        shape = structural.shape_slugs([b for b in blocks], getattr(real, "lead", ""))
+        shape_ids = structural.shape_term_ids(shape)
+    state = build_state(real, blocks)
+    backends.set_current_entity_id(real.pk)
     try:
-        decoded = analyze_text(state, chain=chain)
+        decoded = analyze_text(state, chain=chain, entity_kind=entity_kind)
     except RuntimeError as exc:
         decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
     finally:
         backends.set_current_entity_id(None)
     accepted = [s["term_id"] for s in decoded["terms"] if s["accepted"]]
-    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), limit=3)
+    layouts = resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
+    raw_meta = (decoded.get("raw") or {}).get("raw") or {}
     report = {
-        "entity_id": entity.pk,
+        "entity_id": real.pk,
+        "entity_kind": entity_kind,
         "shape": sorted(shape),
+        "shape_labels": [structural.NAMES.get(s, s) for s in sorted(shape)],
         "shape_term_ids": shape_ids,
         "terms": decoded["terms"],
         "quality": decoded.get("quality"),
         "backend": decoded.get("backend"),
+        "worker": raw_meta.get("worker") or "",
         "latency_ms": decoded.get("latency_ms"),
-        "uncertainty": decoded.get("raw", {}).get("raw") or {},
+        "uncertainty": raw_meta,
         "layouts": layouts,
         "error": decoded.get("error"),
         "analyzed_at": timezone.now().isoformat(),
     }
+    trace_kind = "person" if entity_kind == "person" else "publication"
     if record_trace and decoded.get("questions"):
-        _record_trace(entity, decoded)
-    _run_shadow(entity, state, decoded)
+        _record_trace(real, decoded, trace_kind=trace_kind)
+    _run_shadow(real, state, decoded)
     return report
 
 
@@ -235,15 +396,20 @@ def apply_analysis(entity, report: dict, replace_branches: bool = False) -> list
     return sorted(ids)
 
 
-def _record_trace(entity, decoded: dict):
+def _record_trace(entity, decoded: dict, *, trace_kind: str = "publication"):
     Trace = _model("AI_TRACE_MODEL")
     if Trace is None:
         return None
-    return Trace.objects.create(
-        entity_id=entity.pk, term_tree_version=decoded.get("tree_version", ""),
-        questions=decoded.get("questions", {}), teacher_backend=decoded.get("backend") or "",
-        teacher_answers=decoded.get("raw", {}).get("answers", {}),
-    )
+    create_kwargs = {
+        "entity_id": entity.pk,
+        "term_tree_version": decoded.get("tree_version", ""),
+        "questions": decoded.get("questions", {}),
+        "teacher_backend": decoded.get("backend") or "",
+        "teacher_answers": decoded.get("raw", {}).get("answers", {}),
+    }
+    if any(f.name == "trace_kind" for f in Trace._meta.fields):
+        create_kwargs["trace_kind"] = trace_kind
+    return Trace.objects.create(**create_kwargs)
 
 
 def _run_shadow(entity, state, decoded):
@@ -286,13 +452,13 @@ def agreement(teacher: dict, student: dict) -> float | None:
 
 
 def record_gold(entity):
-    """Called when the editor-in-chief publishes: freeze human-approved terms."""
+    """Called when an editor publishes a Publication or Person CV: freeze human-approved terms."""
     Trace = _model("AI_TRACE_MODEL")
-    if Trace is None:
+    if Trace is None or entity is None or not getattr(entity, "pk", None):
         return
     trace = Trace.objects.filter(entity_id=entity.pk).order_by("-created_at").first()
     if trace:
         trace.gold_terms = list(entity.terms.values_list("id", flat=True))
-        trace.gold_layout = getattr(entity, "effective_layout", "") or ""
+        trace.gold_layout = getattr(entity, "effective_layout", "") or getattr(entity, "layout_key", "") or ""
         trace.gold_at = timezone.now()
         trace.save(update_fields=["gold_terms", "gold_layout", "gold_at"])

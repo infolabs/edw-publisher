@@ -39,7 +39,10 @@ class RenderedBlock:
                 opts = ", ".join(o.text for o in poll.options.all())
                 return f"Опрос: {poll.title}" + (f" ({opts})" if opts else "")
             return self.data.get("title") or ""
-        return self.spec.to_text(self.data)
+        try:
+            return self.spec.to_text(self.data or {})
+        except Exception:
+            return ""
 
     def markdown(self) -> str:
         if self.block_type == "poll_embed":

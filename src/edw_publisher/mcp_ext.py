@@ -388,15 +388,30 @@ def register_extension(server, client) -> None:
 
     server.register_tool(ToolSpec(
         name="publisher_analyze_draft",
-        title="ИИ-предразметка текста и подбор шаблона (Laya / Jev)",
-        description="Анализирует существующую публикацию (`publication_id`) или черновой текст (`title`, `lead`, `text`, `blocks`) через Laya/Jev и подбирает термины EDW и шаблон вёрстки.",
+        title="ИИ-предразметка материала или профиля сотрудника (Laya / System-One)",
+        description=(
+            "Анализирует публикацию (`publication_id`), страницу (`page_id`), персону (`person_id`) "
+            "или черновик (`entity_kind='publication'|'page'|'person'`, `title`/`name`, `position`, `headline`, `bio`/`lead`, `blocks`) "
+            "через System-One (Laya) и подбирает термины EDW (включая компетенции сотрудников) и шаблон вёрстки."
+        ),
         input_schema={
             "type": "object",
             "properties": {
+                "entity_kind": {"type": "string", "enum": ["publication", "page", "person"]},
                 "publication_id": {"type": "integer"},
+                "person_id": {"type": "integer"},
+                "page_id": {"type": "integer"},
+                "entity_id": {"type": "integer"},
                 "title": {"type": "string"},
                 "subtitle": {"type": "string"},
                 "lead": {"type": "string"},
+                "name": {"type": "string"},
+                "position": {"type": "string"},
+                "experience_years": {"type": "integer"},
+                "headline": {"type": "string"},
+                "bio": {"type": "string"},
+                "geo_summary": {"type": "string"},
+                "key_facts": {"type": "array", "items": {"type": "string"}},
                 "text": {"type": "string"},
                 "blocks": {"type": "array", "items": {"type": "object"}},
                 "apply": {"type": "boolean"},
