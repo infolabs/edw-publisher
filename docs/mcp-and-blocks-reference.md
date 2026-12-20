@@ -97,6 +97,8 @@ Set `EDW_MCP_PROFILE` (or `--profile`) on `python -m edw_mcp.server` to trim inp
 
 Every detail, upsert, block-surgery, and `publisher_preflight_check` response also includes a deterministic **`public_reachability`** diagnostic block (`is_publicly_reachable`, `anonymous_http_status: 200 | 404`, `reasons`, `has_pending_staged_revision`, `directory_visible`, and `recommended_share_url`) so AI agents never hand an unpublished `404` URL to human reviewers without explanation.
 
+For `DataMart` and `Term` mutations (`edw_save_datamart`, `edw_delete_datamart`, `edw_manage_term`), `setup_editorial_roles` grants `publisher_editors` and `publisher_chiefs` least-privilege `view/add/change/delete_datamart` and `view/add/change/delete_term` model permissions (without `is_superuser`), paired with host-level `EDW_REST["write_backend"]` guardrails that block deleting DataMarts currently embedded in `datamart_embed` blocks or `SyndicationFeed`, enforce `mcp_publish_policy` (`draft_only` blocks destructive `DELETE`), and mirror `[MCP · <node>]` mutations into Django `LogEntry`.
+
 ---
 
 ## 3. Built-In MCP Resources, Agent Skill Pack & Native MCP Prompts

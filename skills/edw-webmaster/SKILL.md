@@ -58,3 +58,11 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 1. Call `publisher_site_health_audit` (~500 tokens for the entire database: `health_score`, `average_geo_score`, `low_geo_entities`, empty/inactive `DataMart`s, oversized images `> 1.5 MB`, missing portraits, Zero-PII form delivery errors, and pending `staged` revisions).
 2. Call `publisher_semantic_gardener(apply=false)` to inspect unlinked entity mentions, stale `data-entity-ref` attributes, and cross-page numeric/metric drift.
 3. Fix flagged entities surgically via `publisher_patch_block` / `publisher_upsert_*` and re-verify with `publisher_preflight_check`.
+
+### E. Creating, Deactivating, or Deleting DataMarts (`DataMart`)
+1. **Inspect first**: call `edw_list_datamarts` to check existing `slug`, `id`, `path`, and active state (`*(неактивна)*` when `active=false`).
+2. **Deactivate without losing configuration (recommended reversible archive)**:
+   - Call `edw_save_datamart(action="update", data_mart="<slug_or_id>", active=false)` — removes the DataMart from active public selection while preserving its `terms`, `exclude_terms`, `relations`, and `id` (re-enable anytime with `active=true`). Do **not** pass `terms` or `exclude_terms` when toggling only `active`, `name`, `description`, `ordering`, or `limit`, so existing filter terms stay intact.
+3. **Permanent deletion of scratch / unused DataMarts**:
+   - Call `edw_delete_datamart(data_mart="<slug_or_id>")` (requires `allow_publish` policy for service agents).
+   - Server guardrails (`PublisherEdwWriteBackend`) automatically block deleting or deactivating under `draft_only` any DataMart embedded in a page/article `datamart_embed` block or bound to a `SyndicationFeed`, as well as marts with child nodes or `delete_restriction`. Detach or replace the `datamart_embed` block first before deleting a formerly used DataMart.
