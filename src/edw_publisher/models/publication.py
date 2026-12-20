@@ -38,6 +38,7 @@ ORIGIN_CHOICES = (
     ("vk", "VK"),
     ("max", "MAX"),
     ("legacy_alder", "Миграция Alder"),
+    ("legacy_wp", "Миграция WordPress"),
 )
 
 # Transitions that must carry an editorial comment (Alder: to_draft,

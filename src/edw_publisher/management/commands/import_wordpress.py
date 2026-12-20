@@ -492,7 +492,7 @@ def _upsert_migrated_publication(
             section_path=section_path,
             layout_key=layout_key,
             legacy_url=old_path if old_path != "/" else "",
-            origin_source=wp_source_key[:120],
+            origin_source="legacy_wp",
             active=True,
         )
     else:
