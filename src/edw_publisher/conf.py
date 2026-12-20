@@ -79,7 +79,9 @@ DEFAULTS: dict[str, Any] = {
         "max_questions": 256,
         # Term folders (path or slug) compiled into System-One questions.
         "tag_roots": [],
+        "person_tag_roots": ["person-group", "person-competency"],
         "min_confidence": 0.55,
+        "person_min_confidence": 0.50,
         # Uncertainty routing: when fast Laya primary confidence < threshold, escalate to fallback teacher.
         "uncertainty_threshold": 0.0,
         "uncertainty_fallback_backend": "jev",
@@ -180,7 +182,7 @@ DEFAULTS: dict[str, Any] = {
         "embedding_backend": "http",  # http | local_onnx | none
         "embedding_preset": "pro",  # pro (Qwen3-Embedding-0.6B INT8, 1024d) | light (multilingual-e5-small INT8, 384d)
         "embedding_url": "http://127.0.0.1:8915",
-        "embedding_timeout": 1.8,
+        "embedding_timeout": 3.5,
         "embedding_model_dir": "",
         "embedding_model_name": "qwen3-embedding-0.6b-int8",
         "embedding_dim": 1024,

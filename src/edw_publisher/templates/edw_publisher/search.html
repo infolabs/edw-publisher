@@ -1,32 +1,51 @@
 {% extends "base.html" %}
 
-{% block content %}
-<section class="mk-page-hero mk-kb-hero">
-  <div class="container">
-    <nav aria-label="Хлебные крошки" class="mk-breadcrumbs">
-      <a href="/">Главная</a>
-      <span>/</span>
-      <span>Поиск по базе знаний</span>
-    </nav>
-    <div class="mk-kb-hero__head">
-      <div>
-        <h1 class="mk-page-hero__title">Поиск по порталу и базе знаний</h1>
-        <p class="mk-page-hero__lead">
-          Гибридный поиск по продуктам, кейсам портфолио, публикациям, свидетельствам ПО и профилям команды
-          {% if knowledge_status.total_chunks %}
-            <span class="mk-kb-meta-pill">
-              {{ knowledge_status.total_chunks }} фрагментов ·
-              {% if knowledge_status.embedder_online and knowledge_status.vector_chunks %}
-                Hybrid RAG (FTS + ONNX)
-              {% else %}
-                PostgreSQL FTS
-              {% endif %}
-            </span>
-          {% endif %}
-        </p>
-      </div>
-    </div>
+{% block body_class %}page{% endblock %}
+{% block body_attrs %}id="knowledge-search"{% endblock %}
 
+{% block content %}
+<section class="mk-page-header">
+  <div class="container">
+    <nav aria-label="Хлебные крошки">
+      <ol class="mk-breadcrumbs">
+        <li>
+          <a href="/" title="Главная"><i class="fa fa-home" aria-hidden="true"></i></a>
+        </li>
+        <li class="mk-breadcrumbs__sep" aria-hidden="true">/</li>
+        {% if query %}
+          <li>
+            <a href="/search/" title="Поиск по базе знаний">Поиск по базе знаний</a>
+          </li>
+          <li class="mk-breadcrumbs__sep" aria-hidden="true">/</li>
+          <li>
+            <span>«{{ query|truncatechars:48 }}»</span>
+          </li>
+        {% else %}
+          <li>
+            <span>Поиск по базе знаний</span>
+          </li>
+        {% endif %}
+      </ol>
+    </nav>
+    <h1 class="mk-page-header__title">Поиск по порталу и базе знаний</h1>
+    <p class="mk-page-header__lead">
+      Гибридный поиск по продуктам, кейсам портфолио, публикациям, свидетельствам ПО и профилям команды
+      {% if knowledge_status.total_chunks %}
+        <span class="mk-kb-meta-pill">
+          {{ knowledge_status.total_chunks }} фрагментов ·
+          {% if search_report.mode_used == 'hybrid' or knowledge_status.embedder_online and knowledge_status.vector_chunks %}
+            Hybrid RAG (FTS + ONNX)
+          {% else %}
+            PostgreSQL FTS
+          {% endif %}
+        </span>
+      {% endif %}
+    </p>
+  </div>
+</section>
+
+<div class="content mk-kb-results-section">
+  <div class="container">
     <form method="get" action="/search/" class="mk-kb-search-form" role="search">
       <div class="mk-kb-search-bar">
         <i class="fa fa-search mk-kb-search-bar__icon" aria-hidden="true"></i>
@@ -73,11 +92,6 @@
         {% endif %}
       </div>
     </form>
-  </div>
-</section>
-
-<section class="mk-section mk-kb-results-section">
-  <div class="container">
     {% if not query %}
       <div class="mk-kb-empty mk-kb-empty--welcome">
         <h3>Введите тему, технологию или вопрос на естественном языке</h3>
@@ -156,5 +170,5 @@
       {% endif %}
     {% endif %}
   </div>
-</section>
+</div>
 {% endblock %}

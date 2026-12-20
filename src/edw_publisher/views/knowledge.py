@@ -174,8 +174,11 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
     if as_markdown or _wants_markdown(request):
         return _markdown_response(_format_search_markdown(sname, report))
 
-    status_info = get_knowledge_status()
+    status_info = get_knowledge_status(use_cache=True)
     title_str = f"Поиск: «{q}» — {sname}" if q else f"Поиск по сайту и базе знаний — {sname}"
+    breadcrumbs = [("Главная", "/"), ("Поиск по базе знаний", "/search/")]
+    if q:
+        breadcrumbs.append((f"«{q[:48]}»", request.get_full_path()))
 
     ctx = {
         "site_name": sname,
@@ -185,6 +188,7 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
         "canonical_url": absolute("/search/"),
         "markdown_url": absolute(f"/search.md?q={q}" if q else "/search.md"),
         "nav_roots": _nav_roots(),
+        "breadcrumbs": breadcrumbs,
         "query": q,
         "active_kind": active_kind,
         "active_year": active_year,

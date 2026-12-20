@@ -239,8 +239,16 @@ def rebuild_knowledge_index(
     }
 
 
-def get_knowledge_status() -> dict[str, Any]:
+def get_knowledge_status(*, use_cache: bool = False) -> dict[str, Any]:
     """Return index health, chunk counts, vector coverage, and active backend diagnostics."""
+    from django.core.cache import cache
+
+    cache_key = "edwpub:kb:status:v1"
+    if use_cache:
+        cached = cache.get(cache_key)
+        if isinstance(cached, dict) and "total_chunks" in cached:
+            return cached
+
     cfg = get_portal_knowledge_settings()
     ChunkModel = get_chunk_model()
     if ChunkModel is None:
@@ -274,7 +282,7 @@ def get_knowledge_status() -> dict[str, Any]:
     total = int(agg.get("total") or 0)
     vec = int(agg.get("vec") or 0)
 
-    return {
+    result = {
         "enabled": bool(cfg.get("enabled")),
         "mode": str(cfg.get("mode") or "off"),
         "public_ui_enabled": bool(cfg.get("public_ui_enabled")),
@@ -291,3 +299,9 @@ def get_knowledge_status() -> dict[str, Any]:
         "vector_coverage_pct": round((vec / total) * 100.0, 1) if total > 0 else 0.0,
         "by_kind": by_kind,
     }
+    if use_cache and embedder_online:
+        try:
+            cache.set(cache_key, result, 30)
+        except Exception:
+            pass
+    return result

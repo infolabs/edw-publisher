@@ -401,7 +401,7 @@ class HttpEmbedder(BaseEmbedder):
             return None
         req = urllib.request.Request(f"{self.base_url}/health", headers={"Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=min(self.timeout, 1.0)) as resp:
+            with urllib.request.urlopen(req, timeout=max(self.timeout, 2.5)) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 if data.get("ok"):
                     if data.get("model"):
@@ -409,8 +409,13 @@ class HttpEmbedder(BaseEmbedder):
                     if data.get("dim"):
                         self.dim = int(data["dim"])
                     return data
+        except ConnectionRefusedError:
+            HttpEmbedder._circuit_down_until = time.monotonic() + 3.0
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
+                HttpEmbedder._circuit_down_until = time.monotonic() + 3.0
         except Exception:
-            HttpEmbedder._circuit_down_until = time.monotonic() + 8.0
+            pass
         return None
 
     def is_available(self) -> bool:
@@ -447,8 +452,11 @@ class HttpEmbedder(BaseEmbedder):
         try:
             with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            HttpEmbedder._circuit_down_until = time.monotonic() + 8.0
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
+                HttpEmbedder._circuit_down_until = time.monotonic() + 3.0
+            return None
+        except (TimeoutError, OSError, ValueError):
             return None
 
         if not body.get("ok"):
