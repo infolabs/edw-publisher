@@ -99,6 +99,31 @@ class Command(BaseCommand):
                 slug=eslug, parent=ent_root, defaults={"name": ename, "semantic_rule": TermModel.OR_RULE, "active": True}
             )
 
+        # Pre-seed declarative taxonomy roots/terms from ia_cfg["taxonomy_terms"]
+        for tax_root in ia_cfg.get("taxonomy_terms", []):
+            r_rule = TermModel.XOR_RULE if tax_root.get("rule") == "XOR" else TermModel.OR_RULE
+            r_obj, _ = TermModel.objects.get_or_create(
+                slug=tax_root["root_slug"],
+                parent=None,
+                defaults={
+                    "name": tax_root["root_name"],
+                    "semantic_rule": r_rule,
+                    "active": True,
+                },
+            )
+            for ch in tax_root.get("children", []):
+                ch_obj, _ = TermModel.objects.get_or_create(
+                    slug=ch["slug"],
+                    parent=r_obj,
+                    defaults={
+                        "name": ch["name"],
+                        "semantic_rule": TermModel.OR_RULE,
+                        "active": True,
+                    },
+                )
+                if ch.get("description") and hasattr(ch_obj, "attributes"):
+                    pass
+
         # Import WP categories under publication-category (or mapped Term slugs from ia_cfg)
         cat_root_slug = ia_cfg.get("category_term_root", "publication-genre")
         cat_root, _ = TermModel.objects.get_or_create(
@@ -479,6 +504,19 @@ def _upsert_migrated_publication(
 
     if blocks:
         _replace_entity_blocks(Block, pub, blocks)
+        cover_fid = None
+        for btype, bdata in blocks:
+            if btype == "figure" and bdata.get("file_id"):
+                cover_fid = int(bdata["file_id"])
+                break
+            if btype == "gallery" and bdata.get("items"):
+                first_it = bdata["items"][0]
+                if isinstance(first_it, dict) and first_it.get("file_id"):
+                    cover_fid = int(first_it["file_id"])
+                    break
+        if cover_fid and hasattr(pub, "entityimage_set"):
+            if not pub.entityimage_set.filter(image_id=cover_fid).exists():
+                pub.entityimage_set.create(image_id=cover_fid, order=0)
 
     resolved_terms = list(term_objs or [])
     if term_slugs and TermModel is not None:
