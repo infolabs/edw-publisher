@@ -22,7 +22,6 @@ from django.utils.safestring import mark_safe
 from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_POST
 
-from edw.admin.bulk_actions import EntityBulkActionsMixin
 from edw.admin.modern import (
     EntityActiveListFilter,
     EntityRelationListFilter,
@@ -35,6 +34,7 @@ from edw.admin.modern import (
     invalidate_edw_caches,
     parse_positive_int,
 )
+from edw.admin.bulk_actions import EntityBulkActionsMixin
 
 from . import cache as pub_cache, conf, editorial, roles
 from .dashboard import configure_publisher_admin_dashboard
