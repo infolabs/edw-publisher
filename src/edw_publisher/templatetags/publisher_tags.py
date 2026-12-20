@@ -413,3 +413,10 @@ def embed_src(data):
 @register.simple_tag
 def esc(value):
     return escape(value)
+
+
+@register.simple_tag
+def knowledge_search_config():
+    from ..knowledge import get_portal_knowledge_settings
+
+    return get_portal_knowledge_settings()

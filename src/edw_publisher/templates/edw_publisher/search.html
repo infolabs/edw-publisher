@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="mk-page-hero mk-kb-hero">
+  <div class="container">
+    <nav aria-label="Хлебные крошки" class="mk-breadcrumbs">
+      <a href="/">Главная</a>
+      <span>/</span>
+      <span>Поиск по базе знаний</span>
+    </nav>
+    <div class="mk-kb-hero__head">
+      <div>
+        <h1 class="mk-page-hero__title">Поиск по порталу и базе знаний</h1>
+        <p class="mk-page-hero__lead">
+          Гибридный поиск по продуктам, кейсам портфолио, публикациям, свидетельствам ПО и профилям команды
+          {% if knowledge_status.total_chunks %}
+            <span class="mk-kb-meta-pill">
+              {{ knowledge_status.total_chunks }} фрагментов ·
+              {% if knowledge_status.embedder_online and knowledge_status.vector_chunks %}
+                Hybrid RAG (FTS + ONNX)
+              {% else %}
+                PostgreSQL FTS
+              {% endif %}
+            </span>
+          {% endif %}
+        </p>
+      </div>
+    </div>
+
+    <form method="get" action="/search/" class="mk-kb-search-form" role="search">
+      <div class="mk-kb-search-bar">
+        <i class="fa fa-search mk-kb-search-bar__icon" aria-hidden="true"></i>
+        <input
+          type="search"
+          name="q"
+          value="{{ query }}"
+          class="mk-kb-search-bar__input"
+          placeholder="Например: согласование договоров в ОСК, графовые нейросети, реестр ПО, кто курирует СМИ…"
+          autocomplete="off"
+          autofocus
+        >
+        {% if active_kind %}<input type="hidden" name="kind" value="{{ active_kind }}">{% endif %}
+        {% if active_year %}<input type="hidden" name="year" value="{{ active_year }}">{% endif %}
+        <button type="submit" class="mk-kb-search-bar__submit">Найти</button>
+      </div>
+
+      <div class="mk-kb-filters">
+        <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+           class="mk-kb-chip{% if not active_kind %} is-active{% endif %}">
+          Все разделы
+          {% if query and search_report.total_candidates %}<span>{{ search_report.total_candidates }}</span>{% endif %}
+        </a>
+        <a href="/search/?q={{ query|urlencode }}&amp;kind=page{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+           class="mk-kb-chip{% if active_kind == 'page' %} is-active{% endif %}">
+          Решения и страницы
+          {% if search_report.facets.by_kind.page %}<span>{{ search_report.facets.by_kind.page }}</span>{% endif %}
+        </a>
+        <a href="/search/?q={{ query|urlencode }}&amp;kind=publication{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+           class="mk-kb-chip{% if active_kind == 'publication' %} is-active{% endif %}">
+          Публикации и кейсы
+          {% if search_report.facets.by_kind.publication %}<span>{{ search_report.facets.by_kind.publication }}</span>{% endif %}
+        </a>
+        <a href="/search/?q={{ query|urlencode }}&amp;kind=person{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+           class="mk-kb-chip{% if active_kind == 'person' %} is-active{% endif %}">
+          Команда и CV
+          {% if search_report.facets.by_kind.person %}<span>{{ search_report.facets.by_kind.person }}</span>{% endif %}
+        </a>
+        {% if active_year %}
+          <a href="/search/?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}"
+             class="mk-kb-chip is-active" title="Сбросить фильтр года">
+            Год: {{ active_year }} &times;
+          </a>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+</section>
+
+<section class="mk-section mk-kb-results-section">
+  <div class="container">
+    {% if not query %}
+      <div class="mk-kb-empty mk-kb-empty--welcome">
+        <h3>Введите тему, технологию или вопрос на естественном языке</h3>
+        <p>Поисковый контур понимает как точные аббревиатуры и номера свидетельств, так и смысловые вопросы.</p>
+        <div class="mk-kb-examples">
+          <a href="/search/?q=%D1%8D%D0%BB%D0%B5%D0%BA%D1%82%D1%80%D0%BE%D0%BD%D0%BD%D1%8B%D0%B9+%D0%B4%D0%BE%D0%BA%D1%83%D0%BC%D0%B5%D0%BD%D1%82%D0%BE%D0%BE%D0%B1%D0%BE%D1%80%D0%BE%D1%82+%D0%9E%D0%A1%D0%9A" class="mk-kb-example">электронный документооборот ОСК</a>
+          <a href="/search/?q=%D1%80%D0%B5%D0%B5%D1%81%D1%82%D1%80+%D0%BE%D1%82%D0%B5%D1%87%D0%B5%D1%81%D1%82%D0%B2%D0%B5%D0%BD%D0%BD%D0%BE%D0%B3%D0%BE+%D0%9F%D0%9E+%D0%B8+%D0%BF%D0%B0%D1%82%D0%B5%D0%BD%D1%82%D1%8B" class="mk-kb-example">реестр отечественного ПО и патенты</a>
+          <a href="/search/?q=%D0%B3%D1%80%D0%B0%D1%84%D0%BE%D0%B2%D1%8B%D0%B5+%D0%BD%D0%B5%D0%B9%D1%80%D0%BE%D1%81%D0%B5%D1%82%D0%B8+%D0%B8+%D0%B0%D0%B3%D0%B5%D0%BD%D1%82%D0%BD%D1%8B%D0%B9+%D0%98%D0%98" class="mk-kb-example">графовые нейросети и агентный ИИ</a>
+          <a href="/search/?q=%D0%BF%D0%BB%D0%B0%D1%82%D1%84%D0%BE%D1%80%D0%BC%D0%B0+%D1%81%D0%B5%D1%82%D0%B5%D0%B2%D1%8B%D1%85+%D0%A1%D0%9C%D0%98" class="mk-kb-example">платформа сетевых СМИ</a>
+        </div>
+      </div>
+    {% else %}
+      <div class="mk-kb-status-row">
+        <span>
+          По запросу <strong>«{{ query }}»</strong> найдено фрагментов: <strong>{{ search_report.results|length }}</strong>
+          (объектов: {{ search_report.total_candidates }})
+        </span>
+        <span class="mk-kb-status-row__tech">
+          {% if search_report.mode_used == 'hybrid' %}
+            <i class="fa fa-bolt" aria-hidden="true"></i> Hybrid RRF (FTS + ONNX)
+          {% else %}
+            <i class="fa fa-database" aria-hidden="true"></i> PostgreSQL FTS
+          {% endif %}
+          · {{ search_report.elapsed_ms }} мс
+          · <a href="/search.md?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}">.md</a>
+        </span>
+      </div>
+
+      {% if search_report.answer_capsule and search_report.answer_capsule.facts %}
+        <aside class="mk-kb-capsule" aria-label="Ключевые факты из базы знаний">
+          <div class="mk-kb-capsule__badge">
+            <i class="fa fa-check-circle" aria-hidden="true"></i>
+            Проверенные факты портала (GEO Capsule)
+          </div>
+          <ul class="mk-kb-capsule__facts">
+            {% for f in search_report.answer_capsule.facts %}
+              <li>
+                <span>{{ f.fact }}</span>
+                <a href="{{ f.url }}" class="mk-kb-cite">[{{ f.source_index }}] {{ f.title }} →</a>
+              </li>
+            {% endfor %}
+          </ul>
+        </aside>
+      {% endif %}
+
+      {% if search_report.results %}
+        <div class="mk-kb-list">
+          {% for hit in search_report.results %}
+            <article class="mk-kb-card">
+              <div class="mk-kb-card__meta">
+                <span class="mk-kb-kind mk-kb-kind--{{ hit.entity_kind }}">{{ hit.entity_kind_label }}</span>
+                {% if hit.published_year %}
+                  <a href="/search/?q={{ query|urlencode }}&amp;year={{ hit.published_year }}" class="mk-kb-year">{{ hit.published_year }} г.</a>
+                {% endif %}
+                <span class="mk-kb-url">{{ hit.url }}</span>
+              </div>
+              <h2 class="mk-kb-card__title">
+                <a href="{{ hit.url }}">{{ hit.heading_path }}</a>
+              </h2>
+              <p class="mk-kb-card__snippet">{{ hit.snippet_html|safe }}</p>
+              {% if hit.key_facts %}
+                <div class="mk-kb-card__facts">
+                  {% for kf in hit.key_facts|slice:":3" %}
+                    <span class="mk-kb-fact-tag">{{ kf|truncatechars:95 }}</span>
+                  {% endfor %}
+                </div>
+              {% endif %}
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="mk-kb-empty">
+          <h3>Материалы по запросу «{{ query }}» не найдены</h3>
+          <p>Попробуйте переформулировать запрос, убрать фильтр рубрики или использовать более общие термины.</p>
+        </div>
+      {% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

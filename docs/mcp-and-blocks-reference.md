@@ -1,4 +1,4 @@
-# `edw-publisher` (`0.2.0`) Reference: 24 `ContentBlock` Schemas & 35 `publisher_*` MCP Tools
+# `edw-publisher` (`0.2.1`) Reference: 24 `ContentBlock` Schemas & 36 `publisher_*` MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 
@@ -82,6 +82,7 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **35 domain tools*
 | 33 | `publisher_manage_approvals` | Event Approvals (Stage 3) | Lists pending/rejected `staged` revisions with cryptographically signed 1-tap `/editorial/review/<token>/` URLs (`action='list'`), dispatches HMAC-signed Webhook / Telegram / MAX approval cards (`action='notify'`), or applies `approve` / `reject` decisions (`action='decide'`). |
 | 34 | `publisher_semantic_gardener` | Graph Gardener (Stage 3) | Audits unlinked plain-text mentions of live `Person` / `Page` / `Publication` entities, stale `data-entity-ref` attributes, cross-page numeric/fact drift, and optional `S1` missing high-confidence `Term` facets (`include_s1_facets=true`); injects `<a data-entity-ref='ID'>` links (`apply=true`) or enriches missing facets (`apply_facets=true`) governed by `ContentRevision`. |
 | 35 | `publisher_s1_classify` | S1 Co-Processor | Universal & batch (`<= 25` `items`) local System-One co-processor (`Page`, `Person`, `Publication`, or raw external snippets): open-world `noul` taxonomy classification, `ad_promo` (`erid`) check, `0..2` factual density, `custom_questions` (`choice` / `noul` / `score`), and empty `Term.description` ontology hints. |
+| 36 | `publisher_knowledge_search` | Hybrid RAG (`v0.2.1`) | Ontology-grounded Hybrid RAG search over `edw_publisher.knowledge` (`PostgreSQL 16 FTS + pg_trgm` + local `Qwen3-Embedding-0.6B-ONNX` INT8 / `light` ONNX + `Reciprocal Rank Fusion`): retrieves top-K `ContentBlock` chunks (`entity_id`, `block_id`, `heading_path`, `url`, `snippet`, `key_facts`) and an extractive GEO Answer Capsule in ~300–500 tokens, with `entity_kinds`, `term_ids`, `year`, `include_drafts`, `action='status'`, and `action='reindex'`. |
 
 ### Role-Scoped MCP Tool Profiles (`EDW_MCP_PROFILE`)
 
@@ -89,10 +90,10 @@ Set `EDW_MCP_PROFILE` (or `--profile`) on `python -m edw_mcp.server` to trim inp
 
 | Profile | Exposed Tools | Intended Persona |
 |---|---|---|
-| `full` *(default)* | **`46`** (`11 edw_*` + `35 publisher_*`) | Senior AI webmaster / full-stack portal administrator |
-| `webmaster` | **`37`** (`4 edw_*` + `33 publisher_*`) | Page Studio, layout, media, navigation & SEO/GEO specialist |
-| `journalist` | **`15`** (`1 edw_*` + `14 publisher_*`) | Newsroom reporter / copywriter bot (`~70%` fewer schema tokens) |
-| `analyst` | **`15`** (`7 edw_*` + `8 publisher_*`, **strict read-only**) | Editorial BI, cohort analytics, S1 co-processor, GEO & portal health auditor |
+| `full` *(default)* | **`47`** (`11 edw_*` + `36 publisher_*`) | Senior AI webmaster / full-stack portal administrator |
+| `webmaster` | **`38`** (`4 edw_*` + `34 publisher_*`) | Page Studio, layout, media, navigation, RAG & SEO/GEO specialist |
+| `journalist` | **`16`** (`1 edw_*` + `15 publisher_*`) | Newsroom reporter / copywriter bot (`~70%` fewer schema tokens) |
+| `analyst` | **`16`** (`7 edw_*` + `9 publisher_*`, **strict read-only**) | Editorial BI, cohort analytics, Hybrid RAG, S1 co-processor, GEO & portal health auditor |
 
 Every detail, upsert, block-surgery, and `publisher_preflight_check` response also includes a deterministic **`public_reachability`** diagnostic block (`is_publicly_reachable`, `anonymous_http_status: 200 | 404`, `reasons`, `has_pending_staged_revision`, `directory_visible`, and `recommended_share_url`) so AI agents never hand an unpublished `404` URL to human reviewers without explanation.
 

@@ -94,7 +94,7 @@ def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, An
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json; charset=utf-8",
-        "User-Agent": "edw-mcp-publisher/0.2.0",
+        "User-Agent": "edw-mcp-publisher/0.2.1",
     }
     auth = client._auth_header()
     if auth:
@@ -1933,6 +1933,129 @@ def register_extension(server, client) -> None:
         handler=handle_s1_classify,
     ))
 
+    # 36. publisher_knowledge_search (v0.2.1 Optional Hybrid RAG & Semantic Search)
+    def handle_knowledge_search(args: dict[str, Any]) -> ToolResult:
+        active_profile = str(getattr(server, "active_profile", "full") or "full").lower()
+        action = str(args.get("action") or "search").strip().lower()
+        if active_profile == "analyst" and action == "reindex":
+            return ToolResult(
+                is_error=True,
+                summary="Профиль analyst (read-only) не может запускать action='reindex'.",
+                data={"ok": False, "error": "analyst_read_only"},
+            )
+        inc_drafts = False if active_profile == "analyst" else bool(args.get("include_drafts", False))
+        payload: dict[str, Any] = {
+            "action": action,
+            "query": args.get("query") or args.get("q") or "",
+            "mode": args.get("mode") or "auto",
+            "entity_kinds": args.get("entity_kinds"),
+            "term_ids": args.get("term_ids"),
+            "year": args.get("year"),
+            "top_k": args.get("top_k", 8),
+            "include_drafts": inc_drafts,
+            "lexical_only": bool(args.get("lexical_only", False)),
+            "force": bool(args.get("force", False)),
+        }
+        data, raw_bytes = _post_json(client, "/api/publisher/mcp/knowledge/", payload)
+        if not data.get("ok"):
+            return ToolResult(
+                is_error=True,
+                summary=str(data.get("error") or "Ошибка запроса к базе знаний"),
+                data=data,
+            )
+        if action == "status":
+            st = data.get("status") or {}
+            return ToolResult(
+                summary=(
+                    f"База знаний (RAG): mode={st.get('mode')}, chunks={st.get('total_chunks')}, "
+                    f"vectors={st.get('vector_chunks')} ({st.get('embedding_model')}, online={st.get('embedder_online')})"
+                ),
+                data=data,
+                raw_bytes=raw_bytes,
+            )
+        if action == "reindex":
+            rx = data.get("reindex") or {}
+            return ToolResult(
+                summary=(
+                    f"Индекс знаний пересобран: entities={rx.get('entities_indexed')}, "
+                    f"chunks={rx.get('total_chunks')}, vectors={rx.get('vector_ready_chunks')} ({rx.get('elapsed_ms')} мс)"
+                ),
+                data=data,
+                raw_bytes=raw_bytes,
+            )
+        hits = data.get("results") or []
+        return ToolResult(
+            summary=(
+                f"Найдено {len(hits)} релевантных фрагментов (mode={data.get('mode_used')}, "
+                f"объектов={data.get('total_candidates')}, {data.get('elapsed_ms')} мс)"
+            ),
+            data=data,
+            raw_bytes=raw_bytes,
+        )
+
+    server.register(ToolSpec(
+        name="publisher_knowledge_search",
+        description=(
+            "Гибридный RAG-поиск по онтологическому индексу знаний портала (`edw_publisher.knowledge`: "
+            "PostgreSQL 16 FTS + локальные ONNX-эмбеддинги Qwen3-Embedding-0.6B INT8 / E5 + слияние RRF). "
+            "Возвращает точные блоки `ContentBlock` (`entity_id`, `block_id`, `heading_path`, `url`, `snippet`, "
+            "`key_facts`) и экстрактивную GEO-капсулу фактов за ~300–500 токенов вместо чтения десятков страниц. "
+            "Поддерживает фильтрацию по типам (`page`/`publication`/`person`), фасетам `term_ids`, году `year`, "
+            "поиск по черновикам (`include_drafts=true`), проверку статуса (`action='status'`) и пересборку (`action='reindex'`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["search", "status", "reindex"],
+                    "description": "Операция: 'search' (по умолчанию), 'status' (диагностика индекса и ONNX-эмбеддера) или 'reindex' (пересборка).",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Поисковый запрос или вопрос на естественном языке (обязателен при action='search').",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["auto", "hybrid", "lexical"],
+                    "description": "Режим поиска: 'auto' (RRF: FTS + ONNX с фолбэком), 'hybrid' или 'lexical'.",
+                },
+                "entity_kinds": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["page", "publication", "person"]},
+                    "description": "Фильтр по классам сущностей.",
+                },
+                "term_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Фильтр по ID терминов дерева таксономии EDW (включая дочерние).",
+                },
+                "year": {
+                    "type": "integer",
+                    "description": "Хронологический фильтр по году публикации (например 2026).",
+                },
+                "top_k": {
+                    "type": "integer",
+                    "description": "Максимум возвращаемых фрагментов (1..25, по умолчанию 8).",
+                },
+                "include_drafts": {
+                    "type": "boolean",
+                    "description": "Включить неопубликованные черновики (только для редакции/вебмастера; по умолчанию false).",
+                },
+                "lexical_only": {
+                    "type": "boolean",
+                    "description": "Для action='reindex': пересобрать только FTS без векторизации.",
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "Для action='reindex': принудительно пересчитать векторы всех фрагментов.",
+                },
+            },
+        },
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=handle_knowledge_search,
+    ))
+
     # --- Stage 3: Role-Scoped Tool Profiles (`EDW_MCP_PROFILE`) ---------------------
     if hasattr(server, "register_profile_tools"):
         server.register_profile_tools(
@@ -1942,6 +2065,7 @@ def register_extension(server, client) -> None:
                 "publisher_get_publication",
                 "publisher_analyze_draft",
                 "publisher_s1_classify",
+                "publisher_knowledge_search",
                 "publisher_upsert_publication",
                 "publisher_attach_media",
                 "publisher_render_preview",
@@ -1961,6 +2085,7 @@ def register_extension(server, client) -> None:
                 "publisher_get_publication",
                 "publisher_analyze_draft",
                 "publisher_s1_classify",
+                "publisher_knowledge_search",
                 "publisher_upsert_publication",
                 "publisher_list_pages",
                 "publisher_get_page",
@@ -1997,6 +2122,7 @@ def register_extension(server, client) -> None:
             (
                 "publisher_get_mcp_policy",
                 "publisher_s1_classify",
+                "publisher_knowledge_search",
                 "publisher_geo_audit",
                 "publisher_telemetry_report",
                 "publisher_list_revisions",

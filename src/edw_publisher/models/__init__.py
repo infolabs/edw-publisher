@@ -20,6 +20,7 @@ from .service import (
     BaseFormDefinition,
     BaseFormField,
     BaseFormSubmission,
+    BaseKnowledgeChunk,
     BasePoll,
     BasePollOption,
     BasePollVote,
@@ -31,7 +32,7 @@ from .service import (
 __all__ = [
     "BaseAIDecisionTrace", "BaseAIJob", "BaseContentBlock", "BaseContentRevision", "BaseEditorialEvent",
     "BaseExternalPublicationSync", "BaseFormDefinition", "BaseFormField", "BaseFormSubmission",
-    "BasePoll", "BasePollOption", "BasePollVote",
+    "BaseKnowledgeChunk", "BasePoll", "BasePollOption", "BasePollVote",
     "BaseSitePortalSettings", "BaseSyndicationFeed",
     "BaseTelemetryRollup", "COMMENT_REQUIRED", "DRAFT", "LayoutTemplateMixin", "ON_APPROVAL",
     "ON_EDITING", "PUBLISHED", "PageMixin", "PersonMixin", "PublicationMixin",

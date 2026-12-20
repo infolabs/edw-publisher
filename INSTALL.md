@@ -1,4 +1,4 @@
-# Installing & Integrating `edw-publisher` (`0.2.0`)
+# Installing & Integrating `edw-publisher` (`0.2.1`)
 
 **[← Back to README](README.md)** · **[Русский обзор (README.ru.md)](README.ru.md)**
 

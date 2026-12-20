@@ -35,7 +35,7 @@ _PUBLISHER_SECTION_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "publisher_observability",
         "ИИ-контур, аудит и телеметрия",
-        ("contentrevision", "aidecisiontrace", "aijob", "editorialevent", "telemetryrollup"),
+        ("contentrevision", "knowledgechunk", "aidecisiontrace", "aijob", "editorialevent", "telemetryrollup"),
     ),
 )
 
@@ -97,6 +97,7 @@ def _configured_publisher_model_map() -> tuple[str | None, dict[str, tuple[str, 
         "EXTERNAL_SYNC_MODEL": "externalpublicationsync",
         "SITE_SETTINGS_MODEL": "sitesettings",
         "REVISION_MODEL": "contentrevision",
+        "KNOWLEDGE_CHUNK_MODEL": "knowledgechunk",
         "AI_TRACE_MODEL": "aidecisiontrace",
         "AI_JOB_MODEL": "aijob",
         "EDITORIAL_EVENT_MODEL": "editorialevent",

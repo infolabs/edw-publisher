@@ -330,6 +330,18 @@ def audit_portal_or_entity(
         "stale_entity_refs": stale_refs,
         "metric_conflicts": metric_conflicts,
     }
+    try:
+        from .knowledge.retriever import find_semantic_crosslink_candidates
+
+        sem_neighbors = find_semantic_crosslink_candidates(
+            entity_id=int(target_entity.pk) if target_entity is not None else None,
+            min_similarity=0.72,
+            limit=10,
+        )
+        if sem_neighbors:
+            out_report["semantic_neighbors"] = sem_neighbors
+    except Exception:
+        pass
     if include_s1_facets:
         from .ai import s1_coprocessor
 

@@ -13,3 +13,8 @@ class EdwPublisherConfig(AppConfig):
     label = "edw_publisher"
     verbose_name = "EDW Publisher"
     default_auto_field = "django.db.models.AutoField"
+
+    def ready(self) -> None:
+        from .knowledge import signals as knowledge_signals
+
+        knowledge_signals.connect_knowledge_signals()

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "edw-publisher"
-version = "0.2.0"
+version = "0.2.1"
 requires-python = ">=3.12"
 description = "Semantic publishing, newsroom & GEO engine for django-edw: typed content blocks, FSM editorial workflow, anti-spam forms, multi-channel syndication, System-One local AI tagging, and MCP editorial tools"
 readme = "README.md"
@@ -57,11 +57,13 @@ Documentation = "https://github.com/infolabs/edw-publisher#readme"
 [project.optional-dependencies]
 jev = ["typesafe-sdk>=0.7.5,<0.8"]
 onnx = ["onnxruntime>=1.20"]
+rag = ["numpy>=2.0", "onnxruntime>=1.20", "tokenizers>=0.20"]
 visual = ["playwright>=1.48"]
 test = ["pytest>=8", "pytest-django>=4.9"]
 
 [project.scripts]
 edw-publisher-ai-worker = "edw_publisher.ai.pull_worker:main"
+edw-publisher-knowledge-serve = "edw_publisher.knowledge.serve:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

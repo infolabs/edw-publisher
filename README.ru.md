@@ -1,4 +1,4 @@
-# EDW Publisher (`0.2.0`)
+# EDW Publisher (`0.2.1`)
 
 🌐 **[English (README.md)](README.md)** | **Русский**
 
@@ -9,7 +9,7 @@
 1. **Типизированные контент-блоки без `N+1`, визуальный редактор 24 блоков в админке и песочница шаблонов** — 24 валидируемых JSON-блока `ContentBlock` (встроенный **визуальный конструктор всех 24 типов блоков** в Django Admin с WYSIWYG-панелью, интерактивным выбором и загрузкой медиа `django-filer`, селекторами витрин/форм/опросов и переключением в JSON без ручной правки сырых структур; `nh3`-санитизация HTML, пакетное разрешение внутренних ссылок `data-entity-ref` с автоматическим снятием ссылок на снятые с публикации материалы, адаптивные композитные секции `feature_cards` / `comparison_table` / `step_timeline` / `doc_links`, нативная видео-витрина `video` с форматами `9:16` / `16:9` и кликабельными главами, встраивание реактивных витрин `DataMart`, KPI-метрики, FAQ, цитаты, опросы, формы и структурированные блоки резюме/CV) в связке с файловыми или редактируемыми из БД шаблонами `LayoutTemplate` (с аудитом безопасности `template_sandbox.py` и живым предпросмотром).
 2. **Редакционный FSM-конвейер, карточки экспертов/команды и приватный конструктор форм** — трёхзвенный маршрут выпуска (`draft → on_editing → on_approval → published` + `archived`, неизменяемый журнал `EditorialEvent`, поля маркировки рекламы `erid` / ОРД), сущности `Person` (авторы, спикеры, сервисные ИИ-агенты и печатные A4-страницы CV с автогенерацией квадратных WebP-портретов), анонимные HMAC-опросы и дизайнер форм `forms_builder` с многослойным антиспамом на базе **клиентского WebCrypto SHA-256 Micro-PoW** без сторонних трекеров по умолчанию.
 3. **Штатный слой GEO (Generative Engine Optimization) и мультиканальная дистрибуция** — каждая опубликованная страница, статья и карточка персоны автоматически получает детерминированное Markdown-зеркало (`*.md` и контент-негоциация `Accept: text/markdown` с `Vary: Accept`), индексы `/llms.txt` и `/llms-full.txt`, единый граф `Schema.org @graph` JSON-LD, серверный HTML-снимок `.dm-snapshot` + `ItemList` внутри React-витрин `DataMart`, встроенный аудитор готовности к генеративному поиску (`0..100` баллов), фиды RSS / Яндекс Новости / Дзен / Google News и двусторонний транзакционный кросспостинг **`Сайт ⇄ VK / MAX`** с анти-эхо защитой вебхуков.
-4. **Локальная System-One ИИ-предразметка и управляемая студия ИИ-вебмастера (MCP App)** — автоматическая компиляция ветвей таксономии EDW в задачи классификации System-One (`XOR → выбор рубрики`, `OR → мультилейбл`, `quality → оценка веса`), локальный инференс через ONNX/HTTP-сайдкар или исходящий pull-воркер (`edw-publisher-ai-worker` без открытых входящих портов на GPU-узле), сбор трасс дистилляции «учитель → ученик» (`AIDecisionTrace`), семантический подбор шаблона вёрстки через `semantic_similar(mode="routing")` и **35 MCP-инструментов `publisher_*`** (46 инструментов в связке с `django-edw` с ролевыми профилями `EDW_MCP_PROFILE=full|webmaster|journalist|analyst`), включая интерактивное приложение **`EDW Publisher Studio` (`ui://edw-publisher/studio.html`)**, мультимодальные WebP-скриншоты Desktop/Mobile (`publisher_visual_snapshot`), точечную хирургию блоков, теневые ревизии `ContentRevision` с one-tap приёмкой `/editorial/review/<token>/` из мессенджеров, семантическую перелинковку `publisher_semantic_gardener`, управление деревом навигации и детерминированный preflight-линтер с политикой `draft_only` / `allow_publish`.
+4. **Локальная System-One ИИ-предразметка, опциональный гибридный RAG-поиск и управляемая студия ИИ-вебмастера (MCP App)** — автоматическая компиляция ветвей таксономии EDW в задачи классификации System-One (`XOR → выбор рубрики`, `OR → мультилейбл`, `quality → оценка веса`), локальный инференс через ONNX/HTTP-сайдкар или исходящий pull-воркер (`edw-publisher-ai-worker` без открытых входящих портов на GPU-узле), сбор трасс дистилляции «учитель → ученик» (`AIDecisionTrace`), семантический подбор шаблона вёрстки через `semantic_similar(mode="routing")`, **опциональный онтологический гибридный RAG-контур `edw_publisher.knowledge`** (`PostgreSQL 16 FTS + pg_trgm` + локальные эмбеддинги `Qwen3-Embedding-0.6B-ONNX` INT8 / `light` ONNX + слияние `RRF` для мгновенного поиска `⌘K` / `/search/` на сайте и агентного поиска) и **36 MCP-инструментов `publisher_*`** (47 инструментов в связке с `django-edw` с ролевыми профилями `EDW_MCP_PROFILE=full|webmaster|journalist|analyst`), включая интерактивное приложение **`EDW Publisher Studio` (`ui://edw-publisher/studio.html`)**, мультимодальные WebP-скриншоты Desktop/Mobile (`publisher_visual_snapshot`), точечную хирургию блоков, теневые ревизии `ContentRevision` с one-tap приёмкой `/editorial/review/<token>/` из мессенджеров, семантическую перелинковку `publisher_semantic_gardener`, управление деревом навигации и детерминированный preflight-линтер с политикой `draft_only` / `allow_publish`.
 
 ---
 
@@ -46,18 +46,18 @@ flowchart LR
         TAX --> DM
     end
 
-    subgraph Pub["edw-publisher 0.2.0"]
+    subgraph Pub["edw-publisher 0.2.1"]
         BLK["24 типа ContentBlock\nnh3-санитизация · Batch Entity-Ref"]
         FSM["Редакционный FSM и ревизии\nЖурналист · Редактор · Главред · Shadow Drafts"]
         FRM["Дизайнер форм и опросы\nWebCrypto SHA-256 Micro-PoW"]
-        AI["System-One ИИ и Pull-воркер\nПредразметка · Маршрутизация · Трассы"]
+        AI["System-One ИИ + Hybrid RAG\nLaya S1 · Qwen3-Embedding ONNX · RRF"]
     end
 
     subgraph Out["Читатели, Поисковики, Соцсети и ИИ-агенты"]
-        WEB["SSR-портал + React 18 DataMarts\n+ Песочница шаблонов в БД"]
+        WEB["SSR-портал + React 18 DataMarts\n+ Гибридный поиск ⌘K / /search/"]
         GEO["Штатный слой GEO и SEO\nllms.txt · *.md · Schema.org @graph · OG"]
         SYN["Синдикация и Кросспостинг\nRSS · Яндекс/Дзен · Google News · VK/MAX"]
-        MCP["edw-mcp + MCP App Studio\n35 publisher_* + 11 edw_* тулов"]
+        MCP["edw-mcp + MCP App Studio\n36 publisher_* + 11 edw_* тулов"]
     end
 
     ENT --> BLK & FSM & FRM & AI
@@ -184,7 +184,7 @@ edw-publisher-ai-worker \
 |---|---|
 | **Установка, материализация моделей и настройка `EDW_PUBLISHER`** | [INSTALL.md](INSTALL.md) |
 | **Сравнение с Open-Source аналогами и «1С-Битрикс», матрица 16 критериев, SWOT и границы применимости** | [docs/ru/swot-and-applicability.md](docs/ru/swot-and-applicability.md) · [docs/en/swot-and-applicability.md](docs/en/swot-and-applicability.md) |
-| **Справочник 24 JSON-блоков `ContentBlock` и 35 MCP-инструментов `publisher_*`** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
+| **Справочник 24 JSON-блоков `ContentBlock` и 36 MCP-инструментов `publisher_*`** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
 | **Базовое семантическое ядро и фасетные витрины (`django-edw 0.2.0`)** | [github.com/infolabs/django-edw](https://github.com/infolabs/django-edw) |
 
 ---
@@ -193,7 +193,7 @@ edw-publisher-ai-worker \
 
 Стратегический принцип `edw-publisher` — **не копировать тяжёлые пиксельные конструкторы внутри админки, а сочетать строго типизированные визуальные карточки 24 блоков в Django Admin с моделью «Conversational Page Studio»** (диалоговая сборка страниц ИИ-вебмастером по MCP, живое мультимодальное превью и публикация в один клик с гарантированным `GEO 100/100`).
 
-### 1. Реализовано в релизах `0.1.x` – `0.2.0` (в промышленной эксплуатации ✓)
+### 1. Реализовано в релизах `0.1.x` – `0.2.1` (в промышленной эксплуатации ✓)
 
 | Веха | Статус | Ключевые результаты в ядре `edw-publisher` |
 |---|---|---|
@@ -202,6 +202,7 @@ edw-publisher-ai-worker \
 | **`Stage 3` · Event-Driven Approvals & Semantic Graph Gardener** | **Реализовано ✓** | Подписанные one-tap карточки приёмки `/editorial/review/<token>/` с отправкой в HMAC Webhook / Telegram / MAX (`publisher_manage_approvals`), ролевые профили `EDW_MCP_PROFILE` (`full` / `webmaster` / `journalist` / `analyst`, `46` инструментов + `initialize.instructions`), исходящий мост `PullWorkerBackend` (`0` входящих портов) и семантическая перелинковка `<a data-entity-ref>` со сверкой числовых фактов (`publisher_semantic_gardener`). |
 | **`Stage C` · Local `System-One` Triage & Agent Co-Processor** | **Реализовано ✓** | WebCrypto SHA-256 Micro-PoW + двухпороговый мягкий `S1`-карантин и open-world `noul` маршрутизация веб-форм, 1-click Active Learning из админки в `AIDecisionTrace`, потоковое Zero-PII обучение `Laya S1` на информации из открытых источников сетевых СМИ (`choice_accuracy = 94,7 %`, `ECE = 0,0128`, антиспам `F1 = 1,000` на CPU ONNX с `0 МБ` GPU VRAM), пакетный MCP-сопроцессор `publisher_s1_classify`, `dry-run` симулятор форм и `S1`-контроль маркировки `erid`. |
 | **`v0.2` · Temporal Range Facet & Chronological DataMart Navigation** | **Реализовано ✓** | Нелинейный логарифмический двухползунковый селектор периодов с адаптивной гистограммой плотности (`month` / `quarter` / `year`), чипами быстрого перехода по годам, пресетами `7 дн. / 30 дн. / Год / Все`, двумя режимами размещения (`sidebar` в рубрикаторе и горизонтальный `toolbar` над лентой карточек, включая безсайдбарные витрины), настройкой `date_filter` / `date_label` в `datamart_embed` и синхронной серверной фильтрацией `.dm-snapshot` + `ItemList` по `?year=` / `?date_from=` / `?date_to=` для GEO. |
+| **`v0.2.1` · Optional Hybrid RAG & Semantic Knowledge Search (`edw_publisher.knowledge`)** | **Реализовано ✓** | Опциональный онтологический гибридный RAG-контур поверх `PostgreSQL 16` (`Lexical-first` на `tsvector` + `pg_trgm` + локальные эмбеддинги `Qwen3-Embedding-0.6B-ONNX` INT8 / `light` ONNX в выделенном однопроцессном демоне + слияние `Reciprocal Rank Fusion`, автоопределение `pgvector` HNSW с `float16` SIMD-фолбэком): инкрементальный чанкинг типизированных блоков `ContentBlock` со строгой защитой `Zero-Draft-Leak & Zero-PII`, экстрактивная GEO-капсула фактов, публичный поиск `/search/` + модальное окно `⌘K` в шапке сайта и MCP-инструмент `publisher_knowledge_search` (+ векторный поиск смысловых связей в `publisher_semantic_gardener`). |
 
 ### 2. План дальнейшего развития (`v0.2.x` → `v1.0`)
 

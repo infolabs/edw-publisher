@@ -31,6 +31,7 @@ DEFAULTS: dict[str, Any] = {
     "FORM_FIELD_MODEL": None,
     "FORM_SUBMISSION_MODEL": None,
     "REVISION_MODEL": None,
+    "KNOWLEDGE_CHUNK_MODEL": None,
     # Public site.
     "SITE_NAME": "",
     "SITE_URL": "",
@@ -171,6 +172,29 @@ DEFAULTS: dict[str, Any] = {
         "icon_library": "",
         "notes": "",
     },
+    # v0.2.1: Optional Ontology-Grounded Hybrid RAG & Semantic Search (edw_publisher.knowledge).
+    "KNOWLEDGE": {
+        "enabled": False,
+        "mode": "auto",  # auto | hybrid | lexical | off
+        "public_ui": True,
+        "embedding_backend": "http",  # http | local_onnx | none
+        "embedding_preset": "pro",  # pro (Qwen3-Embedding-0.6B INT8, 1024d) | light (multilingual-e5-small INT8, 384d)
+        "embedding_url": "http://127.0.0.1:8915",
+        "embedding_timeout": 1.8,
+        "embedding_model_dir": "",
+        "embedding_model_name": "qwen3-embedding-0.6b-int8",
+        "embedding_dim": 1024,
+        "auto_index_on_save": True,
+        "max_chunk_chars": 1100,
+        "chunk_overlap_chars": 120,
+        "rrf_k": 60,
+        "lexical_weight": 1.0,
+        "vector_weight": 1.15,
+        "min_vector_similarity": 0.30,
+        "max_chunks_per_entity": 2,
+        "rate_limit_per_minute": 60,
+        "query_cache_seconds": 300,
+    },
 }
 
 
@@ -198,4 +222,9 @@ def ai(key: str) -> Any:
 
 def crosspost(key: str | None = None) -> Any:
     cfg = get("CROSSPOST") or {}
+    return cfg if key is None else cfg.get(key)
+
+
+def knowledge(key: str | None = None) -> Any:
+    cfg = get("KNOWLEDGE") or {}
     return cfg if key is None else cfg.get(key)

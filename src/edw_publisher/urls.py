@@ -12,6 +12,7 @@ from .views import (
     block_editor as block_editor_views,
     forms as forms_views,
     gardener as gardener_views,
+    knowledge as knowledge_views,
     polls,
     public,
     studio,
@@ -90,5 +91,10 @@ urlpatterns = [
     # Stage 3 Event-Driven Approvals & Semantic Graph Gardener endpoints.
     path("api/publisher/mcp/approvals/", approvals_views.mcp_approvals, name="mcp-approvals"),
     path("api/publisher/mcp/gardener/", gardener_views.mcp_gardener, name="mcp-gardener"),
+    # v0.2.1 Optional Hybrid RAG & Semantic Knowledge Search endpoints.
+    path("search/", knowledge_views.public_search_page, name="knowledge-search"),
+    path("search.md", knowledge_views.public_search_page, {"as_markdown": True}, name="knowledge-search-md"),
+    path("api/publisher/knowledge/search/", knowledge_views.public_search_api, name="knowledge-search-api"),
+    path("api/publisher/mcp/knowledge/", knowledge_views.mcp_knowledge, name="mcp-knowledge"),
     re_path(r"^(?P<path>.*)$", public.router, name="router"),
 ]

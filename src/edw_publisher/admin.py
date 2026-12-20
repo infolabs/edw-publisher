@@ -1214,17 +1214,24 @@ class BaseLayoutTemplateAdmin(ModernEntityChildAdmin):
 
 
 class BaseSiteSettingsAdmin(admin.ModelAdmin):
-    list_display = ("id", "site_name", "site_url", "mcp_publish_policy", "allow_search_bots", "allow_training_bots")
-    list_editable = ("mcp_publish_policy",)
+    list_display = (
+        "id", "site_name", "site_url", "mcp_publish_policy",
+        "knowledge_search_enabled", "knowledge_mode",
+        "allow_search_bots", "allow_training_bots",
+    )
+    list_editable = ("mcp_publish_policy", "knowledge_search_enabled")
     fieldsets = (
         ("Основные параметры сайта", {
             "fields": ("site_name", "site_url", "canonical_hosts", "organization_json"),
         }),
-        ("Политика ИИ и MCP-агентов", {
-            "fields": ("mcp_publish_policy", "llms_intro", "allow_search_bots", "allow_training_bots", "robots_extra"),
+        ("Политика ИИ, База знаний (Hybrid RAG) и MCP-агенты", {
+            "fields": (
+                "mcp_publish_policy",
+                "knowledge_search_enabled", "knowledge_mode",
+                "llms_intro", "allow_search_bots", "allow_training_bots", "robots_extra",
+            ),
             "description": (
-                "Управление правами MCP-сервиса: «draft_only» — агент создаёт черновики и отдаёт "
-                "подписанную ссылку предпросмотра; «allow_publish» — агент может сразу публиковать статьи и карточки CV."
+                "Управление правами MCP-сервиса и гибридным RAG-поиском (⌘K / /search/ и publisher_knowledge_search)."
             ),
         }),
         ("Счётчики, аналитика и верификация доменов", {
@@ -1876,3 +1883,49 @@ class BaseContentRevisionAdmin(admin.ModelAdmin):
     def reject_staged_revisions(self, request, queryset):
         updated = queryset.filter(state="staged").update(state="rejected")
         self.message_user(request, f"Отклонено теневых ревизий: {updated}.", level=messages.INFO)
+
+
+class BaseKnowledgeChunkAdmin(admin.ModelAdmin):
+    list_display = (
+        "id", "entity_kind", "entity_id", "title", "block_type",
+        "chunk_index", "published_year", "vector_badge", "updated_at",
+    )
+    list_filter = ("entity_kind", "block_type", "embedding_model", "published_year")
+    search_fields = ("=entity_id", "title", "heading_path", "content", "url")
+    readonly_fields = (
+        "entity", "entity_kind", "block_id", "block_type", "chunk_index",
+        "title", "heading_path", "url", "published_year", "term_ids",
+        "key_facts", "content", "content_hash", "embedding_model",
+        "embedding_dim", "updated_at",
+    )
+    exclude = ("search_vector", "embedding_f16")
+    actions = ("rebuild_hybrid_knowledge_index",)
+
+    def has_add_permission(self, request):
+        return False
+
+    @admin.display(description="Вектор ONNX")
+    def vector_badge(self, obj):
+        if obj.embedding_f16 and obj.embedding_dim:
+            return format_html(
+                '<span style="color:#16a34a;font-weight:600;">✓ {}d ({})</span>',
+                obj.embedding_dim,
+                obj.embedding_model or "onnx",
+            )
+        return format_html('<span style="color:#64748b;">FTS only</span>')
+
+    @admin.action(description="Пересобрать весь индекс базы знаний (Hybrid RAG)")
+    def rebuild_hybrid_knowledge_index(self, request, queryset):
+        from .knowledge.indexer import rebuild_knowledge_index
+
+        stats = rebuild_knowledge_index(embed=True, force=False)
+        if stats.get("ok"):
+            self.message_user(
+                request,
+                f"Индекс обновлён: объектов={stats['entities_indexed']}, "
+                f"фрагментов={stats['total_chunks']}, с векторами={stats['vector_ready_chunks']} "
+                f"({stats['elapsed_ms']} мс).",
+                level=messages.SUCCESS,
+            )
+        else:
+            self.message_user(request, f"Ошибка пересборки: {stats.get('error')}", level=messages.ERROR)

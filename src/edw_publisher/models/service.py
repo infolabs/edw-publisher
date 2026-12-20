@@ -4,6 +4,8 @@ AI jobs/traces and telemetry rollups. All abstract, materialised by the site.
 from __future__ import annotations
 
 from django.conf import settings
+from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.search import SearchVectorField
 from django.db import models
 from edw import deferred
 
@@ -52,6 +54,24 @@ class BaseSitePortalSettings(models.Model):
             "Настраиваемое разрешение для MCP-сервиса: «draft_only» — агент создаёт черновики / "
             "отправляет на утверждение с предпросмотром; «allow_publish» — агент может сразу публиковать."
         ),
+    )
+
+    KNOWLEDGE_MODE_CHOICES = (
+        ("auto", "Авто (Гибридный ONNX + PostgreSQL FTS с фолбэком)"),
+        ("lexical", "Только лексический (PostgreSQL FTS + триграммы)"),
+        ("off", "Отключён"),
+    )
+    knowledge_search_enabled = models.BooleanField(
+        "Публичный поиск по базе знаний (⌘K / /search/)",
+        default=True,
+        help_text="Отображает кнопку быстрого поиска (⌘K) в шапке сайта и открывает страницу /search/.",
+    )
+    knowledge_mode = models.CharField(
+        "Режим индекса знаний (Hybrid RAG)",
+        max_length=16,
+        choices=KNOWLEDGE_MODE_CHOICES,
+        default="auto",
+        help_text="«Авто» использует гибридное слияние RRF (векторный ONNX + FTS) и прозрачно переходит на FTS, если эмбеддер выключен.",
     )
 
     class Meta:
@@ -544,3 +564,50 @@ class BaseContentRevision(models.Model, metaclass=deferred.ForeignKeyBuilder):
 
     def __str__(self):
         return f"Rev #{self.revision_number} [{self.state}] ({self.entity_kind} #{self.entity_id})"
+
+
+class BaseKnowledgeChunk(models.Model, metaclass=deferred.ForeignKeyBuilder):
+    """Ontology-grounded RAG chunk indexed in PostgreSQL 16 (FTS + float16/pgvector)."""
+
+    entity = deferred.ForeignKey(
+        "BaseEntity",
+        on_delete=models.CASCADE,
+        related_name="knowledge_chunks",
+        verbose_name="Объект",
+    )
+    entity_kind = models.CharField("Тип объекта", max_length=24, default="page", db_index=True)
+    block_id = models.IntegerField("ID блока", null=True, blank=True, db_index=True)
+    block_type = models.CharField("Тип блока", max_length=40, blank=True, default="header")
+    chunk_index = models.PositiveIntegerField("Индекс фрагмента", default=0)
+
+    title = models.CharField("Заголовок объекта", max_length=300)
+    heading_path = models.CharField("Путь секции", max_length=500, blank=True)
+    url = models.CharField("URL фрагмента", max_length=500, db_index=True)
+    published_year = models.PositiveSmallIntegerField("Год публикации", null=True, blank=True, db_index=True)
+
+    term_ids = models.JSONField("Активные термины EDW", default=list, blank=True)
+    key_facts = models.JSONField("Ключевые факты (GEO)", default=list, blank=True)
+
+    content = models.TextField("Чистый текст фрагмента")
+    content_hash = models.CharField("SHA-256 текста", max_length=64, db_index=True)
+
+    search_vector = SearchVectorField("Полнотекстовый вектор (FTS)", null=True, blank=True)
+
+    embedding_model = models.CharField("Модель эмбеддингов", max_length=80, blank=True, db_index=True)
+    embedding_dim = models.PositiveSmallIntegerField("Размерность вектора", default=0)
+    embedding_f16 = models.BinaryField("Вектор L2 float16", null=True, blank=True)
+
+    updated_at = models.DateTimeField("Обновлён", auto_now=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("entity_id", "chunk_index", "id")
+        verbose_name = "Фрагмент базы знаний (RAG)"
+        verbose_name_plural = "База знаний (RAG-индекс)"
+        indexes = [
+            GinIndex(fields=["search_vector"], name="%(app_label)s_kb_fts_gin"),
+        ]
+
+    def __str__(self):
+        sec = f" · {self.heading_path}" if self.heading_path else ""
+        return f"[{self.entity_kind} #{self.entity_id}] {self.title}{sec} (#{self.chunk_index})"

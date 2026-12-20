@@ -1,4 +1,4 @@
-# EDW Publisher (`0.2.0`)
+# EDW Publisher (`0.2.1`)
 
 🌐 **English** | **[Русский (README.ru.md)](README.ru.md)**
 
@@ -9,7 +9,7 @@ Where traditional CMS platforms treat pages and articles as isolated HTML docume
 1. **Typed Zero-`N+1` Content Blocks, Visual 24-Block Admin Editor & Sandboxed Templates** — 24 validated JSON `ContentBlock` types (including a built-in **visual block editor for all 24 block types** in Django Admin with WYSIWYG formatting, integrated `django-filer` media library picker & uploader, DataMart/Form/Poll selectors, and raw-JSON toggle; `nh3`-sanitized rich text, batch-resolved `data-entity-ref` links that automatically unlink unpublished targets, responsive composite sections `feature_cards` / `comparison_table` / `step_timeline` / `doc_links`, native HTML5 `video` showcase with `9:16` / `16:9` layouts and clickable chapters, embedded `DataMart` facets, KPIs, FAQs, quotes, polls, forms, and structured CV sections) paired with file-based or sandboxed DB `LayoutTemplate` routing (`template_sandbox.py`) and signed live previews.
 2. **Newsroom FSM, Expert/Team Profiles & Privacy-First Forms** — a 3-tier editorial state machine (`draft → on_editing → on_approval → published` + `archived`, `EditorialEvent` audit trail, ad-marking `erid` compliance), first-class `Person` entities (authors, speakers, AI agents, and print-ready A4 CV pages with automatic WebP square derivatives), zero-PII HMAC polls, and a built-in Form Designer protected by **WebCrypto SHA-256 Micro-Proof-of-Work** anti-spam without third-party tracking cookies by default.
 3. **First-Class GEO (Generative Engine Optimization) & Multi-Channel Syndication** — every published page, article, and person profile automatically exposes a deterministic Markdown mirror (`*.md` and `Accept: text/markdown` with `Vary: Accept`), `/llms.txt` and `/llms-full.txt` indexes, a unified `Schema.org @graph` JSON-LD payload, SSR `.dm-snapshot` + `ItemList` HTML inside React 18 DataMarts, a `0..100` GEO Readiness Auditor, RSS/Yandex News/Dzen/Google News feeds, and a transactional two-way **`Site ⇄ VK / MAX`** outbox with anti-echo webhook protection.
-4. **Local System-One AI Pre-Tagging & Governed MCP Editorial Studio** — compiles the live `django-edw` term tree into structured System-One classification tasks (`XOR → single choice`, `OR → multi-label`, `quality → score`) executable via local ONNX/HTTP sidecars or outbound pull-workers (`edw-publisher-ai-worker`, zero inbound GPU ports), records teacher-student distillation traces (`AIDecisionTrace`), routes optimal layouts via `semantic_similar(mode="routing")`, and extends `edw-mcp` with **35 `publisher_*` MCP tools** (46 tools combined with `django-edw`, sliceable via role-scoped `EDW_MCP_PROFILE=full|webmaster|journalist|analyst`) plus the interactive **`EDW Publisher Studio` MCP App (`ui://edw-publisher/studio.html`)**, multimodal Desktop/Mobile WebP snapshots (`publisher_visual_snapshot`), granular single-block surgery, `ContentRevision` shadow drafts with 1-tap `/editorial/review/<token>/` messenger approval cards, semantic `<a data-entity-ref>` auto-linking (`publisher_semantic_gardener`), navigation tree management, and deterministic preflight QA governed at runtime by `draft_only` / `allow_publish`.
+4. **Local System-One AI Pre-Tagging, Optional Hybrid RAG Search & Governed MCP Editorial Studio** — compiles the live `django-edw` term tree into structured System-One classification tasks (`XOR → single choice`, `OR → multi-label`, `quality → score`) executable via local ONNX/HTTP sidecars or outbound pull-workers (`edw-publisher-ai-worker`, zero inbound GPU ports), records teacher-student distillation traces (`AIDecisionTrace`), routes optimal layouts via `semantic_similar(mode="routing")`, provides an **optional ontology-grounded Hybrid RAG engine (`edw_publisher.knowledge`)** (`PostgreSQL 16 FTS + pg_trgm` + local `Qwen3-Embedding-0.6B-ONNX` INT8 / `light` ONNX embeddings + `Reciprocal Rank Fusion` powering both public `⌘K` / `/search/` site search and agentic retrieval), and extends `edw-mcp` with **36 `publisher_*` MCP tools** (47 tools combined with `django-edw`, sliceable via role-scoped `EDW_MCP_PROFILE=full|webmaster|journalist|analyst`) plus the interactive **`EDW Publisher Studio` MCP App (`ui://edw-publisher/studio.html`)**, multimodal Desktop/Mobile WebP snapshots (`publisher_visual_snapshot`), granular single-block surgery, `ContentRevision` shadow drafts with 1-tap `/editorial/review/<token>/` messenger approval cards, semantic `<a data-entity-ref>` auto-linking (`publisher_semantic_gardener`), navigation tree management, and deterministic preflight QA governed at runtime by `draft_only` / `allow_publish`.
 
 ---
 
@@ -46,18 +46,18 @@ flowchart LR
         TAX --> DM
     end
 
-    subgraph Pub["edw-publisher 0.2.0"]
+    subgraph Pub["edw-publisher 0.2.1"]
         BLK["24 Typed ContentBlocks\nnh3 Sanitizer · Batch Entity-Ref"]
         FSM["Editorial FSM & Revisions\nJournalist · Editor · Chief · Shadow Drafts"]
         FRM["Form Designer & Polls\nWebCrypto SHA-256 Micro-PoW"]
-        AI["System-One AI & Pull-Worker\nPre-Tagging · Routing · Distillation"]
+        AI["System-One AI + Hybrid RAG\nLaya S1 · Qwen3-Embedding ONNX · RRF"]
     end
 
     subgraph Out["Human, Search, Social & AI Consumers"]
-        WEB["SSR Web + React 18 DataMarts\n+ Sandboxed DB Templates"]
+        WEB["SSR Web + React 18 DataMarts\n+ Hybrid Search ⌘K / /search/"]
         GEO["Native GEO & SEO\nllms.txt · *.md · Schema.org @graph · OG"]
         SYN["Syndication & Outbox\nRSS · Yandex/Dzen · Google News · VK/MAX"]
-        MCP["edw-mcp + MCP App Studio\n35 publisher_* + 11 edw_* Tools"]
+        MCP["edw-mcp + MCP App Studio\n36 publisher_* + 11 edw_* Tools"]
     end
 
     ENT --> BLK & FSM & FRM & AI
@@ -184,7 +184,7 @@ edw-publisher-ai-worker \
 |---|---|
 | **Installation, Concrete Model Wiring & Settings (`EDW_PUBLISHER`)** | [INSTALL.md](INSTALL.md) |
 | **Open-Source & 1C-Bitrix Comparison, 16-Point Matrix, SWOT & Applicability (EN / RU)** | [docs/en/swot-and-applicability.md](docs/en/swot-and-applicability.md) · [docs/ru/swot-and-applicability.md](docs/ru/swot-and-applicability.md) |
-| **24 ContentBlock JSON Schemas & 35 `publisher_*` MCP Tools Reference** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
+| **24 ContentBlock JSON Schemas & 36 `publisher_*` MCP Tools Reference** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
 | **Underlying Semantic MDM & Faceted DataMart Core (`django-edw 0.2.0`)** | [github.com/infolabs/django-edw](https://github.com/infolabs/django-edw) |
 
 ---
@@ -193,7 +193,7 @@ edw-publisher-ai-worker \
 
 `edw-publisher`'s guiding architectural principle is **not to rebuild heavy pixel-canvas builders inside Django Admin, but to pair schema-strict visual Admin cards for all 24 `ContentBlock` types with a "Conversational Page Studio"** (natural-language section assembly over MCP, live multimodal viewport preview, and 1-click approval with guaranteed `100/100` GEO Readiness).
 
-### 1. Shipped in `0.1.x` – `0.2.0` (In Production ✓)
+### 1. Shipped in `0.1.x` – `0.2.1` (In Production ✓)
 
 | Milestone | Status | Delivered Capabilities in `edw-publisher` |
 |---|---|---|
@@ -202,6 +202,7 @@ edw-publisher-ai-worker \
 | **`Stage 3` · Event-Driven Approvals & Semantic Graph Gardener** | **Shipped ✓** | Signed 1-tap `/editorial/review/<token>/` approval cards pushed to HMAC Webhooks / Telegram / MAX (`publisher_manage_approvals`), role-scoped `EDW_MCP_PROFILE` (`full` / `webmaster` / `journalist` / `analyst`, `46` tools + `initialize.instructions`), zero-inbound-port `PullWorkerBackend`, and governed `<a data-entity-ref>` auto-linking with cross-page fact-drift checks (`publisher_semantic_gardener`). |
 | **`Stage C` · Local `System-One` Triage & Agent Co-Processor** | **Shipped ✓** | WebCrypto SHA-256 Micro-PoW + two-threshold local `S1` Soft Quarantine & open-world `noul` form routing, 1-click Admin Active Learning into `AIDecisionTrace`, streaming Zero-PII `Laya S1` distillation on information from open-source online media (`94.7%` choice accuracy, `ECE = 0.0128`, `F1 = 1.000` form anti-spam on `0 MB` GPU-VRAM CPU ONNX), batch `publisher_s1_classify` MCP co-processor, dry-run form simulator, and `S1` `erid` preflight checks. |
 | **`v0.2` · Temporal Range Facet & Chronological DataMart Navigation** | **Shipped ✓** | Non-linear logarithmic dual-thumb period selector with adaptive density histogram (`month` / `quarter` / `year`), 1-click year pills, `7 d. / 30 d. / Year / All` presets, dual layout modes (`sidebar` inside rubricators & horizontal `toolbar` above cards, including sidebarless `DataMart`s), `date_filter` / `date_label` options on `datamart_embed`, and synchronized server-side `.dm-snapshot` + `ItemList` filtering on `?year=` / `?date_from=` / `?date_to=` for GEO crawlers. |
+| **`v0.2.1` · Optional Hybrid RAG & Semantic Knowledge Search (`edw_publisher.knowledge`)** | **Shipped ✓** | Optional ontology-grounded Hybrid RAG engine over `PostgreSQL 16` (`Lexical-first` `tsvector` + `pg_trgm` + local `Qwen3-Embedding-0.6B-ONNX` INT8 / `light` ONNX embeddings in a single shared daemon + `Reciprocal Rank Fusion`, auto-detecting `pgvector` HNSW with a zero-extension `float16` SIMD fallback): incremental `ContentBlock` chunking with strict `Zero-Draft-Leak & Zero-PII` filtering, extractive GEO fact capsules, public `/search/` + `⌘K` header modal search, and the `publisher_knowledge_search` MCP tool (+ dense vector link discovery in `publisher_semantic_gardener`). |
 
 ### 2. Product Roadmap (`v0.2.x` → `v1.0`)
 
