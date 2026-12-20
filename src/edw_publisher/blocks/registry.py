@@ -377,7 +377,11 @@ register(BlockType(
     media_ids=lambda d: [d["file_id"]], shape_terms=("has-figure",),
 ))
 register(BlockType(
-    "gallery", "Галерея", {"title": _str(255), "items": _list(_MEDIA_ITEM, required=True)},
+    "gallery", "Галерея", {
+        "title": _str(255),
+        "layout": _choice(("showcase", "grid"), "showcase"),
+        "items": _list(_MEDIA_ITEM, required=True),
+    },
     to_text=lambda d: "\n".join(i["caption"] for i in d["items"] if i.get("caption")),
     media_ids=lambda d: [i["file_id"] for i in d["items"]], shape_terms=("has-gallery",),
 ))

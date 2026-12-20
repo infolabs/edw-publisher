@@ -1,5 +1,8 @@
-{% load publisher_tags %}{% with f=files|file_of:data.file_id %}{% if f %}
-<figure class="blk blk-figure blk-figure--{{ data.align|default:'center' }}">
-  <img src="{{ f|thumb_url:'1600x1200' }}" alt="{{ data.alt|default:data.caption|default:'' }}" loading="{% if block.index < 2 %}eager{% else %}lazy{% endif %}"{% if f.width %} width="{{ f.width }}" height="{{ f.height }}"{% endif %}>
-  {% if data.caption or data.author %}<figcaption>{{ data.caption }}{% if data.caption and data.author %} / {% endif %}{% if data.author %}Фото: {{ data.author }}{% endif %}</figcaption>{% endif %}
+{% load publisher_tags %}{% with f=files|file_of:data.file_id clean_cap=data.caption|clean_media_caption clean_alt=data.alt|clean_media_caption %}{% if f %}
+<figure class="blk blk-figure edw-figure blk-figure--{{ data.align|default:'center' }}">
+  <a class="blk-figure__media edw-lightbox-trigger" href="{{ f.url }}" data-edw-lightbox="entity-figures" data-full-src="{{ f.url }}" data-thumb-src="{{ f|thumb_url:'320x240' }}" data-caption="{{ clean_cap }}" data-author="{{ data.author|default:'' }}" data-alt="{{ clean_alt|default:clean_cap|default:'' }}" aria-label="Увеличить изображение{% if clean_cap %}: {{ clean_cap }}{% endif %}">
+    <img src="{{ f|thumb_url:'1600x1200' }}" alt="{{ clean_alt|default:clean_cap|default:'' }}" loading="{% if block.index < 2 %}eager{% else %}lazy{% endif %}"{% if f.width %} width="{{ f.width }}" height="{{ f.height }}"{% endif %}>
+    <span class="edw-figure__zoom" aria-hidden="true">⤢</span>
+  </a>
+  {% if clean_cap or data.author %}<figcaption>{{ clean_cap }}{% if clean_cap and data.author %} / {% endif %}{% if data.author %}Фото: {{ data.author }}{% endif %}</figcaption>{% endif %}
 </figure>{% endif %}{% endwith %}

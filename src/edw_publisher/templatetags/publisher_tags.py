@@ -382,6 +382,87 @@ def thumb_url(f, size="800x600"):
 
 
 @register.filter
+def clean_media_caption(value):
+    """Suppress technical camera filenames, Elementor %postname% placeholders, and hash captions."""
+    import re
+
+    txt = " ".join(str(value or "").split()).strip()
+    if not txt:
+        return ""
+    low = txt.lower()
+    if "% postname%" in low or "%postname%" in low:
+        return ""
+    if re.match(r"^(?:снимок экрана|screenshot)\b", low):
+        return ""
+    if re.search(r"\.(?:jpe?g|png|webp|gif|bmp|tiff?|svg)(?:__.*)?$", low):
+        return ""
+    if re.match(r"^(?:img|dsc|dscn|photo|image|pic|frame|mycollages|whatsapp|viber|telegram)[-_ ]?\d", low):
+        return ""
+    if re.match(r"^\d+(?:[-x_]\d+)*$", low):
+        return ""
+    if " " not in txt and not re.search(r"[а-яёА-ЯЁ]", txt):
+        return ""
+    if not re.search(r"[a-zA-Zа-яёА-ЯЁ]", txt):
+        return ""
+    return txt
+
+
+@register.simple_tag
+def resolve_gallery_items(data, files):
+    """Hydrate valid gallery items with stage/thumb URLs, orientation, and smart fit hints."""
+    raw_items = (data or {}).get("items") or []
+    resolved = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        f = file_of(files, raw.get("file_id"))
+        if not f:
+            continue
+        try:
+            full_u = f.url
+        except Exception:
+            full_u = ""
+        if not full_u:
+            continue
+        w = int(getattr(f, "width", 0) or 0)
+        h = int(getattr(f, "height", 0) or 0)
+        if w > 0 and h > 0:
+            ratio = w / float(h)
+            if ratio >= 1.65:
+                orientation = "wide"
+                fit = "contain"
+            elif ratio < 1.20:
+                orientation = "portrait" if h > w * 1.05 else "square"
+                fit = "contain"
+            else:
+                orientation = "landscape"
+                fit = "cover"
+        else:
+            orientation = "landscape"
+            fit = "contain"
+        cap = clean_media_caption(raw.get("caption"))
+        author = " ".join(str(raw.get("author") or "").split()).strip()
+        alt = clean_media_caption(raw.get("alt")) or cap
+        idx = len(resolved)
+        resolved.append({
+            "idx": idx,
+            "index": idx + 1,
+            "file": f,
+            "full_url": full_u,
+            "stage_url": thumb_url(f, "1600x1200") or full_u,
+            "thumb_url": thumb_url(f, "320x240") or full_u,
+            "width": w,
+            "height": h,
+            "orientation": orientation,
+            "fit": fit,
+            "caption": cap,
+            "author": author,
+            "alt": alt,
+        })
+    return resolved
+
+
+@register.filter
 def pretty_size(num):
     try:
         num = float(num)

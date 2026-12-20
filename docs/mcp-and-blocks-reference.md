@@ -15,7 +15,7 @@ Before rendering, `edw_publisher.blocks.loader` batch-resolves all referenced `d
 | 1 | `rich_text` | Sanitized HTML prose & trusted embeds | `{"html"*: str}` (`nh3`-sanitized; only `rutube`, `vk_video`, `youtube`, `yandex_maps` iframes allowed; supports `<a data-entity-ref="ID">` and `data-open-form="slug"`) | Clean HTML-to-Markdown conversion |
 | 2 | `markdown` | Native Markdown prose | `{"text"*: str}` | Emitted verbatim in `*.md` mirrors |
 | 3 | `figure` | Single image with caption & alignment | `{"file_id"*: int, "caption": str, "author": str, "alt": str, "align": "wide"\|"center"\|"left"\|"right"}` | Italicized caption + `has-figure` shape term |
-| 4 | `gallery` | Multi-image media gallery | `{"title": str, "items"*: [{"file_id"*: int, "caption": str, "author": str, "alt": str}]}` | Captions list + `has-gallery` shape term |
+| 4 | `gallery` | Universal editorial media gallery (Stage + Filmstrip / Smart Grid + Fullscreen Lightbox) | `{"title": str, "layout": "showcase"\|"grid", "items"*: [{"file_id"*: int, "caption": str, "author": str, "alt": str}]}` | Captions list + `has-gallery` shape term |
 | 5 | `file_attachments` | Downloadable documents (`django-filer`) | `{"title": str, "items"*: [{"file_id"*: int, "title": str, "description": str}]}` | Bulleted attachment list + `has-attachments` |
 | 6 | `embed` | Validated video or map widget | `{"provider": "rutube"\|"vk_video"\|"youtube"\|"yandex_maps", "url"*: str, "title": str, "caption": str}` | `[title](url)` link + `has-video` |
 | 7 | `metrics_kpi` | Key performance indicator cards (up to 12) | `{"title": str, "items"*: [{"value"*: str, "unit": str, "label"*: str, "note": str}]}` | `- **label:** value unit` + `has-metrics-kpi` |

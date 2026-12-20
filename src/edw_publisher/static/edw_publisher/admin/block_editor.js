@@ -215,7 +215,7 @@
       case 'figure':
         return { file_id: prev.file_id || null, align: prev.align || 'wide', caption: prev.caption || '', alt: prev.alt || '', author: prev.author || '' };
       case 'gallery':
-        return { title: prev.title || '', items: Array.isArray(prev.items) ? prev.items : [] };
+        return { title: prev.title || '', layout: prev.layout || 'showcase', items: Array.isArray(prev.items) ? prev.items : [] };
       case 'file_attachments':
         return { title: prev.title || '', items: Array.isArray(prev.items) ? prev.items : [] };
       case 'embed':
@@ -1224,7 +1224,11 @@
 
       case 'gallery': {
         if (!Array.isArray(data.items)) data.items = [];
-        grid.appendChild(makeField('Заголовок фотогалереи', makeTextInput(data.title, (v) => { data.title = v; commit(); }, 'Фоторепортаж / Интерфейсы системы'), { col: 8 }));
+        grid.appendChild(makeField('Заголовок фотогалереи', makeTextInput(data.title, (v) => { data.title = v; commit(); }, 'Фоторепортаж / Интерфейсы системы'), { col: 5 }));
+        grid.appendChild(makeField('Режим отображения по умолчанию', makeSelect(data.layout || 'showcase', [
+          ['showcase', 'Слайдер с лентой миниатюр (рекомендуется)'],
+          ['grid', 'Адаптивная плитка с лайтбоксом'],
+        ], (v) => { data.layout = v; commit(); }), { col: 4 }));
         const quickMultiBtn = el('button', {
           type: 'button',
           className: 'edwbe-btn is-primary',
@@ -1237,8 +1241,8 @@
               rebuildGalleryList();
             },
           }),
-        }, '📁 Быстро добавить кадр из медиатеки');
-        grid.appendChild(el('div', { className: 'edwbe-col-4' }, [quickMultiBtn]));
+        }, '📁 Добавить кадр');
+        grid.appendChild(el('div', { className: 'edwbe-col-3' }, [quickMultiBtn]));
         const holder = el('div', { className: 'edwbe-col-12' });
         function rebuildGalleryList() {
           holder.innerHTML = '';

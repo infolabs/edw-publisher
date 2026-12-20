@@ -62,6 +62,37 @@ def clean_wp_title(raw: str) -> str:
     return typograph_text(txt)[:250]
 
 
+_JUNK_MEDIA_CAPTION_RE = re.compile(
+    r"^(?:"
+    r".*% ?postname ?%.*"
+    r"|снимок экрана\b.*"
+    r"|screenshot\b.*"
+    r"|.*\.(?:jpe?g|png|webp|gif|bmp|tiff?|svg)(?:__.*)?$"
+    r"|(?:img|dsc|dscn|photo|image|pic|frame|mycollages|whatsapp|viber|telegram)[-_ ]?\d.*"
+    r"|\d+(?:[-x_]\d+)*"
+    r")$",
+    re.I,
+)
+
+
+def clean_media_caption_text(raw: str | None) -> str:
+    """Return human-readable image caption/alt, suppressing WP filename/hash artifacts."""
+    txt = html.unescape(raw or "")
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = " ".join(txt.split()).strip()
+    if not txt:
+        return ""
+    if _JUNK_MEDIA_CAPTION_RE.match(txt):
+        return ""
+    # Single token without spaces and without Cyrillic letters (e.g. VK/MD5 hashes)
+    if " " not in txt and not re.search(r"[а-яёА-ЯЁ]", txt):
+        return ""
+    # Pure punctuation / emoji without any letters
+    if not re.search(r"[a-zA-Zа-яёА-ЯЁ]", txt):
+        return ""
+    return typograph_text(txt)[:300]
+
+
 def strip_wp_thumb_suffix(url: str) -> str:
     """Turn ``.../photo-800x533.png`` into ``.../photo.png`` to probe original full-res asset."""
     return _WP_THUMB_SUFFIX_RE.sub(r"\2", url)
@@ -430,7 +461,7 @@ def decompile_wordpress_html(
         src = attrs.get("data-src") or attrs.get("data-lazy-src") or attrs.get("src") or ""
         if not src or src.startswith("data:") or "emoji" in src.lower() or src.lower().endswith(".svg"):
             return ""
-        alt = clean_wp_title(attrs.get("alt") or "")
+        alt = clean_media_caption_text(attrs.get("alt") or "")
         if media_importer is not None:
             imp = media_importer.import_url(src, title=alt, register_redirect_cb=register_file_redirect_cb)
             if imp is not None and imp[1]:

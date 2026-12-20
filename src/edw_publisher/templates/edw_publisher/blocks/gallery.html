@@ -1,12 +1,70 @@
-{% load publisher_tags %}
-<figure class="blk blk-gallery">
-  {% if data.title %}<figcaption class="blk-gallery__title">{{ data.title }}</figcaption>{% endif %}
-  <div class="blk-gallery__track">
-  {% for it in data.items %}{% with f=files|file_of:it.file_id %}{% if f %}
-    <a class="blk-gallery__item" href="{{ f.url }}" target="_blank" rel="noopener">
-      <img src="{{ f|thumb_url:'800x600' }}" alt="{{ it.alt|default:it.caption|default:'' }}" loading="lazy">
-      {% if it.caption %}<span>{{ it.caption }}</span>{% endif %}
+{% load publisher_tags %}{% resolve_gallery_items data files as gallery_items %}{% if gallery_items %}{% with first=gallery_items.0 total=gallery_items|length view_mode=data.layout|default:'showcase' %}
+<figure class="blk blk-gallery edw-gallery" data-edw-gallery data-gallery-id="gal-{{ block.id|default:'0' }}" data-gallery-view="{% if total == 1 %}showcase{% else %}{{ view_mode }}{% endif %}" data-gallery-count="{{ total }}">
+  <div class="edw-gallery__head">
+    <div class="edw-gallery__heading">
+      {% if data.title %}<figcaption class="blk-gallery__title edw-gallery__title">{{ data.title }}</figcaption>{% endif %}
+      <span class="edw-gallery__badge">{{ total }}&nbsp;фото</span>
+    </div>
+    <div class="edw-gallery__controls" role="toolbar" aria-label="Управление фотогалереей">
+      {% if total > 1 %}
+      <div class="edw-gallery__modes">
+        <button type="button" class="edw-gallery__mode-btn{% if view_mode != 'grid' %} is-active{% endif %}" data-gallery-set-view="showcase" aria-pressed="{% if view_mode != 'grid' %}true{% else %}false{% endif %}">Слайдер</button>
+        <button type="button" class="edw-gallery__mode-btn{% if view_mode == 'grid' %} is-active{% endif %}" data-gallery-set-view="grid" aria-pressed="{% if view_mode == 'grid' %}true{% else %}false{% endif %}">Плитка</button>
+      </div>
+      {% endif %}
+      <button type="button" class="edw-gallery__expand-btn" data-gallery-open-lightbox title="Открыть галерею во весь экран" aria-label="Открыть галерею во весь экран">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+        <span class="edw-gallery__expand-lbl">Во весь экран</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="edw-gallery__showcase">
+    <div class="edw-gallery__stage" data-gallery-stage tabindex="0" aria-label="{{ data.title|default:'Фотогалерея' }}">
+      <div class="edw-gallery__backdrop" data-gallery-backdrop style="background-image:url('{{ first.thumb_url }}')" aria-hidden="true"></div>
+      {% if total > 1 %}
+      <div class="edw-gallery__counter" data-gallery-counter aria-live="polite">1 / {{ total }}</div>
+      {% endif %}
+      <button type="button" class="edw-gallery__stage-trigger" data-gallery-open-lightbox aria-label="Увеличить изображение">
+        <img class="edw-gallery__stage-img" data-gallery-stage-img src="{{ first.stage_url }}" alt="{{ first.alt|default:data.title|default:'Фото 1' }}" loading="{% if block.index < 2 %}eager{% else %}lazy{% endif %}"{% if first.width %} width="{{ first.width }}" height="{{ first.height }}"{% endif %}>
+        <span class="edw-gallery__zoom-pill" aria-hidden="true">⤢ Увеличить</span>
+      </button>
+      {% if total > 1 %}
+      <button type="button" class="edw-gallery__nav edw-gallery__nav--prev" data-gallery-prev aria-label="Предыдущее фото">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+      <button type="button" class="edw-gallery__nav edw-gallery__nav--next" data-gallery-next aria-label="Следующее фото">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </button>
+      {% endif %}
+    </div>
+
+    <div class="edw-gallery__caption-bar" data-gallery-caption-bar{% if not first.caption and not first.author %} hidden{% endif %}>
+      <span class="edw-gallery__caption-text" data-gallery-caption>{{ first.caption }}</span>
+      <span class="edw-gallery__caption-author" data-gallery-author>{% if first.author %}Фото: {{ first.author }}{% endif %}</span>
+    </div>
+
+    {% if total > 1 %}
+    <div class="edw-gallery__filmstrip" data-gallery-filmstrip role="tablist" aria-label="Миниатюры кадров">
+      {% for it in gallery_items %}
+      <a class="edw-gallery__thumb{% if forloop.first %} is-active{% endif %}" href="{{ it.full_url }}" data-gallery-thumb="{{ it.idx }}" data-fit="{{ it.fit }}" role="tab" aria-selected="{% if forloop.first %}true{% else %}false{% endif %}" aria-label="Кадр {{ it.index }} из {{ total }}">
+        <img src="{{ it.thumb_url }}" alt="" loading="lazy">
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="blk-gallery__track edw-gallery__track">
+    {% for it in gallery_items %}
+    <a class="blk-gallery__item edw-gallery__item" href="{{ it.full_url }}" data-edw-gallery-item="{{ it.idx }}" data-full-src="{{ it.full_url }}" data-stage-src="{{ it.stage_url }}" data-thumb-src="{{ it.thumb_url }}" data-caption="{{ it.caption }}" data-author="{{ it.author }}" data-alt="{{ it.alt|default:data.title|default:'' }}" data-fit="{{ it.fit }}" data-orientation="{{ it.orientation }}" data-width="{{ it.width }}" data-height="{{ it.height }}">
+      <span class="edw-gallery__item-frame">
+        <img src="{{ it.stage_url }}" alt="{{ it.alt|default:data.title|default:'' }}" loading="lazy"{% if it.width %} width="{{ it.width }}" height="{{ it.height }}"{% endif %}>
+        <span class="edw-gallery__item-zoom" aria-hidden="true">⤢</span>
+      </span>
+      {% if it.caption or it.author %}<span class="edw-gallery__item-caption">{{ it.caption }}{% if it.caption and it.author %} · {% endif %}{% if it.author %}Фото: {{ it.author }}{% endif %}</span>{% endif %}
     </a>
-  {% endif %}{% endwith %}{% endfor %}
+    {% endfor %}
   </div>
 </figure>
+{% endwith %}{% endif %}
