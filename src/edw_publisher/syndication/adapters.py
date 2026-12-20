@@ -36,8 +36,15 @@ def register_feed_adapter(cls):
     return cls
 
 
+_ADAPTER_ALIASES: dict[str, str] = {
+    "rss2": "rss2_media",
+    "rss": "rss2_media",
+}
+
+
 def get_adapter(key: str) -> "FeedAdapter":
-    return _ADAPTERS[key]()
+    resolved = _ADAPTER_ALIASES.get(key, key)
+    return _ADAPTERS[resolved]()
 
 
 def adapter_choices():
