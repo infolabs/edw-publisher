@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "FORM_SUBMISSION_MODEL": None,
     "REVISION_MODEL": None,
     "KNOWLEDGE_CHUNK_MODEL": None,
+    "LEGACY_REDIRECT_MODEL": None,
     # Public site.
     "SITE_NAME": "",
     "SITE_URL": "",

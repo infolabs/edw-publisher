@@ -697,3 +697,111 @@ class BaseKnowledgeChunk(models.Model, metaclass=deferred.ForeignKeyBuilder):
     def __str__(self):
         sec = f" · {self.heading_path}" if self.heading_path else ""
         return f"[{self.entity_kind} #{self.entity_id}] {self.title}{sec} (#{self.chunk_index})"
+
+
+class BaseLegacyRedirect(models.Model, metaclass=deferred.ForeignKeyBuilder):
+    """Many-to-one legacy URL & media redirect registry bound to live EDW Entities or Filer files.
+
+    Inspired by legacy Alder ``Redirect`` + ``redirect-url`` patterns, upgraded with direct
+    polymorphic ``Entity`` / ``filer.File`` foreign keys so subsequent page renames or moves
+    resolve in a single 301 hop without redirect chains.
+    """
+
+    STATUS_CHOICES = (
+        (301, "301 Постоянный редирект"),
+        (302, "302 Временный редирект"),
+        (410, "410 Удалено навсегда (Gone)"),
+    )
+
+    old_path = models.CharField("Старый путь (URL)", max_length=500, unique=True, db_index=True)
+    legacy_source_id = models.CharField(
+        "Внешний ID источника",
+        max_length=80,
+        blank=True,
+        db_index=True,
+        help_text="Например wp:post:10536 или wp:page:6228 для редиректов /?p=<id>.",
+    )
+    target_entity = deferred.ForeignKey(
+        "BaseEntity",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="legacy_redirects",
+        verbose_name="Целевой объект EDW",
+    )
+    target_file = models.ForeignKey(
+        "filer.File",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Целевой файл Filer",
+    )
+    target_url = models.CharField("Прямой целевой URL (резерв)", max_length=500, blank=True)
+    http_status = models.PositiveSmallIntegerField("HTTP-статус", choices=STATUS_CHOICES, default=301)
+    is_active = models.BooleanField("Активен", default=True, db_index=True)
+    note = models.CharField("Примечание", max_length=200, blank=True)
+    hits_count = models.PositiveIntegerField("Переходов", default=0)
+    updated_at = models.DateTimeField("Обновлён", auto_now=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("old_path",)
+        verbose_name = "Исторический редирект (Legacy URL)"
+        verbose_name_plural = "Исторические редиректы (Legacy URL)"
+
+    def __str__(self):
+        dest = self.resolve_destination() or (self.target_url or "—")
+        return f"{self.old_path} → {dest} [{self.http_status}]"
+
+    @staticmethod
+    def normalize_old_path(raw: str) -> str:
+        s = (raw or "").strip()
+        if not s:
+            return "/"
+        if "://" in s:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(s)
+            s = parsed.path or "/"
+        else:
+            s = s.split("?", 1)[0].split("#", 1)[0]
+        return "/" + s.lstrip("/")
+
+    def clean(self):
+        super().clean()
+        self.old_path = self.normalize_old_path(self.old_path)
+
+    def save(self, *args, **kwargs):
+        self.old_path = self.normalize_old_path(self.old_path)
+        super().save(*args, **kwargs)
+
+    def resolve_destination(self) -> str | None:
+        if self.http_status == 410:
+            return None
+        if self.target_entity_id:
+            ent = self.target_entity
+            if ent is not None and getattr(ent, "active", True):
+                # Respect publication/page/person live status
+                if hasattr(ent, "status") and getattr(ent, "status", "published") != "published":
+                    pass
+                elif hasattr(ent, "is_published") and not getattr(ent, "is_published", True):
+                    pass
+                else:
+                    for attr in ("get_absolute_url", "get_detail_url"):
+                        fn = getattr(ent, attr, None)
+                        if callable(fn):
+                            url = fn()
+                            if url:
+                                return url
+                    if getattr(ent, "path", ""):
+                        return ent.path
+        if self.target_file_id and self.target_file is not None:
+            try:
+                if self.target_file.url:
+                    return self.target_file.url
+            except Exception:
+                pass
+        if self.target_url:
+            return self.target_url
+        return None

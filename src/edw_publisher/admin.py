@@ -2499,3 +2499,29 @@ class BaseKnowledgeChunkAdmin(admin.ModelAdmin):
             )
         else:
             self.message_user(request, f"Ошибка пересборки: {stats.get('error')}", level=messages.ERROR)
+
+
+class BaseLegacyRedirectAdmin(admin.ModelAdmin):
+    list_display = (
+        "old_path",
+        "destination_col",
+        "http_status",
+        "legacy_source_id",
+        "is_active",
+        "hits_count",
+        "updated_at",
+    )
+    list_filter = ("is_active", "http_status")
+    search_fields = ("old_path", "legacy_source_id", "target_url", "note")
+    raw_id_fields = ("target_entity", "target_file")
+    readonly_fields = ("hits_count", "updated_at")
+    list_per_page = 50
+
+    @admin.display(description="Целевой URL")
+    def destination_col(self, obj):
+        if obj.http_status == 410:
+            return format_html('<span style="color:#dc2626;font-weight:600;">410 Gone</span>')
+        dest = obj.resolve_destination()
+        if not dest:
+            return format_html('<span style="color:#94a3b8;">—</span>')
+        return format_html('<a href="{}" target="_blank" rel="noopener"><code>{}</code> ↗</a>', dest, dest)

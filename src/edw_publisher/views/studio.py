@@ -1521,6 +1521,11 @@ def manage_navigation(request: HttpRequest) -> JsonResponse:
             elif action in ("update", "reparent"):
                 _, pg = _resolve_target_entity({"page_id": body.get("page_id"), "path": body.get("path")})
                 old_path = pg.path
+                descendant_old_paths = (
+                    {d.pk: d.path for d in Page.objects.filter(path__startswith=old_path).exclude(pk=pg.pk)}
+                    if old_path and old_path != "/"
+                    else {}
+                )
                 for fld in ("menu_title", "in_navigation", "in_sitemaps", "position", "slug"):
                     if fld in body:
                         setattr(pg, fld, body[fld])
@@ -1536,8 +1541,32 @@ def manage_navigation(request: HttpRequest) -> JsonResponse:
                     pg.legacy_url = old_path
                 pg.full_clean()
                 pg.save()
-                if Pub is not None and old_path != pg.path:
-                    Pub.objects.filter(section_path=old_path).update(section_path=pg.path)
+                if old_path and old_path != pg.path:
+                    if Pub is not None:
+                        Pub.objects.filter(section_path=old_path).update(section_path=pg.path)
+                    RedirectModel = _model("LEGACY_REDIRECT_MODEL")
+                    if RedirectModel is not None:
+                        RedirectModel.objects.update_or_create(
+                            old_path=old_path,
+                            defaults={
+                                "target_entity": pg,
+                                "http_status": 301,
+                                "is_active": True,
+                                "note": f"Перенос страницы → {pg.path}",
+                            },
+                        )
+                        for d_pk, d_old in descendant_old_paths.items():
+                            d_obj = Page.objects.filter(pk=d_pk).first()
+                            if d_obj is not None and d_old != d_obj.path:
+                                RedirectModel.objects.update_or_create(
+                                    old_path=d_old,
+                                    defaults={
+                                        "target_entity": d_obj,
+                                        "http_status": 301,
+                                        "is_active": True,
+                                        "note": f"Каскадный перенос подраздела → {d_obj.path}",
+                                    },
+                                )
                 changed_paths.append(pg.path)
                 invalidate_entity(pg)
             else:

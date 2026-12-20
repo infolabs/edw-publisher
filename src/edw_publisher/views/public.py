@@ -13,7 +13,8 @@ from django.contrib.sitemaps.views import index as sitemap_index
 from django.contrib.sitemaps.views import sitemap as sitemap_view
 from django.core import signing
 from django.core.cache import cache
-from django.http import Http404, HttpResponse, HttpResponsePermanentRedirect, JsonResponse
+from django.db.models import F
+from django.http import Http404, HttpResponse, HttpResponsePermanentRedirect, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.template import TemplateDoesNotExist
 from django.template.loader import select_template
@@ -367,10 +368,98 @@ def person_markdown(request, person, *, preview: bool = False, blocks_override=N
 
 # --- router ----------------------------------------------------------------------
 
+def _legacy_redirect_model():
+    mname = conf.get("LEGACY_REDIRECT_MODEL")
+    return apps.get_model(mname) if mname else None
+
+
+def _build_redirect_response(dest: str, status_code: int = 301) -> HttpResponse:
+    if int(status_code) == 302:
+        return HttpResponseRedirect(dest)
+    return HttpResponsePermanentRedirect(dest)
+
+
+def _resolve_legacy_redirect(request, path: str) -> HttpResponse | None:
+    """Resolve many-to-one ``BaseLegacyRedirect`` entries, WP ``/?p=<id>`` links, and ``legacy_url`` fields."""
+    from urllib.parse import unquote
+
+    RedirectModel = _legacy_redirect_model()
+
+    # 1. WordPress query-string links on root: /?p=10536, /?page_id=6228, /?attachment_id=77
+    if RedirectModel is not None and path == "/":
+        for qparam, prefix in (("p", "wp:post:"), ("page_id", "wp:page:"), ("attachment_id", "wp:media:")):
+            raw_id = (request.GET.get(qparam) or "").strip()
+            if raw_id.isdigit():
+                candidates = [f"{prefix}{raw_id}", f"wp:post:{raw_id}", f"wp:page:{raw_id}", f"wp:media:{raw_id}", f"wp:{raw_id}"]
+                hit = (
+                    RedirectModel.objects.filter(is_active=True, legacy_source_id__in=candidates)
+                    .select_related("target_entity", "target_file")
+                    .first()
+                )
+                if hit is not None:
+                    if hit.http_status == 410:
+                        RedirectModel.objects.filter(pk=hit.pk).update(hits_count=F("hits_count") + 1)
+                        return HttpResponse("Gone", status=410)
+                    dest = hit.resolve_destination()
+                    if dest:
+                        RedirectModel.objects.filter(pk=hit.pk).update(hits_count=F("hits_count") + 1)
+                        return _build_redirect_response(dest, hit.http_status)
+
+    # 2. Path-based lookup (exact, trailing-slash normalized, and percent-decoded)
+    stripped = path.rstrip("/")
+    variants: list[str] = []
+    for cand in (
+        path,
+        f"{stripped}/" if stripped else "/",
+        stripped or "/",
+        unquote(path),
+        f"{unquote(stripped)}/" if stripped else "/",
+        unquote(stripped) or "/",
+    ):
+        if cand and cand not in variants:
+            variants.append(cand)
+
+    if RedirectModel is not None:
+        rows = list(
+            RedirectModel.objects.filter(is_active=True, old_path__in=variants)
+            .select_related("target_entity", "target_file")
+        )
+        by_old = {r.old_path: r for r in rows}
+        for v in variants:
+            hit = by_old.get(v)
+            if hit is None:
+                continue
+            if hit.http_status == 410:
+                RedirectModel.objects.filter(pk=hit.pk).update(hits_count=F("hits_count") + 1)
+                return HttpResponse("Gone", status=410)
+            dest = hit.resolve_destination()
+            if dest and dest != path:
+                RedirectModel.objects.filter(pk=hit.pk).update(hits_count=F("hits_count") + 1)
+                return _build_redirect_response(dest, hit.http_status)
+
+    # 3. Built-in single-string legacy_url on Publication and Page (slash-insensitive)
+    Pub = _model("PUBLICATION_MODEL")
+    Page = _model("PAGE_MODEL")
+    pub_legacy = Pub.objects.published().filter(legacy_url__in=variants).first()
+    if pub_legacy is not None and pub_legacy.get_absolute_url() != path:
+        return HttpResponsePermanentRedirect(pub_legacy.get_absolute_url())
+    page_legacy = Page.objects.filter(legacy_url__in=variants, active=True, is_published=True).first()
+    if page_legacy is not None and page_legacy.get_absolute_url() != path:
+        return HttpResponsePermanentRedirect(page_legacy.get_absolute_url())
+    return None
+
+
 def router(request, path=""):
     path = "/" + path.lstrip("/")
     Pub = _model("PUBLICATION_MODEL")
     Page = _model("PAGE_MODEL")
+
+    # Early check for WordPress /?p=<id> or /?page_id=<id> query redirects on root '/'
+    if path == "/" and any(k in request.GET for k in ("p", "page_id", "attachment_id")):
+        wp_q_redir = _resolve_legacy_redirect(request, path)
+        if wp_q_redir is not None:
+            request._edwpub_route = "legacy_redirect"
+            return wp_q_redir
 
     feed_name = conf.get("FEED_MODEL")
     if feed_name:
@@ -480,13 +569,11 @@ def router(request, path=""):
             request._edwpub_route = "preview" if is_preview else "person"
             return render_person(request, person_obj, preview=is_preview)
 
-    # Legacy redirects (old Alder URLs that changed, only for live/published objects).
-    pub_legacy = Pub.objects.published().filter(legacy_url=path).first()
-    if pub_legacy is not None and pub_legacy.get_absolute_url() != path:
-        return HttpResponsePermanentRedirect(pub_legacy.get_absolute_url())
-    page_legacy = Page.objects.filter(legacy_url=path, active=True, is_published=True).first()
-    if page_legacy is not None and page_legacy.get_absolute_url() != path:
-        return HttpResponsePermanentRedirect(page_legacy.get_absolute_url())
+    # Legacy redirects (BaseLegacyRedirect N->1 table + Publication/Page legacy_url, only for live objects).
+    legacy_resp = _resolve_legacy_redirect(request, path)
+    if legacy_resp is not None:
+        request._edwpub_route = "legacy_redirect"
+        return legacy_resp
     raise Http404
 
 

@@ -436,6 +436,7 @@ def run_once(
     worker_id: str = "",
     trainer_mgr: DistillationSubprocessManager | None = None,
     failed_versions: set[str] | None = None,
+    allow_hot_swap: bool = True,
 ) -> tuple[bool, int | None]:
     """Synchronize desired active ONNX version and claim/process at most one queued ``AIJob``."""
     base = site_url.rstrip("/")
@@ -451,8 +452,9 @@ def run_once(
     }
     polled = _http_json(f"{base}/api/publisher/ai/jobs/next/", headers=auth_headers, timeout=15.0)
 
-    _sync_desired_model(base, auth_headers, runner, polled.get("desired_model"), failed_versions=failed_versions)
-    auth_headers["X-Worker-Model"] = str(getattr(runner, "active_version_tag", active_model))[:80]
+    if allow_hot_swap:
+        _sync_desired_model(base, auth_headers, runner, polled.get("desired_model"), failed_versions=failed_versions)
+        auth_headers["X-Worker-Model"] = str(getattr(runner, "active_version_tag", active_model))[:80]
 
     job = polled.get("job")
     if not job:
@@ -509,10 +511,62 @@ def run_once(
     return True, job_id
 
 
+def parse_site_targets(
+    primary_url: str,
+    primary_token: str,
+    *,
+    extra_sites: list[str] | None = None,
+    sites_file: str = "",
+) -> list[tuple[str, str, bool]]:
+    """Build ordered ``[(site_url, token, allow_hot_swap), ...]`` targets for multi-portal sharing.
+
+    Only the primary portal (index 0) is permitted to trigger ONNX model hot-swaps so
+    co-hosted secondary tenants safely share inference without mutating worker weights.
+    """
+    targets: list[tuple[str, str, bool]] = []
+    if primary_url and primary_token:
+        targets.append((primary_url.rstrip("/"), primary_token.strip(), True))
+
+    for spec in (extra_sites or []):
+        raw = (spec or "").strip()
+        if not raw:
+            continue
+        sep = "::" if "::" in raw else ("|" if "|" in raw else "")
+        if not sep:
+            raise ValueError(f"Invalid --extra-site spec (expected URL::TOKEN): {raw[:32]!r}")
+        s_url, s_tok = raw.split(sep, 1)
+        if s_url.strip() and s_tok.strip():
+            targets.append((s_url.strip().rstrip("/"), s_tok.strip(), False))
+
+    if sites_file:
+        entries = json.loads(Path(sites_file).read_text(encoding="utf-8"))
+        for idx, item in enumerate(entries):
+            s_url = str(item.get("site_url") or "").strip().rstrip("/")
+            s_tok = str(item.get("token") or "").strip()
+            if not s_tok and item.get("token_file"):
+                s_tok = Path(str(item["token_file"])).read_text(encoding="utf-8").strip()
+            if s_url and s_tok:
+                allow_swap = bool(item.get("allow_hot_swap", len(targets) == 0 and idx == 0))
+                targets.append((s_url, s_tok, allow_swap))
+
+    return targets
+
+
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="System-One AI pull-worker for edw-publisher")
+    p = argparse.ArgumentParser(description="System-One AI pull-worker for edw-publisher (single or multi-site)")
     p.add_argument("--site-url", default=os.environ.get("EDW_PUBLISHER_SITE_URL", "http://127.0.0.1:8010"))
     p.add_argument("--token", default=os.environ.get("AI_WORKER_TOKEN", ""))
+    p.add_argument(
+        "--extra-site",
+        action="append",
+        default=[],
+        help="Дополнительный портал в формате https://site2.example.org::TOKEN (общий ONNX в ОЗУ без дублирования).",
+    )
+    p.add_argument(
+        "--sites-file",
+        default=os.environ.get("EDW_PUBLISHER_SITES_FILE", ""),
+        help="JSON-файл со списком [{site_url, token | token_file, allow_hot_swap}] для мультипортального режима.",
+    )
     p.add_argument("--laya-url", default=os.environ.get("LAYA_URL", "http://127.0.0.1:8911"))
     p.add_argument("--onnx-ckpt", default="")
     p.add_argument("--onnx-path", default="")
@@ -537,8 +591,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-jobs", type=int, default=0, help="Остановиться после N задач (0 = без лимита).")
     args = p.parse_args(argv)
 
-    if not args.token:
-        raise SystemExit("error: --token or AI_WORKER_TOKEN is required")
+    env_extras = [s for s in os.environ.get("EDW_PUBLISHER_EXTRA_SITES", "").split(",") if s.strip()]
+    targets = parse_site_targets(
+        args.site_url,
+        args.token,
+        extra_sites=[*(args.extra_site or []), *env_extras],
+        sites_file=args.sites_file,
+    )
+    if not targets:
+        raise SystemExit("error: --token / AI_WORKER_TOKEN or --sites-file is required")
 
     if args.onnx_ckpt and args.onnx_path:
         runner = InProcessOnnxRunner(args.onnx_ckpt, args.onnx_path, model=args.model)
@@ -559,28 +620,33 @@ def main(argv: list[str] | None = None) -> int:
 
     processed_total = 0
     while True:
-        try:
-            did_work, job_id = run_once(
-                args.site_url,
-                args.token,
-                runner,
-                worker_id=args.worker_id,
-                trainer_mgr=trainer_mgr,
-                failed_versions=failed_versions,
-            )
-            if did_work:
-                processed_total += 1
-                print(f"[laya-worker] job #{job_id} processed (total={processed_total})", flush=True)
-                if args.once or (args.max_jobs and processed_total >= args.max_jobs):
-                    return 0
-                continue
-            if args.once:
-                print("[laya-worker] queue empty", flush=True)
-                return 0
-        except urllib.error.URLError as exc:
-            if args.once:
-                raise SystemExit(f"[laya-worker] connection error: {exc}") from exc
-            print(f"[laya-worker] transient poll error: {exc}", flush=True)
+        any_work_in_cycle = False
+        for t_url, t_tok, t_allow_swap in targets:
+            try:
+                did_work, job_id = run_once(
+                    t_url,
+                    t_tok,
+                    runner,
+                    worker_id=args.worker_id,
+                    trainer_mgr=trainer_mgr if t_allow_swap else None,
+                    failed_versions=failed_versions if t_allow_swap else None,
+                    allow_hot_swap=t_allow_swap,
+                )
+                if did_work:
+                    any_work_in_cycle = True
+                    processed_total += 1
+                    print(f"[laya-worker] [{t_url}] job #{job_id} processed (total={processed_total})", flush=True)
+                    if args.once or (args.max_jobs and processed_total >= args.max_jobs):
+                        return 0
+            except urllib.error.URLError as exc:
+                if args.once and len(targets) == 1:
+                    raise SystemExit(f"[laya-worker] connection error ({t_url}): {exc}") from exc
+                print(f"[laya-worker] transient poll error ({t_url}): {exc}", flush=True)
+        if any_work_in_cycle:
+            continue
+        if args.once:
+            print("[laya-worker] queue empty", flush=True)
+            return 0
         time.sleep(args.poll_seconds)
 
 
