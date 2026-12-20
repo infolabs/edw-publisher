@@ -1310,7 +1310,7 @@ _TELEMETRY_FORMAT_LABELS = {
 
 
 class TelemetryAudienceListFilter(admin.SimpleListFilter):
-    title = "аудитории"
+    title = "Аудитория"
     parameter_name = "audience"
 
     def lookups(self, request, model_admin):
@@ -1322,7 +1322,7 @@ class TelemetryAudienceListFilter(admin.SimpleListFilter):
 
 
 class TelemetryFormatListFilter(admin.SimpleListFilter):
-    title = "формату ответа"
+    title = "Формат ответа"
     parameter_name = "fmt"
 
     def lookups(self, request, model_admin):
