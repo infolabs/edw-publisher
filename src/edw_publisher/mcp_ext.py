@@ -1948,9 +1948,9 @@ def register_extension(server, client) -> None:
         action = str(args.get("action") or "search").strip().lower()
         if active_profile == "analyst" and action == "reindex":
             return ToolResult(
+                text="Профиль analyst (read-only) не может запускать action='reindex'.",
+                structured_content={"ok": False, "error": "analyst_read_only"},
                 is_error=True,
-                summary="Профиль analyst (read-only) не может запускать action='reindex'.",
-                data={"ok": False, "error": "analyst_read_only"},
             )
         inc_drafts = False if active_profile == "analyst" else bool(args.get("include_drafts", False))
         payload: dict[str, Any] = {
@@ -1968,42 +1968,53 @@ def register_extension(server, client) -> None:
         data, raw_bytes = _post_json(client, "/api/publisher/mcp/knowledge/", payload)
         if not data.get("ok"):
             return ToolResult(
+                text=str(data.get("error") or "Ошибка запроса к базе знаний"),
+                structured_content=data,
                 is_error=True,
-                summary=str(data.get("error") or "Ошибка запроса к базе знаний"),
-                data=data,
             )
         if action == "status":
             st = data.get("status") or {}
-            return ToolResult(
-                summary=(
-                    f"База знаний (RAG): mode={st.get('mode')}, chunks={st.get('total_chunks')}, "
-                    f"vectors={st.get('vector_chunks')} ({st.get('embedding_model')}, online={st.get('embedder_online')})"
-                ),
-                data=data,
-                raw_bytes=raw_bytes,
+            body = (
+                f"### Статус базы знаний (`edw_publisher.knowledge`)\n"
+                f"- Режим: `{st.get('mode')}` (UI: `{st.get('public_ui_enabled')}`)\n"
+                f"- Фрагментов в индексе: **{st.get('total_chunks')}** (объектов: {st.get('total_entities')})\n"
+                f"- Векторов ONNX: **{st.get('vector_chunks')}** ({st.get('vector_coverage_pct')}%, "
+                f"модель `{st.get('embedding_model')}`, online=`{st.get('embedder_online')}`)"
             )
+            return _wrap(body, data, raw_bytes, rest_calls=2)
         if action == "reindex":
             rx = data.get("reindex") or {}
-            return ToolResult(
-                summary=(
-                    f"Индекс знаний пересобран: entities={rx.get('entities_indexed')}, "
-                    f"chunks={rx.get('total_chunks')}, vectors={rx.get('vector_ready_chunks')} ({rx.get('elapsed_ms')} мс)"
-                ),
-                data=data,
-                raw_bytes=raw_bytes,
+            body = (
+                f"### Индекс знаний пересобран\n"
+                f"- Объектов: **{rx.get('entities_indexed')}** · Фрагментов: **{rx.get('total_chunks')}** "
+                f"· Векторов: **{rx.get('vector_ready_chunks')}** ({rx.get('elapsed_ms')} мс)"
             )
-        hits = data.get("results") or []
-        return ToolResult(
-            summary=(
-                f"Найдено {len(hits)} релевантных фрагментов (mode={data.get('mode_used')}, "
-                f"объектов={data.get('total_candidates')}, {data.get('elapsed_ms')} мс)"
-            ),
-            data=data,
-            raw_bytes=raw_bytes,
-        )
+            return _wrap(body, data, raw_bytes, rest_calls=5)
 
-    server.register(ToolSpec(
+        hits = data.get("results") or []
+        lines = [
+            f"### Hybrid RAG поиск (`{data.get('mode_used')}`) по запросу «{data.get('query')}» "
+            f"— найдено {len(hits)} фрагментов (объектов: {data.get('total_candidates')}, {data.get('elapsed_ms')} мс)"
+        ]
+        cap = data.get("answer_capsule")
+        if cap and cap.get("facts"):
+            lines.append("\n**Ключевые факты (GEO Capsule):**")
+            for f_item in cap["facts"]:
+                lines.append(f"- {f_item['fact']} ([{f_item['title']}]({f_item['url']}))")
+        lines.append("")
+        for idx, h in enumerate(hits, start=1):
+            sem_str = f" · cos={h['semantic_score']}" if h.get("semantic_score") is not None else ""
+            blk_str = f" · block#{h['block_id']} ({h['block_type']})" if h.get("block_id") else f" · ({h['block_type']})"
+            lines.append(
+                f"{idx}. **[{h['heading_path']}]({h['url']})** (`{h['entity_kind']}#{h['entity_id']}`{blk_str}{sem_str})\n"
+                f"   {h.get('snippet') or ''}"
+            )
+        corpus_scanned = int((data.get("index_summary") or {}).get("total_chunks") or 20)
+        return _wrap("\n".join(lines), data, raw_bytes, rest_calls=max(6, min(corpus_scanned // 8, 25)))
+
+    server.register_tool(ToolSpec(
         name="publisher_knowledge_search",
+        title="Гибридный RAG-поиск по базе знаний портала (FTS + ONNX Qwen3 + RRF)",
         description=(
             "Гибридный RAG-поиск по онтологическому индексу знаний портала (`edw_publisher.knowledge`: "
             "PostgreSQL 16 FTS + локальные ONNX-эмбеддинги Qwen3-Embedding-0.6B INT8 / E5 + слияние RRF). "
@@ -2061,7 +2072,6 @@ def register_extension(server, client) -> None:
                 },
             },
         },
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
         handler=handle_knowledge_search,
     ))
 

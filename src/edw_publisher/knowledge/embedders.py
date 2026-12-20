@@ -146,8 +146,8 @@ class OnnxEmbedder(BaseEmbedder):
         preset: str = "pro",
         model_name: str = "",
         dim: int = 0,
-        max_length: int = 512,
-        threads: int = 4,
+        max_length: int = 384,
+        threads: int = 6,
     ) -> None:
         self.model_dir = Path(model_dir)
         self.preset = (preset or "pro").strip().lower()
@@ -227,7 +227,7 @@ class OnnxEmbedder(BaseEmbedder):
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = self.threads
                 opts.inter_op_num_threads = 1
-                opts.enable_cpu_mem_arena = False
+                opts.enable_cpu_mem_arena = True
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 sess = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
                 raw_tok = Tokenizer.from_file(str(tok_path))
@@ -281,6 +281,18 @@ class OnnxEmbedder(BaseEmbedder):
             return []
         if np is None or not self._ensure_loaded():
             return None
+        # Sub-batch at <= 2 sequences so ONNX Runtime's fast CPU memory arena stays bounded (~800 MiB)
+        if len(texts) > 2:
+            out_all: list[bytes] = []
+            for start in range(0, len(texts), 2):
+                sub = self._embed_subbatch_f16(texts[start : start + 2], is_query=is_query)
+                if sub is None:
+                    return None
+                out_all.extend(sub)
+            return out_all
+        return self._embed_subbatch_f16(texts, is_query=is_query)
+
+    def _embed_subbatch_f16(self, texts: list[str], *, is_query: bool = False) -> list[bytes] | None:
         assert self._session is not None and self._tokenizer is not None
 
         prepared: list[str] = []
