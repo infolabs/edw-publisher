@@ -649,7 +649,7 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
     if page_tree_url:
         quick_actions.append({"label": "Дерево страниц", "url": page_tree_url, "primary": ""})
     if person_add_url:
-        quick_actions.append({"label": "+ Персона команды", "url": person_add_url, "primary": ""})
+        quick_actions.append({"label": "+ Персона", "url": person_add_url, "primary": ""})
     if warehouse_stats["filer_url"]:
         quick_actions.append({"label": "Медиатека Filer", "url": warehouse_stats["filer_url"], "primary": ""})
     if forms_url:
