@@ -781,6 +781,8 @@ class BaseLegacyRedirect(models.Model, metaclass=deferred.ForeignKeyBuilder):
             return None
         if self.target_entity_id:
             ent = self.target_entity
+            if ent is not None and hasattr(ent, "get_real_instance"):
+                ent = ent.get_real_instance()
             if ent is not None and getattr(ent, "active", True):
                 # Respect publication/page/person live status
                 if hasattr(ent, "status") and getattr(ent, "status", "published") != "published":
@@ -788,14 +790,13 @@ class BaseLegacyRedirect(models.Model, metaclass=deferred.ForeignKeyBuilder):
                 elif hasattr(ent, "is_published") and not getattr(ent, "is_published", True):
                     pass
                 else:
-                    for attr in ("get_absolute_url", "get_detail_url"):
-                        fn = getattr(ent, attr, None)
-                        if callable(fn):
-                            url = fn()
-                            if url:
-                                return url
                     if getattr(ent, "path", ""):
                         return ent.path
+                    fn = getattr(ent, "get_absolute_url", None)
+                    if callable(fn):
+                        url = fn()
+                        if url:
+                            return url
         if self.target_file_id and self.target_file is not None:
             try:
                 if self.target_file.url:
