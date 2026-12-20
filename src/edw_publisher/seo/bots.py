@@ -13,7 +13,11 @@ RSS_AGENTS = ("Feedly", "Inoreader", "NewsBlur", "Feedbin", "Zen", "YandexNews",
 _LLM_RE = re.compile("|".join(re.escape(b) for b in ANSWER_BOTS + TRAINING_BOTS), re.I)
 _SEARCH_RE = re.compile("|".join(re.escape(b) for b in SEARCH_BOTS), re.I)
 _RSS_RE = re.compile("|".join(re.escape(b) for b in RSS_AGENTS))
-_GENERIC_BOT_RE = re.compile(r"bot|crawl|spider|slurp|fetch|python-requests|curl|wget|httpx", re.I)
+_GENERIC_BOT_RE = re.compile(
+    r"bot|crawl|spider|slurp|fetch|python-requests|python-urllib|urllib|"
+    r"curl|wget|httpx|aiohttp|go-http-client|okhttp|undici|headlesschrome",
+    re.I,
+)
 
 
 def classify(user_agent: str | None) -> str:

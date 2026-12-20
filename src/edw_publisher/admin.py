@@ -1292,13 +1292,117 @@ class BaseAIDecisionTraceAdmin(admin.ModelAdmin):
         return False
 
 
+_TELEMETRY_AUDIENCE_LABELS = {
+    "human": "Люди (браузеры)",
+    "search": "Поисковые боты",
+    "llm": "ИИ-агенты и LLM (GEO)",
+    "rss": "RSS и синдикация",
+    "other": "Прочие клиенты / API",
+}
+
+_TELEMETRY_FORMAT_LABELS = {
+    "html": "HTML",
+    "md": "Markdown (.md)",
+    "llms": "llms.txt",
+    "feed": "RSS / XML",
+    "api": "JSON API",
+}
+
+
+class TelemetryAudienceListFilter(admin.SimpleListFilter):
+    title = "аудитории"
+    parameter_name = "audience"
+
+    def lookups(self, request, model_admin):
+        return tuple(_TELEMETRY_AUDIENCE_LABELS.items())
+
+    def queryset(self, request, queryset):
+        val = self.value()
+        return queryset.filter(audience=val) if val else queryset
+
+
+class TelemetryFormatListFilter(admin.SimpleListFilter):
+    title = "формату ответа"
+    parameter_name = "fmt"
+
+    def lookups(self, request, model_admin):
+        return tuple(_TELEMETRY_FORMAT_LABELS.items())
+
+    def queryset(self, request, queryset):
+        val = self.value()
+        return queryset.filter(fmt=val) if val else queryset
+
+
 class BaseTelemetryRollupAdmin(admin.ModelAdmin):
-    list_display = ("bucket", "route", "audience", "fmt", "hits", "errors_4xx", "errors_5xx", "total_ms", "db_queries")
-    list_filter = ("audience", "fmt", "route")
+    list_display = (
+        "bucket_col",
+        "route_col",
+        "audience_col",
+        "fmt_col",
+        "hits_col",
+        "avg_ms_col",
+        "avg_db_ms_col",
+        "db_queries_col",
+        "errors_4xx_col",
+        "errors_5xx_col",
+    )
+    list_display_links = ("bucket_col", "route_col")
+    list_filter = (TelemetryAudienceListFilter, TelemetryFormatListFilter)
+    search_fields = ("route",)
+    date_hierarchy = "bucket"
+    ordering = ("-bucket", "-hits")
+    list_per_page = 50
     readonly_fields = (
         "bucket", "route", "audience", "fmt", "hits", "errors_4xx", "errors_5xx",
         "total_ms", "db_ms", "db_queries", "hist",
     )
+
+    def changelist_view(self, request, extra_context=None):
+        from .telemetry import maybe_rollup
+
+        maybe_rollup(interval_seconds=5)
+        return super().changelist_view(request, extra_context=extra_context)
+
+    @admin.display(description="Часовой срез", ordering="bucket")
+    def bucket_col(self, obj):
+        local_dt = timezone.localtime(obj.bucket) if timezone.is_aware(obj.bucket) else obj.bucket
+        return local_dt.strftime("%d.%m.%Y %H:00")
+
+    @admin.display(description="Маршрут", ordering="route")
+    def route_col(self, obj):
+        return format_html("<code>{}</code>", obj.route)
+
+    @admin.display(description="Аудитория", ordering="audience")
+    def audience_col(self, obj):
+        return _TELEMETRY_AUDIENCE_LABELS.get(obj.audience, obj.audience)
+
+    @admin.display(description="Формат", ordering="fmt")
+    def fmt_col(self, obj):
+        return _TELEMETRY_FORMAT_LABELS.get(obj.fmt, obj.fmt)
+
+    @admin.display(description="Запросов", ordering="hits")
+    def hits_col(self, obj):
+        return obj.hits
+
+    @admin.display(description="Сред. ответ, мс", ordering="total_ms")
+    def avg_ms_col(self, obj):
+        return f"{(float(obj.total_ms or 0.0) / obj.hits):.1f}" if obj.hits else "0.0"
+
+    @admin.display(description="Сред. БД, мс", ordering="db_ms")
+    def avg_db_ms_col(self, obj):
+        return f"{(float(obj.db_ms or 0.0) / obj.hits):.1f}" if obj.hits else "0.0"
+
+    @admin.display(description="Запросов к БД", ordering="db_queries")
+    def db_queries_col(self, obj):
+        return obj.db_queries
+
+    @admin.display(description="4xx", ordering="errors_4xx")
+    def errors_4xx_col(self, obj):
+        return obj.errors_4xx
+
+    @admin.display(description="5xx", ordering="errors_5xx")
+    def errors_5xx_col(self, obj):
+        return obj.errors_5xx
 
     def has_add_permission(self, request):
         return False

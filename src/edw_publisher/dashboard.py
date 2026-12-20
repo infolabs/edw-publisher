@@ -352,6 +352,9 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         "daily_bars": [],
     }
     if Telemetry is not None:
+        from .telemetry import maybe_rollup
+
+        maybe_rollup(interval_seconds=15)
         t24 = Telemetry.objects.filter(bucket__gte=since_24h).aggregate(
             hits=Sum("hits"),
             total_ms=Sum("total_ms"),
