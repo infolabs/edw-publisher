@@ -416,6 +416,8 @@ register(BlockType(
         "view": _choice(("tile", "list"), "tile"), "ordering": _str(64),
         "template_name": _choice(("data_mart", "data_mart_no_tree", "related", "ssr_list"), "data_mart"),
         "show_tree": _bool(True),
+        "date_filter": _choice(("", "auto", "sidebar", "toolbar", "off"), ""),
+        "date_label": _str(80),
         "grid_class": _str(120),
     },
     shape_terms=("has-datamart",),

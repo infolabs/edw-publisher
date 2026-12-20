@@ -193,7 +193,7 @@ edw-publisher-ai-worker \
 
 `edw-publisher`'s guiding architectural principle is **not to rebuild heavy pixel-canvas builders inside Django Admin, but to pair schema-strict visual Admin cards for all 24 `ContentBlock` types with a "Conversational Page Studio"** (natural-language section assembly over MCP, live multimodal viewport preview, and 1-click approval with guaranteed `100/100` GEO Readiness).
 
-### 1. Shipped in `0.1.x` (In Production ✓)
+### 1. Shipped in `0.1.x` – `0.2` (In Production ✓)
 
 | Milestone | Status | Delivered Capabilities in `edw-publisher` |
 |---|---|---|
@@ -201,22 +201,21 @@ edw-publisher-ai-worker \
 | **`Stage 1–2` · Conversational Page Studio & `SEP-1865` MCP App** | **Shipped ✓** | Atomic single-block surgery (`patch/insert/move/delete`), `ContentRevision` shadow drafts on live entities under `draft_only`, interactive `ui://edw-publisher/studio.html` side-pane App (Desktop / Mobile / Blocks / `.md`), multimodal WebP snapshots (`publisher_visual_snapshot`), portrait `focal_point` cropping, `public_reachability` (`Why-404`) diagnostics, `Preflight` & portal-wide Graft health sweeps, 5 native `MCP Prompts`, and `skills/edw-webmaster/SKILL.md`. |
 | **`Stage 3` · Event-Driven Approvals & Semantic Graph Gardener** | **Shipped ✓** | Signed 1-tap `/editorial/review/<token>/` approval cards pushed to HMAC Webhooks / Telegram / MAX (`publisher_manage_approvals`), role-scoped `EDW_MCP_PROFILE` (`full` / `webmaster` / `journalist` / `analyst`, `46` tools + `initialize.instructions`), zero-inbound-port `PullWorkerBackend`, and governed `<a data-entity-ref>` auto-linking with cross-page fact-drift checks (`publisher_semantic_gardener`). |
 | **`Stage C` · Local `System-One` Triage & Agent Co-Processor** | **Shipped ✓** | WebCrypto SHA-256 Micro-PoW + two-threshold local `S1` Soft Quarantine & open-world `noul` form routing, 1-click Admin Active Learning into `AIDecisionTrace`, streaming Zero-PII `Laya S1` distillation on information from open-source online media (`94.7%` choice accuracy, `ECE = 0.0128`, `F1 = 1.000` form anti-spam on `0 MB` GPU-VRAM CPU ONNX), batch `publisher_s1_classify` MCP co-processor, dry-run form simulator, and `S1` `erid` preflight checks. |
+| **`v0.2` · Temporal Range Facet & Chronological DataMart Navigation** | **Shipped ✓** | Non-linear logarithmic dual-thumb period selector with adaptive density histogram (`month` / `quarter` / `year`), 1-click year pills, `7 d. / 30 d. / Year / All` presets, dual layout modes (`sidebar` inside rubricators & horizontal `toolbar` above cards, including sidebarless `DataMart`s), `date_filter` / `date_label` options on `datamart_embed`, and synchronized server-side `.dm-snapshot` + `ItemList` filtering on `?year=` / `?date_from=` / `?date_to=` for GEO crawlers. |
 
 ### 2. Product Roadmap (`v0.2` → `v1.0`)
 
-1. **`v0.2` — Reusable Temporal Range Facet & Chronological DataMart Navigation**:
-   - Packaging the interactive timeline and date-interval selector proven in analytical MDM showcases as a plug-and-play `edw-publisher` / `django-edw` facet widget for news archives, event registries, and press rooms while preserving SSR `.dm-snapshot` GEO fallbacks.
-2. **`v0.2` — Extended Personal Data Retention & Form Consent Governance**:
+1. **`v0.2` — Extended Personal Data Retention & Form Consent Governance**:
    - Versioned consent-text registries binding every `FormSubmission` to an exact consent revision/hash, scheduled per-form submission retention TTLs (automated purge or PII anonymization after `N` days), and fine-grained per-form / per-department RBAC in Django Admin.
-3. **`v0.3` — Regional Media Monitoring & `S1` Newsroom Intake Radar**:
+2. **`v0.3` — Regional Media Monitoring & `S1` Newsroom Intake Radar**:
    - Pluggable ingestion pipeline for open regional and industry feeds (RSS, public social channels, official press releases) performing near-duplicate story clustering, local `System-One` noise/promo filtering, and ranked editorial pitch queues with 1-click `Publication(status="draft")` scaffolding.
-4. **`v0.3` — Multi-Portal Media Holding Mode (`Multi-Site Network`)**:
+3. **`v0.3` — Multi-Portal Media Holding Mode (`Multi-Site Network`)**:
    - Operating networks of regional or vertical publications over a shared PostgreSQL instance and shared/inherited `Term` taxonomies: cross-newsroom story syndication ("pitch to flagship portal"), isolated per-site `SiteSettings`, domains, and social channels backed by a shared pool of `S1` ONNX pull-workers.
-5. **`v0.3–v0.4` — Composable B2B/D2C E-Commerce & Governed Agentic ERP / `1C:Enterprise` Bridge**:
+4. **`v0.3–v0.4` — Composable B2B/D2C E-Commerce & Governed Agentic ERP / `1C:Enterprise` Bridge**:
    - Unifying `edw-publisher`'s content & GEO layer (`Schema.org Product / Offer`, expert reviews, technical documentation, and `*.md` product catalogs for AI procurement agents) with `django-edw`'s multi-tenant commerce modules (`edw-shop`, contractor-specific B2B pricing matrices, TTL stock reservations, fiscal receipt compliance, `CommerceML 2/3/3.1`) and a **governed agentic gateway to live `1C:Enterprise`**—an approved catalog-query registry (zero arbitrary `SELECT`s), `SHA-256`-verified scheduled operational slices, deterministic primary-document/requisite validation, and role-scoped analytics across Web portals, Telegram, and MAX.
-6. **`v0.4` — Continuous `S1` Distillation Loop & Versioned ONNX Model Registry**:
+5. **`v0.4` — Continuous `S1` Distillation Loop & Versioned ONNX Model Registry**:
    - Automated retraining pipeline over accumulated `AIDecisionTrace` gold sets with held-out metric regression gates (`choice_accuracy`, `ECE`, `F1`), versioned ONNX checkpoint packaging, and zero-downtime hot swap / 1-click rollback on `edw-publisher-ai-worker`.
-7. **`v1.0` — PyPI Releases, Turnkey Theme `Starter Kits` & Reproducible GEO/Facet Benchmarks**:
+6. **`v1.0` — PyPI Releases, Turnkey Theme `Starter Kits` & Reproducible GEO/Facet Benchmarks**:
    - Official PyPI packages, turnkey reference theme starter kits (`Corporate / B2G Portal`, `Regional Media Newsroom`, `B2B & R&D Catalog Hub`) with pre-wired block presets and `DataMart` fixtures, plus an automated CI benchmark suite for boolean facet latency and `100/100` GEO compliance.
 
 ---

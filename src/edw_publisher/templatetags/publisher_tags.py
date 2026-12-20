@@ -180,18 +180,126 @@ def extra_head(context):
     return mark_safe(s.extra_head_html)
 
 
+def _parse_request_date_bounds(request):
+    import datetime as _dt
+
+    if request is None or not hasattr(request, "GET"):
+        return None, None, ""
+    raw_from = str(request.GET.get("date_from") or "").strip()[:10]
+    raw_to = str(request.GET.get("date_to") or "").strip()[:10]
+    raw_year = str(request.GET.get("year") or "").strip()
+
+    d_from = None
+    d_to = None
+    try:
+        if raw_from:
+            d_from = _dt.date.fromisoformat(raw_from)
+    except ValueError:
+        d_from = None
+    try:
+        if raw_to:
+            d_to = _dt.date.fromisoformat(raw_to)
+    except ValueError:
+        d_to = None
+
+    if d_from is None and d_to is None and len(raw_year) == 4 and raw_year.isdigit():
+        yr = int(raw_year)
+        if 1900 <= yr <= 2100:
+            d_from = _dt.date(yr, 1, 1)
+            d_to = _dt.date(yr, 12, 31)
+
+    if d_from and d_to and d_from > d_to:
+        d_from, d_to = d_to, d_from
+
+    label = ""
+    if d_from and d_to:
+        if d_from.month == 1 and d_from.day == 1 and d_to.month == 12 and d_to.day == 31 and d_from.year == d_to.year:
+            label = f"{d_from.year} г."
+        else:
+            label = f"{d_from.isoformat()} — {d_to.isoformat()}"
+    elif d_from:
+        label = f"с {d_from.isoformat()}"
+    elif d_to:
+        label = f"по {d_to.isoformat()}"
+    return d_from, d_to, label
+
+
+def _apply_ssr_date_bounds(qs, model_cls, d_from, d_to):
+    import datetime as _dt
+    from django.conf import settings as dj_settings
+    from django.db.models import DateTimeField, Q
+    from django.utils import timezone
+
+    if d_from is None and d_to is None:
+        return qs
+
+    custom_field = getattr(model_cls, "EDW_DATE_FILTER_FIELD", None)
+    field_obj = None
+    if custom_field and custom_field != "created_at":
+        try:
+            field_obj = model_cls._meta.get_field(custom_field)
+        except Exception:
+            field_obj = None
+
+    def _bound_dt(d_obj, is_end: bool, is_datetime: bool):
+        if not is_datetime:
+            return d_obj
+        dt_val = _dt.datetime.combine(d_obj, _dt.time.max if is_end else _dt.time.min)
+        if getattr(dj_settings, "USE_TZ", False):
+            dt_val = timezone.make_aware(dt_val, timezone.get_current_timezone())
+        return dt_val
+
+    for d_val, lookup, is_end in ((d_from, "gte", False), (d_to, "lte", True)):
+        if d_val is None:
+            continue
+        if field_obj is not None:
+            is_dt = isinstance(field_obj, DateTimeField)
+            b_val = _bound_dt(d_val, is_end=is_end, is_datetime=is_dt)
+            orm_path = (
+                f"{model_cls._meta.model_name}__{custom_field}"
+                if model_cls != qs.model and issubclass(model_cls, qs.model)
+                else custom_field
+            )
+            if getattr(field_obj, "null", False) or orm_path != custom_field:
+                b_fallback = _bound_dt(d_val, is_end=is_end, is_datetime=True)
+                qs = qs.filter(
+                    Q(**{f"{orm_path}__isnull": False, f"{orm_path}__{lookup}": b_val})
+                    | Q(**{f"{orm_path}__isnull": True, f"created_at__{lookup}": b_fallback})
+                )
+            else:
+                qs = qs.filter(**{f"{orm_path}__{lookup}": b_val})
+        else:
+            b_fallback = _bound_dt(d_val, is_end=is_end, is_datetime=True)
+            qs = qs.filter(**{f"created_at__{lookup}": b_fallback})
+    return qs
+
+
 @register.inclusion_tag("edw_publisher/partials/datamart.html", takes_context=True)
-def datamart(context, data_mart_id, limit=25, title="", template_name="data_mart", grid_class="", ssr=True, show_tree=True):
+def datamart(
+    context,
+    data_mart_id,
+    limit=25,
+    title="",
+    template_name="data_mart",
+    grid_class="",
+    ssr=True,
+    show_tree=True,
+    date_filter="",
+    date_label="",
+    ordering="",
+    view="",
+):
     """React data mart (django-edw bundle) + SSR snapshot and ItemList JSON-LD.
 
     Variant B: React replaces the snapshot on mount; robots and LLM crawlers
-    that do not execute JS read the snapshot.
+    that do not execute JS read the snapshot (including ?year= / ?date_from= slices).
     """
     from edw import settings as edw_settings
     from edw.models.data_mart import DataMartModel
 
     request = context.get("request")
     dm = DataMartModel.objects.filter(pk=data_mart_id, active=True).first()
+    d_from, d_to, active_date_period = _parse_request_date_bounds(request)
     items = []
     if dm is not None and ssr:
         Model = dm.entities_model
@@ -200,10 +308,11 @@ def datamart(context, data_mart_id, limit=25, title="", template_name="data_mart
         if hasattr(qs, "published") and Model.__name__.lower() == "publication":
             qs = qs.published()
         qs = edw_settings.filter_rest_queryset("entity_queryset_filter", qs, request=request, view=None)
-        ordering = getattr(dm, "ordering", None)
-        if ordering:
+        qs = _apply_ssr_date_bounds(qs, Model, d_from, d_to)
+        eff_ordering = str(ordering or getattr(dm, "ordering", "") or "").strip()
+        if eff_ordering:
             try:
-                qs = qs.order_by(*[o.strip() for o in ordering.split(",") if o.strip()])
+                qs = qs.order_by(*[o.strip() for o in eff_ordering.split(",") if o.strip()])
             except Exception:
                 pass
         items = list(qs[: int(limit)])
@@ -217,20 +326,36 @@ def datamart(context, data_mart_id, limit=25, title="", template_name="data_mart
         else (template_name or "data_mart")
     )
 
+    component_attrs = {}
+    norm_df = str(date_filter or "").strip().lower()
+    if norm_df in ("auto", "sidebar", "toolbar", "off"):
+        component_attrs["data-date-filter"] = norm_df
+    clean_dl = str(date_label or "").strip()
+    if clean_dl:
+        component_attrs["data-date-label"] = clean_dl
+
     entry_points = {}
     if dm is not None:
-        entry_points[str(dm.pk)] = {
+        req_params = [f"limit={int(limit)}"]
+        if ordering:
+            req_params.append(f"ordering={str(ordering).strip()}")
+        ep_payload = {
             "name": title or dm.name,
             "url": "",
             "template_name": effective_template_name,
             "show_tree": not hide_tree,
-            "request_params": [f"limit={int(limit)}"],
+            "request_params": req_params,
         }
+        if view in ("tile", "list"):
+            ep_payload["view_component"] = view
+        entry_points[str(dm.pk)] = ep_payload
     graph = jsonld_mod.item_list(items, request, name=title or (dm.name if dm else "")) if items else None
     return {
         "dm": dm, "items": items, "title": title or (dm.name if dm else ""),
         "template_name": effective_template_name,
         "entry_points_json": json.dumps(entry_points, ensure_ascii=False),
+        "component_attrs_json": json.dumps(component_attrs, ensure_ascii=False) if component_attrs else "",
+        "active_date_period": active_date_period,
         "show_tree": (not hide_tree) and (effective_template_name not in ("related", "ssr_list")),
         "grid_class": grid_class,
         "itemlist_json": mark_safe(json.dumps({"@context": "https://schema.org", **graph}, ensure_ascii=False)

@@ -60,7 +60,7 @@
     embed: ['provider', 'url', 'title', 'caption'],
     metrics_kpi: ['title', 'items'],
     callout: ['style', 'title', 'text'],
-    datamart_embed: ['data_mart_id', 'title', 'limit', 'view', 'ordering', 'template_name', 'show_tree', 'grid_class'],
+    datamart_embed: ['data_mart_id', 'title', 'limit', 'view', 'ordering', 'template_name', 'show_tree', 'date_filter', 'date_label', 'grid_class'],
     faq: ['title', 'items'],
     lead_form: ['title', 'text', 'button'],
     related_incut: ['publication_ids', 'side', 'title'],
@@ -231,6 +231,8 @@
           view: prev.view || 'tile',
           template_name: prev.template_name || 'data_mart',
           show_tree: prev.show_tree !== undefined ? Boolean(prev.show_tree) : true,
+          date_filter: prev.date_filter || '',
+          date_label: prev.date_label || '',
           limit: prev.limit || null,
           ordering: prev.ordering || '',
           grid_class: prev.grid_class || '',
@@ -1394,6 +1396,14 @@
         treeCb.checked = data.show_tree !== false;
         treeCb.addEventListener('change', () => { data.show_tree = treeCb.checked; commit(); });
         grid.appendChild(makeField('Дерево терминов', el('label', { style: 'display:flex;gap:6px;align-items:center;padding-top:6px;cursor:pointer;' }, [treeCb, 'Показывать фильтр рубрик']), { col: 3 }));
+        grid.appendChild(makeField('Темпоральный фасет (шкала периодов v0.2)', makeSelect(data.date_filter || '', [
+          ['', 'По умолчанию (из настроек витрины)'],
+          ['auto', 'Авто (сайдбар либо панель над лентой)'],
+          ['toolbar', 'Хронологическая панель над карточками (toolbar)'],
+          ['sidebar', 'В боковом рубрикаторе (sidebar)'],
+          ['off', 'Скрыть фильтр дат (off)'],
+        ], (v) => { data.date_filter = v; commit(); }), { col: 6 }));
+        grid.appendChild(makeField('Подпись шкалы периодов', makeTextInput(data.date_label, (v) => { data.date_label = v; commit(); }, 'Например: Период публикации'), { col: 6 }));
         grid.appendChild(makeField('Лимит карточек на странице', makeTextInput(data.limit || '', (v) => { data.limit = v ? Number(v) : null; commit(); }, 'По умолчанию из настроек витрины', 'number'), { col: 4 }));
         grid.appendChild(makeField('Сортировка (ordering)', makeTextInput(data.ordering, (v) => { data.ordering = v; commit(); }, 'Например: -created_at или sort_order'), { col: 4 }));
         grid.appendChild(makeField('Доп. CSS-класс сетки', makeTextInput(data.grid_class, (v) => { data.grid_class = v; commit(); }, 'Необязательно'), { col: 4 }));

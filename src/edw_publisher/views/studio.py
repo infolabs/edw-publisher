@@ -603,6 +603,19 @@ DESIGN_SYSTEM_EXAMPLES: dict[str, dict[str, Any]] = {
             ],
         },
     },
+    "datamart_embed": {
+        "block_type": "datamart_embed",
+        "data": {
+            "data_mart_id": 1,
+            "title": "Архив публикаций",
+            "view": "list",
+            "template_name": "data_mart",
+            "show_tree": True,
+            "date_filter": "auto",
+            "date_label": "Период публикации",
+            "limit": 12,
+        },
+    },
     "video": {
         "block_type": "video",
         "data": {

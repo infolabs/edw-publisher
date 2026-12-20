@@ -18,9 +18,11 @@
       <div class="ex-data-mart{% if grid_class %} {{ grid_class }}{% endif %}"
            data-selected-entry-point-id="{{ dm.pk }}"
            data-data-mart-pk="{{ dm.pk }}"
+           {% if component_attrs_json %}data-component-attrs='{{ component_attrs_json }}'{% endif %}
            data-entry-points='{{ entry_points_json }}'>
         {# SSR snapshot for robots/LLMs; React replaces it on mount (decision B3, variant B). #}
         <div class="dm-snapshot">
+          {% if active_date_period %}<p class="dm-snapshot__period">Период выборки: {{ active_date_period }}</p>{% endif %}
           <ul class="dm-snapshot__list">
             {% for it in items %}
             <li class="dm-snapshot__item">
