@@ -110,9 +110,6 @@ def build_person_state(
         body_parts.append("Ключевые факты: " + key_facts.strip())
     if blocks_body:
         body_parts.append(blocks_body)
-    proj_txt = _linked_person_projects_text(person_pk)
-    if proj_txt:
-        body_parts.append(proj_txt)
 
     return {
         "title": header_title[:300],
@@ -150,8 +147,8 @@ def analyze_text(state: Any, roots=None, chain=None, *, entity_kind: str = "publ
     roots = roots if roots is not None else compiler.resolve_roots(entity_kind=entity_kind)
     questions, slots = compiler.compile_questions(roots, entity_kind=entity_kind)
     result = backends.decide_with_chain(state, questions, chain=chain)
-    noul_thr = float(conf.ai("person_min_confidence") or 0.50) if entity_kind == "person" else 0.5
-    decoded = compiler.decode(result, slots, noul_threshold=noul_thr)
+    noul_thr = float(conf.ai("person_min_confidence") or 0.54) if entity_kind == "person" else 0.5
+    decoded = compiler.decode(result, slots, noul_threshold=noul_thr, state=state)
     decoded["tree_version"] = compiler.tree_version([r.pk for r in roots])
     decoded["questions"] = {k: q.as_payload() for k, q in questions.items()}
     decoded["raw"] = result.as_dict()

@@ -109,7 +109,7 @@ class InProcessOnnxRunner:
         model: str = "convaiinnovations/laya-multilingual",
         threads: int = 8,
         max_len: int = 384,
-        head_max_len: int = 144,
+        head_max_len: int = 192,
     ):
         import onnxruntime as ort  # type: ignore
         from laya.onnx_agent import ONNXAgent  # type: ignore

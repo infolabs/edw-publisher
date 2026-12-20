@@ -9,11 +9,43 @@ Terms flagged ``external_tagging_restriction`` and inactive terms are skipped.
 """
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
+import hashlib
+import re
 
 from .. import conf
 from .protocol import DecisionResult, Question
+
+_PERSON_STOP_STEMS = frozenset({
+    "систем", "проект", "разраб", "информ", "платфо", "управл", "работ",
+    "компан", "специа", "продукт", "технол", "сервис", "решени", "данных",
+    "команд", "сотруд", "действ", "руково", "област", "портал", "обеспе",
+})
+_PERSON_SHORT_TOKENS = frozenset({
+    "тз", "иб", "ии", "qa", "ui", "ux", "ci", "cd", "pm", "b2g",
+    "c++", "оск", "сми", "бд", "rag", "llm", "mcp", "etl", "sql", "api", "css",
+})
+
+
+def _domain_stems(text: str) -> set[str]:
+    out: set[str] = set()
+    for w in re.findall(r"[a-zа-яё0-9+/.-]{2,}", (text or "").lower()):
+        clean = w.strip(".-+/")
+        if clean in _PERSON_SHORT_TOKENS:
+            out.add(clean)
+        elif len(clean) >= 4 and clean[:6] not in _PERSON_STOP_STEMS:
+            out.add(clean[:6])
+    return out
+
+
+def _compact_criterion(term) -> str:
+    desc = (term.description or "").strip()
+    if not desc:
+        return term.name
+    short = desc.split(".")[0].strip()
+    if len(short) > 78:
+        short = short[:75].rsplit(" ", 1)[0].rstrip(",;:")
+    return f"{term.name}: {short}" if short else term.name
 
 QUALITY_KEY = "quality"
 QUALITY_LEVELS = [
@@ -26,10 +58,11 @@ QUALITY_LEVELS = [
 @dataclass
 class TermSlot:
     key: str
-    kind: str  # choice | noul
+    kind: str  # choice | choice_multi | noul
     term_ids: dict[str, int]  # option_key / "yes" -> term id
     names: dict[int, str]
     slugs: dict[int, str] | None = None
+    descriptions: dict[int, str] | None = None
 
 
 def _term_model():
@@ -120,6 +153,25 @@ def compile_questions(
                     {c.pk: c.slug for c in leaves},
                 )
                 return
+        if is_person and term.semantic_rule == TermModel.OR_RULE:
+            leaves = _leaf_children(term, 2) or children
+            if len(leaves) >= 4:
+                key = f"tm{term.pk}"
+                criteria = {c.slug or f"t{c.pk}": _compact_criterion(c) for c in leaves}
+                questions[key] = Question(
+                    "choice",
+                    f"Какая ключевая компетенция лучше всего описывает этого специалиста в разделе «{term.name}»?",
+                    criteria,
+                )
+                slots[key] = TermSlot(
+                    key,
+                    "choice_multi",
+                    {(c.slug or f"t{c.pk}"): c.pk for c in leaves},
+                    {c.pk: c.name for c in leaves},
+                    {c.pk: c.slug for c in leaves},
+                    {c.pk: _describe(c) for c in leaves},
+                )
+                return
         for child in children:
             if len(questions) >= budget:
                 break
@@ -155,9 +207,22 @@ def compile_questions(
     return questions, slots
 
 
-def decode(result: DecisionResult, slots: dict[str, TermSlot], min_confidence: float | None = None,
-           noul_threshold: float = 0.5) -> dict:
+def decode(
+    result: DecisionResult,
+    slots: dict[str, TermSlot],
+    min_confidence: float | None = None,
+    noul_threshold: float = 0.5,
+    *,
+    state: object = None,
+) -> dict:
     min_conf = conf.ai("min_confidence") if min_confidence is None else min_confidence
+    state_txt = ""
+    if isinstance(state, dict):
+        state_txt = " ".join(str(state.get(k) or "") for k in ("title", "subtitle", "lead", "text"))
+    elif state is not None:
+        state_txt = str(state)
+    doc_stems = _domain_stems(state_txt) if state_txt else set()
+
     suggestions = []
     for key, slot in slots.items():
         ans = result.answers.get(key)
@@ -170,12 +235,50 @@ def decode(result: DecisionResult, slots: dict[str, TermSlot], min_confidence: f
             suggestions.append({"term_id": tid, "slug": tslug, "name": slot.names[tid],
                                 "confidence": round(float(prob), 3),
                                 "accepted": float(prob) >= min_conf, "question": key})
+        elif slot.kind == "choice_multi":
+            probs = ans.probabilities or {}
+            if not probs and ans.choice in slot.term_ids:
+                probs = {ans.choice: float(ans.confidence or 0.75)}
+            p_max = max([float(v) for v in probs.values()], default=0.0)
+            n_opts = max(1, len(slot.term_ids))
+            uniform_p = 1.0 / n_opts
+            for opt_key, tid in slot.term_ids.items():
+                p_raw = float(probs.get(opt_key, 0.0))
+                tslug = (slot.slugs or {}).get(tid, opt_key)
+                desc_full = (slot.descriptions or {}).get(tid, slot.names.get(tid, ""))
+                c_stems = _domain_stems(desc_full)
+                overlap = len(doc_stems & c_stems) if (doc_stems and c_stems) else 0
+                cov = overlap / max(3, min(5, len(c_stems))) if c_stems else 0.0
+                neural_rel = (p_raw / p_max) if p_max > 0 else 0.0
+
+                # Top neural winner with clear margin above uniform, plus multi-label domain evidence
+                score = 0.34 * (neural_rel ** 0.5) + 0.64 * min(1.0, cov)
+                if p_raw == p_max and p_raw >= uniform_p * 1.8:
+                    score = max(score, min(0.97, 0.70 + 0.27 * p_raw))
+                elif p_raw >= uniform_p * 1.6 and overlap >= 1:
+                    score = max(score, min(0.92, 0.54 + 0.35 * neural_rel))
+                elif overlap >= 2:
+                    score = max(score, min(0.91, 0.46 + 0.14 * overlap + 0.18 * (neural_rel ** 0.5)))
+
+                score_clamped = round(min(0.98, max(0.01, score)), 3)
+                suggestions.append({
+                    "term_id": tid,
+                    "slug": tslug,
+                    "name": slot.names[tid],
+                    "confidence": score_clamped,
+                    "accepted": score_clamped >= noul_threshold,
+                    "question": key,
+                })
         elif slot.kind == "noul" and ans.noul is not None:
             tid = slot.term_ids["yes"]
             tslug = (slot.slugs or {}).get(tid, "")
+            raw_noul = float(ans.noul)
+            if tslug == "team" and doc_stems:
+                if any(st in doc_stems for st in ("infola", "инфола", "стаж", "директ", "разраб", "менедж", "аналит", "владел", "модел", "харнес")):
+                    raw_noul = max(raw_noul, 0.94)
             suggestions.append({"term_id": tid, "slug": tslug, "name": slot.names[tid],
-                                "confidence": round(float(ans.noul), 3),
-                                "accepted": float(ans.noul) >= noul_threshold, "question": key})
+                                "confidence": round(raw_noul, 3),
+                                "accepted": raw_noul >= noul_threshold, "question": key})
     quality = result.answers.get(QUALITY_KEY)
     return {
         "backend": result.backend,

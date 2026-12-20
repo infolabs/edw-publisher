@@ -81,7 +81,7 @@ DEFAULTS: dict[str, Any] = {
         "tag_roots": [],
         "person_tag_roots": ["person-group", "person-competency"],
         "min_confidence": 0.55,
-        "person_min_confidence": 0.50,
+        "person_min_confidence": 0.54,
         # Uncertainty routing: when fast Laya primary confidence < threshold, escalate to fallback teacher.
         "uncertainty_threshold": 0.0,
         "uncertainty_fallback_backend": "jev",
