@@ -482,6 +482,11 @@ def router(request, path=""):
         if pub is None and _can_staff_preview(request):
             pub = Pub.objects.filter(pk=pk).first()
             is_preview = True
+        if pub is None or path not in (pub.get_detail_url(), pub.get_markdown_url()):
+            legacy_pub_redir = _resolve_legacy_redirect(request, path)
+            if legacy_pub_redir is not None:
+                request._edwpub_route = "legacy_redirect"
+                return legacy_pub_redir
         if pub is None:
             raise Http404
         canonical = pub.get_detail_url()
