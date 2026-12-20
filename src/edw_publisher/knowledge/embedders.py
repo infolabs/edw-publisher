@@ -230,8 +230,10 @@ class OnnxEmbedder(BaseEmbedder):
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
                 sess = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
                 tok = Tokenizer.from_file(str(tok_path))
-                tok.no_padding()
-                tok.no_truncation()
+                if hasattr(tok, "no_padding"):
+                    tok.no_padding()
+                if hasattr(tok, "no_truncation"):
+                    tok.no_truncation()
 
                 self._input_names = {i.name for i in sess.get_inputs()}
                 self._out_name = sess.get_outputs()[0].name
