@@ -13,6 +13,7 @@ from dataclasses import asdict
 from django.apps import apps
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.cache import cache
+from django.db.models import Case, IntegerField, Value, When
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -20,7 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .. import conf, roles
-from ..ai import compiler, resolver, service, structural
+from ..ai import compiler, dataset, registry, resolver, service, structural
 from ..ai.protocol import Answer, DecisionResult, canonicalize_s1_payload
 from ..blocks.loader import load_blocks
 
@@ -154,11 +155,25 @@ def _worker_ok(request) -> bool:
 WORKER_HEARTBEAT_CACHE_KEY = "edwpub:ai:worker_heartbeat"
 
 
-def record_worker_heartbeat(worker_name: str) -> None:
+def record_worker_heartbeat(
+    worker_name: str,
+    *,
+    active_model: str = "",
+    training_busy: bool | None = None,
+) -> None:
     ttl = int(conf.ai("pull_worker_heartbeat_ttl") or 20)
+    prev = cache.get(WORKER_HEARTBEAT_CACHE_KEY)
+    prev_dict = prev if isinstance(prev, dict) else {}
+    eff_model = (active_model or prev_dict.get("active_model") or "")[:80]
+    eff_busy = bool(prev_dict.get("training_busy")) if training_busy is None else bool(training_busy)
     cache.set(
         WORKER_HEARTBEAT_CACHE_KEY,
-        {"worker": (worker_name or "pull-worker")[:64], "ts": time.time()},
+        {
+            "worker": (worker_name or prev_dict.get("worker") or "pull-worker")[:64],
+            "active_model": eff_model,
+            "training_busy": eff_busy,
+            "ts": time.time(),
+        },
         timeout=max(5, ttl),
     )
 
@@ -169,22 +184,66 @@ def next_job(request):
     if not _worker_ok(request):
         return HttpResponseForbidden()
     worker_name = request.META.get("HTTP_X_WORKER", "")[:64]
-    record_worker_heartbeat(worker_name)
+    worker_model = request.META.get("HTTP_X_WORKER_MODEL", "")[:80]
+    training_hdr = request.META.get("HTTP_X_WORKER_TRAINING", "")
+    training_busy = training_hdr == "1" if training_hdr in ("0", "1") else None
+    record_worker_heartbeat(worker_name, active_model=worker_model, training_busy=training_busy)
+
+    desired = registry.desired_model_payload()
     Job = _job_model()
-    job = Job.objects.filter(state="queued").order_by("created_at").first()
+    qs = Job.objects.filter(state="queued")
+    if training_busy:
+        qs = qs.exclude(kind="distill_train")
+    qs = qs.annotate(
+        _prio=Case(
+            When(kind="sync_decide", then=Value(0)),
+            When(kind="analyze", then=Value(1)),
+            When(kind="distill_train", then=Value(2)),
+            default=Value(1),
+            output_field=IntegerField(),
+        )
+    ).order_by("_prio", "created_at")
+
+    job = qs.first()
     if job is None:
-        return JsonResponse({"job": None})
+        return JsonResponse({"job": None, "desired_model": desired}, json_dumps_params={"ensure_ascii": False})
     updated = Job.objects.filter(pk=job.pk, state="queued").update(
-        state="taken", taken_by=worker_name, updated_at=timezone.now())
+        state="taken", taken_by=worker_name, updated_at=timezone.now()
+    )
     if not updated:
-        return JsonResponse({"job": None})
+        return JsonResponse({"job": None, "desired_model": desired}, json_dumps_params={"ensure_ascii": False})
+
+    if job.kind == "distill_train":
+        vtag = str((job.payload or {}).get("version_tag") or "")
+        registry.mark_artifact_training(vtag, worker_name=worker_name, job_id=job.pk)
+        return JsonResponse(
+            {
+                "job": {
+                    "id": job.pk,
+                    "kind": "distill_train",
+                    "payload": job.payload or {},
+                },
+                "desired_model": desired,
+            },
+            json_dumps_params={"ensure_ascii": False},
+        )
+
     c_state, c_questions = canonicalize_s1_payload(
         job.payload["state"],
         job.payload["questions"],
     )
-    return JsonResponse({"job": {"id": job.pk, "state": c_state,
-                                 "questions": c_questions}},
-                        json_dumps_params={"ensure_ascii": False})
+    return JsonResponse(
+        {
+            "job": {
+                "id": job.pk,
+                "kind": job.kind,
+                "state": c_state,
+                "questions": c_questions,
+            },
+            "desired_model": desired,
+        },
+        json_dumps_params={"ensure_ascii": False},
+    )
 
 
 @csrf_exempt
@@ -192,12 +251,28 @@ def next_job(request):
 def job_result(request, job_id):
     if not _worker_ok(request):
         return HttpResponseForbidden()
-    record_worker_heartbeat(request.META.get("HTTP_X_WORKER", "")[:64])
+    worker_name = request.META.get("HTTP_X_WORKER", "")[:64]
+    worker_model = request.META.get("HTTP_X_WORKER_MODEL", "")[:80]
+    record_worker_heartbeat(worker_name, active_model=worker_model)
     job = get_object_or_404(_job_model(), pk=job_id)
     body = json.loads(request.body or "{}")
     if body.get("error"):
-        job.state, job.error = "failed", str(body["error"])[:2000]
+        err_txt = str(body["error"])[:2000]
+        job.state, job.error = "failed", err_txt
         job.save(update_fields=["state", "error", "updated_at"])
+        if job.kind == "distill_train":
+            vtag = str((job.payload or {}).get("version_tag") or "")
+            if vtag:
+                registry.register_trained_artifact(
+                    {"version_tag": vtag, "job_id": job.pk, "error": err_txt},
+                    worker_name=worker_name,
+                )
+        return JsonResponse({"ok": True})
+    if job.kind == "distill_train":
+        job.state = "done"
+        job.backend = str(body.get("backend") or "distill_trainer")[:30]
+        job.result = body
+        job.save(update_fields=["state", "backend", "result", "updated_at"])
         return JsonResponse({"ok": True})
     result = DecisionResult(
         backend=body.get("backend", "laya_worker"), model=body.get("model", ""),
@@ -285,3 +360,74 @@ def reload_model(request):
         http_b = backends.LayaHttpBackend()
         out["http"] = http_b.reload_remote(onnx_path=onnx_path, ckpt=ckpt)
     return JsonResponse(out, json_dumps_params={"ensure_ascii": False})
+
+
+@csrf_exempt
+@require_GET
+def distill_bundle(request):
+    """Export Zero-PII multi-contour training & Gold sentinel bundle to the Bearer-authenticated worker."""
+    if not _worker_ok(request):
+        return HttpResponseForbidden()
+    worker_name = request.META.get("HTTP_X_WORKER", "")[:64]
+    worker_model = request.META.get("HTTP_X_WORKER_MODEL", "")[:80]
+    record_worker_heartbeat(worker_name, active_model=worker_model)
+
+    limit = max(1, min(int(request.GET.get("limit") or 1000), 5000))
+    paired_or_gold = dataset.export_training_dataset(limit=limit, only_paired_or_gold=True)
+    gold_only = dataset.export_training_dataset(limit=limit, only_gold=True)
+    active = registry.get_active_artifact()
+    return JsonResponse(
+        {
+            "ok": True,
+            "records": paired_or_gold["records"],
+            "gold_records": gold_only["records"],
+            "summary": paired_or_gold["summary"],
+            "active_model": registry.serialize_artifact(active) if active is not None else None,
+        },
+        json_dumps_params={"ensure_ascii": False},
+    )
+
+
+@csrf_exempt
+@require_POST
+def register_model_artifact(request):
+    """Register a fine-tuned ONNX candidate from the GPU worker and evaluate `RegressionGate`."""
+    if not _worker_ok(request):
+        return HttpResponseForbidden()
+    worker_name = request.META.get("HTTP_X_WORKER", "")[:64]
+    worker_model = request.META.get("HTTP_X_WORKER_MODEL", "")[:80]
+    record_worker_heartbeat(worker_name, active_model=worker_model, training_busy=False)
+    try:
+        body = json.loads(request.body or "{}")
+    except ValueError:
+        return JsonResponse({"ok": False, "error": "Некорректный JSON манифеста модели."}, status=400)
+    res = registry.register_trained_artifact(body if isinstance(body, dict) else {}, worker_name=worker_name)
+    return JsonResponse(res, status=200 if res.get("ok") else 400, json_dumps_params={"ensure_ascii": False})
+
+
+@csrf_exempt
+@require_POST
+def report_model_health(request):
+    """Receive worker Hot-Swap confirmation or trigger Self-Healing Auto-Rollback on ONNX load error."""
+    if not _worker_ok(request):
+        return HttpResponseForbidden()
+    worker_name = request.META.get("HTTP_X_WORKER", "")[:64]
+    worker_model = request.META.get("HTTP_X_WORKER_MODEL", "")[:80]
+    try:
+        body = json.loads(request.body or "{}")
+    except ValueError:
+        return JsonResponse({"ok": False, "error": "Некорректный JSON отчёта здоровья."}, status=400)
+    vtag = str(body.get("version_tag") or "").strip()
+    is_ok = bool(body.get("ok", True))
+    record_worker_heartbeat(
+        worker_name,
+        active_model=vtag if is_ok and vtag else worker_model,
+    )
+    res = registry.record_worker_health(
+        version_tag=vtag,
+        ok=is_ok,
+        worker_name=worker_name,
+        error=str(body.get("error") or ""),
+        warmup_ms=body.get("warmup_ms"),
+    )
+    return JsonResponse(res, json_dumps_params={"ensure_ascii": False})

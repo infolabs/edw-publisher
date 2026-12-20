@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import timedelta
+from datetime import datetime, time as dt_time, timedelta
 from typing import Any
 
 from django.apps import apps
@@ -35,7 +35,7 @@ _PUBLISHER_SECTION_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "publisher_observability",
         "ИИ-контур, аудит и телеметрия",
-        ("contentrevision", "knowledgechunk", "aidecisiontrace", "aijob", "editorialevent", "telemetryrollup"),
+        ("aimodelartifact", "contentrevision", "knowledgechunk", "aidecisiontrace", "aijob", "editorialevent", "telemetryrollup"),
     ),
 )
 
@@ -98,6 +98,7 @@ def _configured_publisher_model_map() -> tuple[str | None, dict[str, tuple[str, 
         "SITE_SETTINGS_MODEL": "sitesettings",
         "REVISION_MODEL": "contentrevision",
         "KNOWLEDGE_CHUNK_MODEL": "knowledgechunk",
+        "AI_MODEL_ARTIFACT_MODEL": "aimodelartifact",
         "AI_TRACE_MODEL": "aidecisiontrace",
         "AI_JOB_MODEL": "aijob",
         "EDITORIAL_EVENT_MODEL": "editorialevent",
@@ -187,8 +188,13 @@ def regroup_publisher_app_list(apps_list: list[dict[str, Any]]) -> list[dict[str
 def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, Any]:
     """Assemble fast, Zero-PII live KPIs, S1 telemetry, GEO traffic, and queues for `/admin/`."""
     now = timezone.now()
-    since_24h = now - timedelta(hours=24)
-    since_7d = now - timedelta(days=6)
+    current_tz = timezone.get_current_timezone()
+    local_today = timezone.localdate(now)
+    start_day = local_today - timedelta(days=6)
+    # Align 7-day KPIs with the exact 7 calendar days shown in the daily bar chart (00:00 local of start_day .. now)
+    since_7d = timezone.make_aware(datetime.combine(start_day, dt_time.min), current_tz)
+    # Hourly buckets store HH:00:00 UTC: include the current partial hour + previous 23 full hours (rolling 24h)
+    since_24h = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=23)
     since_30d = now - timedelta(days=30)
 
     Pub = _opt_model("PUBLICATION_MODEL")
@@ -488,39 +494,84 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
                 "css_width": f"{min(100.0, rel_w):.1f}",
             })
 
-        local_today = timezone.localdate(now)
-        start_day = local_today - timedelta(days=6)
-        day_map = {
-            r["day"]: int(r["h"] or 0)
-            for r in Telemetry.objects.filter(bucket__gte=now - timedelta(days=8))
-            .annotate(day=TruncDate("bucket"))
-            .values("day")
+        day_map: dict[Any, int] = {}
+        day_aud_map: dict[Any, dict[str, int]] = {}
+        for r in (
+            Telemetry.objects.filter(bucket__gte=since_7d)
+            .annotate(day=TruncDate("bucket", tzinfo=current_tz))
+            .values("day", "audience")
             .annotate(h=Sum("hits"))
-        }
+        ):
+            d_key = r["day"]
+            cnt_val = int(r["h"] or 0)
+            day_map[d_key] = day_map.get(d_key, 0) + cnt_val
+            slot_aud = day_aud_map.setdefault(d_key, {})
+            slot_aud[str(r["audience"] or "other")] = slot_aud.get(str(r["audience"] or "other"), 0) + cnt_val
+
         max_day_hits = max([1, *(day_map.get(start_day + timedelta(days=i), 0) for i in range(7))])
         for offset in range(7):
             d = start_day + timedelta(days=offset)
             dh = day_map.get(d, 0)
+            aud_br = day_aud_map.get(d, {})
+            is_today = d == local_today
             bar_pct = max(10, int(round((dh * 100.0) / max_day_hits))) if dh > 0 else 0
+            day_lbl = d.strftime("%d.%m")
+            if dh > 0:
+                tip = (
+                    f"{day_lbl}{' (сегодня с 00:00 МСК)' if is_today else ''}: {dh} запр. "
+                    f"(люди: {aud_br.get('human', 0)}, поиск: {aud_br.get('search', 0)}, "
+                    f"ИИ/LLM: {aud_br.get('llm', 0)}, API/мониторинг: {aud_br.get('other', 0)})"
+                )
+            else:
+                tip = f"{day_lbl}: нет накопленных срезов за эти сутки"
             telemetry["daily_bars"].append({
-                "label": d.strftime("%d.%m"),
+                "label": day_lbl,
                 "hits": dh,
                 "height_pct": bar_pct,
                 "is_zero": dh == 0,
-                "is_today": d == local_today,
+                "is_today": is_today,
+                "tooltip": tip,
             })
+        telemetry["today_hits"] = day_map.get(local_today, 0)
+        telemetry["tz_label"] = timezone.get_current_timezone_name()
 
-    # 7. System-One (`Laya S1`) Pull-Worker & MCP Status
+    # 7. System-One (`Laya S1`) Pull-Worker, ONNX Registry & MCP Status
     hb = cache.get("edwpub:ai:worker_heartbeat")
     ttl = float(conf.ai("pull_worker_heartbeat_ttl") or 20.0)
     hb_age = (time.time() - float(hb.get("ts") or 0.0)) if isinstance(hb, dict) and hb.get("ts") else None
     worker_online = bool(hb_age is not None and hb_age <= ttl)
+    ArtifactM = _opt_model("AI_MODEL_ARTIFACT_MODEL")
+    models_url = _admin_url_if_permitted(admin_site, request, ArtifactM, "changelist")
     traces_url = _admin_url_if_permitted(admin_site, request, Trace, "changelist")
     jobs_url = _admin_url_if_permitted(admin_site, request, Job, "changelist")
+
+    active_model_tag = (hb.get("active_model") if isinstance(hb, dict) else "") or ""
+    new_gold_traces = 0
+    auto_distill_threshold = int(conf.ai("auto_distill_threshold") or 25)
+    auto_distill_enabled = True
+    inflight_training = ""
+    if ArtifactM is not None:
+        try:
+            from .ai import dataset as ai_dataset, registry as ai_registry
+
+            active_art = ai_registry.get_active_artifact()
+            if not active_model_tag and active_art is not None:
+                active_model_tag = active_art.version_tag
+            pol = ai_registry.distill_policy_settings()
+            auto_distill_threshold = int(pol["auto_distill_threshold"])
+            auto_distill_enabled = bool(pol["auto_distill_enabled"])
+            cur_stats = ai_dataset.gold_trace_cursor_stats(ai_registry.latest_trained_cursor())
+            new_gold_traces = int(cur_stats.get("new_gold_traces") or 0)
+            busy, infl = ai_registry.has_inflight_distillation()
+            if busy and infl is not None:
+                inflight_training = getattr(infl, "version_tag", None) or f"job#{getattr(infl, 'pk', '')}"
+        except Exception:
+            pass
 
     ai_stats = {
         "worker_online": worker_online,
         "worker_name": (hb.get("worker") if isinstance(hb, dict) else "") or "pull-worker",
+        "active_model_version": active_model_tag,
         "heartbeat_age_s": int(round(hb_age)) if hb_age is not None else None,
         "decision_chain": " → ".join(conf.ai("decision_chain") or ()),
         "mcp_policy": mcp_policy,
@@ -531,8 +582,13 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         "traces_total": 0,
         "traces_gold": 0,
         "traces_form": 0,
+        "new_gold_traces": new_gold_traces,
+        "auto_distill_threshold": auto_distill_threshold,
+        "auto_distill_enabled": auto_distill_enabled,
+        "inflight_training": inflight_training,
         "avg_agreement_pct": None,
         "queued_jobs": 0,
+        "models_url": models_url,
         "traces_url": traces_url,
         "jobs_url": jobs_url,
         "revisions_url": rev_url,
@@ -757,7 +813,7 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         })
 
     combined_actions.sort(key=lambda item: item["action_time"], reverse=True)
-    recent_actions = combined_actions[:8]
+    recent_actions = combined_actions[:6]
 
     return {
         "quick_actions": quick_actions,

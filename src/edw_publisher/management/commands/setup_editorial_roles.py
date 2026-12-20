@@ -46,7 +46,7 @@ class Command(BaseCommand):
             "publisher_editors": (
                 "add_publication", "change_publication", "view_publication",
                 "add_page", "change_page", "view_page",
-                "view_layouttemplate", "view_person", "view_editorialevent",
+                "view_layouttemplate", "view_person", "view_editorialevent", "view_aimodelartifact",
                 "add_datamart", "change_datamart", "delete_datamart", "view_datamart",
                 "add_term", "change_term", "delete_term", "view_term",
             ),
@@ -58,6 +58,7 @@ class Command(BaseCommand):
                 "add_datamart", "change_datamart", "delete_datamart", "view_datamart",
                 "add_term", "change_term", "delete_term", "view_term",
                 "view_editorialevent", "view_aidecisiontrace", "view_aijob",
+                "add_aimodelartifact", "change_aimodelartifact", "view_aimodelartifact",
             ),
         }
 

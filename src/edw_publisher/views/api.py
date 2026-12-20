@@ -1435,6 +1435,7 @@ def get_mcp_policy(request: HttpRequest) -> JsonResponse:
         "s1_pull_worker": {
             "online": worker_online,
             "worker": hb.get("worker") if isinstance(hb, dict) else None,
+            "active_model": hb.get("active_model") if isinstance(hb, dict) else None,
             "decision_chain": conf.ai("decision_chain"),
         },
     })
@@ -1488,3 +1489,66 @@ def crosspost_sync(request: HttpRequest) -> JsonResponse:
             )
         )
     return _json_ok({"results": results, "sync_records": rows})
+
+
+@editorial_api(roles.EDITOR)
+def manage_s1_models(request: HttpRequest) -> JsonResponse:
+    """MCP management endpoint for the v0.4 S1 ONNX Model Registry, Distillation & Hot-Swap."""
+    from ..ai import registry as ai_registry
+
+    if request.method == "GET":
+        limit = max(1, min(int(request.GET.get("limit") or 15), 50))
+        return _json_ok(ai_registry.registry_status_snapshot(limit=limit))
+
+    if request.method != "POST":
+        return _json_error("Поддерживаются только GET и POST.", status=405)
+
+    try:
+        body = _parse_json(request)
+    except ValueError as exc:
+        return _json_error(str(exc))
+
+    action = str(body.get("action") or "status").strip().lower()
+    if action in ("status", "list"):
+        limit = max(1, min(int(body.get("limit") or 15), 50))
+        return _json_ok(ai_registry.registry_status_snapshot(limit=limit))
+
+    policy = editorial.effective_mcp_publish_policy(request.user)
+    is_chief = bool(request.user.is_superuser or roles.has_role(request.user, roles.EDITOR_IN_CHIEF))
+    if policy != "allow_publish" and not is_chief:
+        return _json_error(
+            "Мутирующие операции с боевым реестром S1-моделей (trigger_train / activate / rollback) "
+            "заблокированы политикой MCP «draft_only» (требуется allow_publish или роль главреда).",
+            status=403,
+        )
+
+    if action == "trigger_train":
+        auto_prom = body.get("auto_promote")
+        res = ai_registry.schedule_distillation_run(
+            triggered_by=request.user,
+            auto_promote=bool(auto_prom) if auto_prom is not None else None,
+            reason=f"mcp:{getattr(request.user, 'username', 'agent')}",
+            epochs=int(body.get("epochs") or 2),
+            replay_limit=int(body.get("replay_limit") or 720),
+        )
+        if not res.get("ok"):
+            return _json_error(str(res.get("error") or "Не удалось поставить задачу дообучения."), status=400)
+        return _json_ok({**res, "snapshot": ai_registry.registry_status_snapshot(limit=10)})
+
+    if action == "activate":
+        target = body.get("version_tag") or body.get("artifact_id")
+        if not target:
+            return _json_error("Для action='activate' укажите version_tag или artifact_id.", status=400)
+        res = ai_registry.activate_artifact(target, actor=request.user)
+        if not res.get("ok"):
+            return _json_error(str(res.get("error") or "Не удалось активировать версию модели."), status=400)
+        return _json_ok({**res, "snapshot": ai_registry.registry_status_snapshot(limit=10)})
+
+    if action == "rollback":
+        reason = str(body.get("reason") or f"MCP rollback ({getattr(request.user, 'username', 'agent')})")
+        res = ai_registry.rollback_to_previous(actor=request.user, reason=reason)
+        if not res.get("ok"):
+            return _json_error(str(res.get("error") or "Не удалось выполнить откат модели."), status=400)
+        return _json_ok({**res, "snapshot": ai_registry.registry_status_snapshot(limit=10)})
+
+    return _json_error(f"Неизвестное действие action={action!r} (ожидалось status | list | trigger_train | activate | rollback).", status=400)

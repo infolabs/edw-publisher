@@ -44,6 +44,9 @@ urlpatterns = [
     path("api/publisher/ai/jobs/next/", ai.next_job, name="ai-next-job"),
     path("api/publisher/ai/jobs/<int:job_id>/", ai.job_status, name="ai-job-status"),
     path("api/publisher/ai/jobs/<int:job_id>/result/", ai.job_result, name="ai-job-result"),
+    path("api/publisher/ai/distill/bundle/", ai.distill_bundle, name="ai-distill-bundle"),
+    path("api/publisher/ai/models/register/", ai.register_model_artifact, name="ai-models-register"),
+    path("api/publisher/ai/models/report-health/", ai.report_model_health, name="ai-models-report-health"),
     path("api/publisher/telemetry/", ai.telemetry_report, name="telemetry"),
     path("api/publisher/editorial/entity-ref-search/", api.entity_ref_search, name="entity-ref-search"),
     path("api/publisher/editorial/block-editor-context/", block_editor_views.block_editor_context, name="block-editor-context"),
@@ -69,6 +72,7 @@ urlpatterns = [
     path("api/publisher/mcp/geo-audit/", api.geo_audit, name="mcp-geo-audit"),
     path("api/publisher/mcp/telemetry/", api.telemetry, name="mcp-telemetry"),
     path("api/publisher/mcp/training-dataset/", api.training_dataset, name="mcp-training-dataset"),
+    path("api/publisher/mcp/s1-models/", api.manage_s1_models, name="mcp-s1-models"),
     path("api/publisher/mcp/crosspost/sync/", api.crosspost_sync, name="mcp-crosspost-sync"),
     # Stage 1 AI-Native Page Studio endpoints (block surgery, revisions, design-system, preflight, media & forms).
     path("api/publisher/mcp/blocks/patch/", studio.block_patch, name="mcp-block-patch"),

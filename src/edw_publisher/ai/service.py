@@ -602,3 +602,9 @@ def record_gold(entity):
             trace.gold_layout = getattr(entity, "effective_layout", "") or getattr(entity, "layout_key", "") or ""
         trace.gold_at = timezone.now()
         trace.save(update_fields=["gold_terms", "gold_layout", "gold_at"])
+        try:
+            from . import registry
+
+            registry.maybe_schedule_auto_distillation(reason=f"record_gold:{infer_entity_kind(entity)}")
+        except Exception as exc:
+            log.debug("auto-distillation check skipped on record_gold: %s", exc)

@@ -1,6 +1,6 @@
 ---
 name: edw-webmaster
-description: Governed AI webmaster workflow for edw-publisher and django-edw portals — assembling typed 24-block pages, news/case-study workflows, team CV profiles with smart focal portraits & S1 competency autotagging, LayoutTemplate previews & S1 routing-profile autotagging, controlled DataMart deactivation/deletion, 9:16/16:9 chaptered video showcases, Hybrid RAG knowledge retrieval (publisher_knowledge_search), Shadow Draft revisions, 1-tap messenger approvals (/editorial/review/<token>/), semantic entity-ref gardening, public_reachability (Why-404) diagnostics, GEO 100/100, and multimodal Desktop/Mobile Visual QA via MCP.
+description: Governed AI webmaster workflow for edw-publisher and django-edw portals — assembling typed 24-block pages, news/case-study workflows, team CV profiles with smart focal portraits & S1 competency autotagging, LayoutTemplate previews & S1 routing-profile autotagging, Continuous S1 Distillation & ONNX Model Registry (publisher_manage_s1_models), controlled DataMart deactivation/deletion, 9:16/16:9 chaptered video showcases, Hybrid RAG knowledge retrieval (publisher_knowledge_search), Shadow Draft revisions, 1-tap messenger approvals (/editorial/review/<token>/), semantic entity-ref gardening, public_reachability (Why-404) diagnostics, GEO 100/100, and multimodal Desktop/Mobile Visual QA via MCP.
 ---
 
 # EDW Publisher — Governed AI Webmaster Skill (`edw-publisher` + `edw-mcp`)
@@ -10,7 +10,7 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 ## 1. Golden Rules (Read Before Mutating Content)
 
 1. **Inspect Policy, Active Profile & Design System First**:
-   - Call `publisher_get_mcp_policy` to check `mcp_publish_policy` (`draft_only` vs `allow_publish`), active role profile (`mcp_profile`: `full` = 47 tools, `webmaster` = 38, `journalist` = 16, `analyst` = 16 read-only), and live System-One worker telemetry (`s1_pull_worker.online`).
+   - Call `publisher_get_mcp_policy` to check `mcp_publish_policy` (`draft_only` vs `allow_publish`), active role profile (`mcp_profile`: `full` = 48 tools, `webmaster` = 39, `journalist` = 16, `analyst` = 17 read-only), and live System-One worker telemetry (`s1_pull_worker.online`, `s1_pull_worker.active_model`).
    - Call `publisher_get_design_system` (or read MCP resource `publisher://design-system/catalog`) once per session to inspect all **24 typed `ContentBlock` schemas** and host CSS theme tokens.
    - Use **`publisher_knowledge_search`** (`query`, optional `entity_kinds`, `term_ids`, `year`, `page`, `include_drafts=true|false`) to verify portal facts, software registry/patent numbers, prior case studies, or team competencies in `~300–500` tokens via Hybrid RAG (`FTS + ONNX Dense + RRF` with two-stage adaptive noise cutoff & extractive `answer_capsule`) instead of crawling full pages.
 2. **Typed Sections Over Raw `rich_text` Layout HTML**:
@@ -69,3 +69,7 @@ Use this skill whenever creating, editing, auditing, or diagnosing pages (`Page`
 4. **System-One (`S1`) Routing-Profile Autotagging for `LayoutTemplate`**:
    - Every `LayoutTemplate` carries a visual studio `preview` (`FilerImageField`), a clear editorial usage annotation (`description` — «Когда применять»), and EDW routing terms ranked by `semantic_similar(mode="routing")`.
    - Call `publisher_analyze_draft(layout_id=<id>)` (or `entity_kind="layout"`, `key`, `title`, `target`, `description`, optional `apply=true`) to derive the layout's multi-label EDW routing profile (`view-layout`, `content-shape`, `publication-genre`, `publication-subject`, `person-group`) from its «Когда применять» annotation and DTL template code signals (`XOR`-branch multiselect `allow_xor_working_terms=true` is enabled for `LayoutTemplate` routing profiles).
+5. **Continuous `S1` Distillation & ONNX Model Registry (`v0.4`, `publisher_manage_s1_models`)**:
+   - Human-approved Gold `AIDecisionTrace` labels across all 4 contours (`publication`, `person`, `layout`, `form_triage`) automatically schedule a background GPU distillation run (`AIJob(kind="distill_train")`) once unconsumed Gold traces reach `SiteSettings.s1_auto_distill_threshold` (default `25`).
+   - Every trained ONNX release is evaluated against the Frozen Held-Out Test Set + Portal Gold Sentinel via `RegressionGate` (`choice_accuracy`, `ECE`, `noul_f1`, `spam_f1 >= 0.97`, `legit_fpr <= 0.01`, `max_logit_diff <= 1e-4`). Models passing the gate auto-promote (`SiteSettings.s1_auto_promote_on_gate=True`) via zero-downtime Double-Buffered Hot-Swap (`< 1 s`) on `edw-publisher-ai-worker`, with `SHA-256` verification and Self-Healing Auto-Rollback on load errors.
+   - Use `publisher_manage_s1_models` (`action="status" | "list" | "trigger_train" | "activate" | "rollback"`; mutating actions require `allow_publish` or chief-editor privileges) to inspect the active ONNX version, trigger on-demand fine-tuning, or roll back instantly.

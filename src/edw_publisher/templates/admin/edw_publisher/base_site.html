@@ -3,6 +3,14 @@
 
 {% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:_('Django site admin') }}{% endblock %}
 
+{% block extrastyle %}
+  {{ block.super }}
+  <style {% csp_nonce_attr %}>
+    #changelist .changelist-form-container > div { min-width: 0; }
+    #changelist .results { overflow-x: auto; max-width: 100%; }
+  </style>
+{% endblock %}
+
 {% block extrahead %}
   {{ block.super }}
   {% if publisher_admin_favicon_url %}

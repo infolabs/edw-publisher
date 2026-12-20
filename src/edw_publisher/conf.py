@@ -21,6 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "FEED_MODEL": None,
     "AI_JOB_MODEL": None,
     "AI_TRACE_MODEL": None,
+    "AI_MODEL_ARTIFACT_MODEL": None,
     "EDITORIAL_EVENT_MODEL": None,
     "TELEMETRY_MODEL": None,
     "EXTERNAL_SYNC_MODEL": None,
@@ -87,6 +88,13 @@ DEFAULTS: dict[str, Any] = {
         "uncertainty_fallback_backend": "jev",
         # Bearer token of the pull worker (remote Laya on the GPU node).
         "worker_token": "",
+        # v0.4 Continuous Active-Learning Distillation & ONNX Model Registry defaults.
+        "baseline_version_tag": "s1-v0.3.0-stage-c",
+        "worker_baseline_ckpt": "",
+        "worker_baseline_onnx": "",
+        "auto_distill_enabled": True,
+        "auto_distill_threshold": 25,
+        "auto_promote_on_gate": True,
     },
     # Two-way crossposting (Site <-> VK / MAX) with transactional Outbox & anti-echo.
     "CROSSPOST": {

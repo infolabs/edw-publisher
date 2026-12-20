@@ -35,11 +35,16 @@ IGNORED_PATH_PREFIXES = (
     "/media/",
     "/admin/jsi18n",
     "/api/publisher/ai/jobs/",
+    "/api/publisher/ai/distill/",
+    "/api/publisher/ai/models/",
 )
 IGNORED_ROUTES = frozenset({
     "edw_publisher:ai-next-job",
     "edw_publisher:ai-job-result",
     "edw_publisher:ai-job-status",
+    "edw_publisher:ai-distill-bundle",
+    "edw_publisher:ai-models-register",
+    "edw_publisher:ai-models-report-health",
 })
 
 _DRAIN_HASH_LUA = """

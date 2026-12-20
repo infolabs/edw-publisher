@@ -145,11 +145,13 @@
         </div>
       </article>
 
-      {# Card 4: System-One AI Worker & MCP Governance #}
+      {# Card 4: System-One AI Worker, ONNX Registry & MCP Governance #}
       <article class="edwpub-card">
         <div class="edwpub-card-head">
           <span class="edwpub-card-kicker">Контур System-One и MCP</span>
-          {% if d.ai_system.traces_url %}
+          {% if d.ai_system.models_url %}
+            <a href="{{ d.ai_system.models_url }}" class="edwpub-card-more">Модели →</a>
+          {% elif d.ai_system.traces_url %}
             <a href="{{ d.ai_system.traces_url }}" class="edwpub-card-more">Трассы →</a>
           {% endif %}
         </div>
@@ -164,7 +166,10 @@
               {% endif %}
             </div>
             <div class="edwpub-ai-sub">
-              Политика MCP:
+              {% if d.ai_system.active_model_version %}
+                ONNX: <code>{{ d.ai_system.active_model_version }}</code> ·
+              {% endif %}
+              MCP:
               {% if d.ai_system.settings_url %}
                 <a href="{{ d.ai_system.settings_url }}">{{ d.ai_system.mcp_policy_label }}</a>
               {% else %}
@@ -174,13 +179,23 @@
           </div>
         </div>
         <div class="edwpub-pill-row">
-          <span class="edwpub-stat-pill">
-            Эталонов Gold: <strong>{{ d.ai_system.traces_gold }}</strong> / {{ d.ai_system.traces_total }}
-          </span>
-          {% if d.ai_system.avg_agreement_pct is not None %}
+          {% if d.ai_system.traces_url %}
+            <a href="{{ d.ai_system.traces_url }}" class="edwpub-stat-pill">
+              Эталонов Gold: <strong>{{ d.ai_system.traces_gold }}</strong> / {{ d.ai_system.traces_total }}
+            </a>
+          {% else %}
             <span class="edwpub-stat-pill">
-              Согласие: <strong>{{ d.ai_system.avg_agreement_pct }}%</strong>
+              Эталонов Gold: <strong>{{ d.ai_system.traces_gold }}</strong> / {{ d.ai_system.traces_total }}
             </span>
+          {% endif %}
+          {% if d.ai_system.inflight_training %}
+            <a href="{{ d.ai_system.models_url|default:'#' }}" class="edwpub-stat-pill is-info">
+              Обучается: <strong>{{ d.ai_system.inflight_training }}</strong>
+            </a>
+          {% elif d.ai_system.models_url %}
+            <a href="{{ d.ai_system.models_url }}" class="edwpub-stat-pill" title="Новых эталонов Gold до автоматического запуска дообучения S1">
+              Новых Gold: <strong>+{{ d.ai_system.new_gold_traces }} / {{ d.ai_system.auto_distill_threshold }}</strong>
+            </a>
           {% endif %}
           {% if d.ai_system.revisions_url %}
             <a href="{{ d.ai_system.revisions_url }}?state__exact=staged" class="edwpub-stat-pill{% if d.ai_system.staged_revisions %} is-warn{% endif %}">
@@ -190,6 +205,7 @@
         </div>
         <div class="edwpub-card-foot">
           Очередь S1-задач: <strong>{{ d.ai_system.queued_jobs }}</strong> · Форм-эталонов: <strong>{{ d.ai_system.traces_form }}</strong>
+          {% if d.ai_system.avg_agreement_pct is not None %} · Согласие: <strong>{{ d.ai_system.avg_agreement_pct }}%</strong>{% endif %}
         </div>
       </article>
     </section>
@@ -206,11 +222,11 @@
         </div>
 
         <div class="edwpub-tele-metrics">
-          <div>
+          <div title="Скользящее окно за последние 24 часа (сегодня с 00:00 — {{ d.telemetry.today_hits|default:0 }} запр.)">
             <div class="edwpub-tele-val">{{ d.telemetry.hits_24h }}</div>
             <div class="edwpub-tele-lbl">запросов за 24 ч</div>
           </div>
-          <div>
+          <div title="Сумма за 7 календарных суток графика ниже">
             <div class="edwpub-tele-val">{{ d.telemetry.hits_7d }}</div>
             <div class="edwpub-tele-lbl">запросов за 7 дн.</div>
           </div>
@@ -274,10 +290,10 @@
           {% endif %}
 
           <div class="edwpub-daily-wrap">
-            <div class="edwpub-subkicker">Динамика запросов по дням</div>
+            <div class="edwpub-subkicker">Динамика запросов по суткам (00:00–23:59)</div>
             <div class="edwpub-daily-chart">
               {% for b in d.telemetry.daily_bars %}
-                <div class="edwpub-day-col{% if b.is_zero %} is-zero{% endif %}" title="{{ b.label }}: {{ b.hits }} запр.">
+                <div class="edwpub-day-col{% if b.is_zero %} is-zero{% endif %}" title="{{ b.tooltip|default:b.label }}">
                   <div class="edwpub-day-count">{{ b.hits }}</div>
                   <div class="edwpub-day-track">
                     {% if not b.is_zero %}

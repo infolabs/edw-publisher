@@ -799,6 +799,73 @@ def register_extension(server, client) -> None:
         handler=handle_export_dataset,
     ))
 
+    def handle_manage_s1_models(args: dict[str, Any]) -> ToolResult:
+        action = str(args.get("action") or "status").strip().lower()
+        if getattr(server, "profile", "full") == "analyst" and action not in ("status", "list"):
+            raise ValueError(
+                "Профиль 'analyst' работает только в режиме чтения: доступны action='status' и action='list'."
+            )
+        if action in ("status", "list"):
+            payload, raw = client.get_json(
+                "/api/publisher/mcp/s1-models/",
+                params={"limit": args.get("limit", 15)},
+            )
+            snap = payload
+        else:
+            payload, raw = _post_json(client, "/api/publisher/mcp/s1-models/", args)
+            snap = payload.get("snapshot") or payload
+
+        wk = snap.get("worker") or {}
+        gc = snap.get("gold_cursor") or {}
+        pol = snap.get("policy") or {}
+        act = snap.get("active_model") or {}
+        lines = [
+            f"Реестр S1-моделей (`action={action}`, целевая версия=`{act.get('version_tag') or '—'}`):",
+            f"- Воркер: `{'онлайн' if wk.get('online') else 'офлайн'}` (`{wk.get('name') or '—'}`), "
+            f"ONNX в памяти=`{wk.get('active_model') or '—'}`, обучение=`{snap.get('inflight_training') or 'нет'}`",
+            f"- Эталоны Gold: `+{gc.get('new_gold_traces', 0)}` новых (порог автозапуска `{pol.get('auto_distill_threshold', 25)}`, "
+            f"всего Gold=`{gc.get('total_gold_traces', 0)}`), авто-Hot-Swap=`{pol.get('auto_promote_on_gate', True)}`",
+        ]
+        for m in (snap.get("models") or [])[:10]:
+            ca = m.get("choice_accuracy")
+            ece = m.get("ece")
+            sf1 = m.get("spam_f1")
+            star = "★ " if m.get("is_desired_active") else "  "
+            lines.append(
+                f"  {star}`{m.get('version_tag')}` [{m.get('status')}] "
+                f"gate=`{m.get('gate_passed')}` choice_acc=`{ca}` ECE=`{ece}` spam_f1=`{sf1}` gold=`{m.get('gold_traces_count', 0)}`"
+            )
+        return _wrap("\n".join(lines), payload, raw, rest_calls=4)
+
+    server.register_tool(ToolSpec(
+        name="publisher_manage_s1_models",
+        title="Реестр ONNX-моделей S1 (Laya), непрерывная дистилляция и Hot-Swap (v0.4)",
+        description=(
+            "Управляет реестром версий ONNX-модели System-One (`Laya`) и циклом непрерывной дистилляции по эталонам Gold: "
+            "`status` / `list` — активная модель на воркере, счётчик новых Gold-трасс и метрики шлюза RegressionGate; "
+            "`trigger_train` — запустить фоновое дообучение на GPU-воркере; "
+            "`activate` — горячее переключение (`Hot-Swap < 1 с`) на выбранный `version_tag`; "
+            "`rollback` — мгновенный откат на предыдущего чемпиона."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "list", "trigger_train", "activate", "rollback"],
+                },
+                "version_tag": {"type": "string"},
+                "artifact_id": {"type": "integer"},
+                "auto_promote": {"type": "boolean"},
+                "epochs": {"type": "integer"},
+                "replay_limit": {"type": "integer"},
+                "reason": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+        },
+        handler=handle_manage_s1_models,
+    ))
+
     def handle_crosspost_sync(args: dict[str, Any]) -> ToolResult:
         payload, raw = _post_json(client, "/api/publisher/mcp/crosspost/sync/", args)
         records = payload.get("sync_records") or []
@@ -2160,6 +2227,7 @@ def register_extension(server, client) -> None:
                 "publisher_site_health_audit",
                 "publisher_manage_approvals",
                 "publisher_semantic_gardener",
+                "publisher_manage_s1_models",
             ),
         )
         server.register_profile_tools(
@@ -2174,6 +2242,7 @@ def register_extension(server, client) -> None:
                 "publisher_preflight_check",
                 "publisher_site_health_audit",
                 "publisher_semantic_gardener",
+                "publisher_manage_s1_models",
             ),
         )
 
@@ -2335,6 +2404,6 @@ def register_extension(server, client) -> None:
             "1. ПЕРВЫЙ ШАГ: перед изменением контента вызови `publisher_get_mcp_policy` (режим `allow_publish` vs `draft_only` и статус живого ONNX-воркера `s1_pull_worker`) и при сборке секций сверяйся с `publisher_get_design_system` (24 типизированных блока, включая `video` 9:16 Split Showcase с главами, `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`, `datamart_embed`, `cv_*`). Не верстай многоколоночные сетки сырым HTML внутри `rich_text`.\n"
             "2. ХИРУРГИЯ БЛОКОВ: для правок существующих страниц/кейсов/CV всегда используй `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block` вместо перезаписи всего массива `blocks`.\n"
             "3. КОНТРОЛЬ КАЧЕСТВА И WHY-404: после правок запускай `publisher_preflight_check` (цель `100/100`) и мультимодальный `publisher_visual_snapshot` (Desktop + Mobile WebP). Всегда проверяй поле `public_reachability`: если `is_publicly_reachable=false` (например, создана `staged`-ревизия в режиме `draft_only`), явно объясни это пользователю и передай `recommended_share_url` (`/preview/<token>/`) либо карточку one-tap приёмки `/editorial/review/<token>/` через `publisher_manage_approvals`.\n"
-            "4. ГИБРИДНЫЙ RAG, СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР И ZERO-PII: используй `publisher_knowledge_search` для быстрого (~300–500 токенов) поиска фактов, номеров свидетельств и блоков по базе знаний портала; `publisher_analyze_draft` (`publication_id` / `person_id` / `layout_id`) — для 1-клик S1-предразметки статей, компетенций сотрудников и профилей маршрутизации шаблонов вёрстки; `publisher_s1_classify` — для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `edw_save_datamart(action='update', data_mart='...', active=false)` — для обратимого снятия активности с витрины без потери условий (боевые витрины `datamart_embed` защищены от удаления); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
+            "4. ГИБРИДНЫЙ RAG, СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР, РЕЕСТР МОДЕЛЕЙ И ZERO-PII: используй `publisher_knowledge_search` для быстрого (~300–500 токенов) поиска фактов, номеров свидетельств и блоков по базе знаний портала; `publisher_analyze_draft` (`publication_id` / `person_id` / `layout_id`) — для 1-клик S1-предразметки статей, компетенций сотрудников и профилей маршрутизации шаблонов вёрстки; `publisher_manage_s1_models` (`status` / `trigger_train` / `activate` / `rollback`) — для мониторинга активной версии ONNX-модели `Laya` на воркере, запуска дообучения по эталонам Gold со шлюзом `RegressionGate` и горячего переключения (`Hot-Swap < 1 с`); `publisher_s1_classify` — для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `edw_save_datamart(action='update', data_mart='...', active=false)` — для обратимого снятия активности с витрины без потери условий (боевые витрины `datamart_embed` защищены от удаления); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
             "5. РЕСУРСЫ MCP: подробный регламент доступен через `publisher://skills/edw-webmaster`, схемы 24 блоков — `publisher://design-system/catalog`, 5 сценарных плейбуков — `publisher://prompts/catalog`, интерактивная студия — `ui://edw-publisher/studio.html`."
         )

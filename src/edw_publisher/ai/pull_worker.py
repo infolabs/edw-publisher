@@ -3,24 +3,37 @@
 Polls ``GET /api/publisher/ai/jobs/next/`` over HTTPS / private network with a Bearer
 token, runs low-latency System-One inference against either a loopback HTTP sidecar
 (``--laya-url http://127.0.0.1:8911``) or an in-process ONNX runner
-(``--onnx-ckpt`` + ``--onnx-path``), and submits ``POST /api/publisher/ai/jobs/<id>/result/``.
+(``--onnx-ckpt`` + ``--onnx-path``) with zero-downtime Double-Buffered Hot-Swap,
+Self-Healing Auto-Rollback on SHA-256 / load errors, and isolated GPU background
+distillation subprocesses (``kind="distill_train"``).
 Zero inbound ports need to be opened on the inference worker node.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+from pathlib import Path
 import socket
+import subprocess
+import sys
+import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 
-def _http_json(url: str, *, method: str = "GET", headers: dict[str, str] | None = None,
-               payload: dict[str, Any] | None = None, timeout: float = 35.0) -> dict[str, Any]:
-    hdrs = {"Accept": "application/json", "User-Agent": "edw-publisher-laya-worker/0.2.0"}
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 35.0,
+) -> dict[str, Any]:
+    hdrs = {"Accept": "application/json", "User-Agent": "edw-publisher-laya-worker/0.4.0"}
     if headers:
         hdrs.update(headers)
     data = None
@@ -30,6 +43,23 @@ def _http_json(url: str, *, method: str = "GET", headers: dict[str, str] | None 
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def compute_onnx_sha256(onnx_path: str) -> str:
+    """Compute combined SHA-256 across `<model>.onnx` and optional external `<model>.onnx.data`."""
+    h = hashlib.sha256()
+    p = Path(onnx_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"ONNX file not found: {onnx_path}")
+    for candidate in (p, Path(str(p) + ".data")):
+        if candidate.is_file():
+            with open(candidate, "rb") as fh:
+                while True:
+                    chunk = fh.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+    return h.hexdigest()
 
 
 _CANON_STATE_KEYS = ("title", "subtitle", "lead", "text")
@@ -76,6 +106,7 @@ class SidecarRunner:
     def __init__(self, laya_url: str, model: str = "convaiinnovations/laya-multilingual", timeout: float = 30.0):
         self.laya_url = laya_url.rstrip("/")
         self.model = model
+        self.active_version_tag = model
         self.timeout = timeout
 
     def infer(self, state: Any, questions: dict[str, Any]) -> dict[str, Any]:
@@ -102,6 +133,8 @@ class SidecarRunner:
 
 
 class InProcessOnnxRunner:
+    """In-process ONNX System-One runner with atomic Double-Buffered Hot-Swap."""
+
     def __init__(
         self,
         ckpt: str,
@@ -110,29 +143,102 @@ class InProcessOnnxRunner:
         threads: int = 8,
         max_len: int = 384,
         head_max_len: int = 192,
+        *,
+        version_tag: str = "",
+        agent_builder: Callable[[str, str, int], Any] | None = None,
     ):
-        import onnxruntime as ort  # type: ignore
-        from laya.onnx_agent import ONNXAgent  # type: ignore
-
-        self.agent = ONNXAgent(ckpt, onnx_path=onnx_path)
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = max(1, int(threads))
-        self.agent.session = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
-        self.model = model
+        self._lock = threading.RLock()
+        self.ckpt = ckpt
+        self.onnx_path = onnx_path
+        self.threads = max(1, int(threads))
         self.max_len = max_len
         self.head_max_len = head_max_len
-        # Warm up ONNX session on startup so the first live request never stalls
-        self.agent.system_one(
+        self._agent_builder = agent_builder
+        self.model = version_tag or model
+        self.active_version_tag = version_tag or model
+        self.generation = 1
+        self.agent, _ = self._build_and_warmup_agent(ckpt, onnx_path)
+
+    def _build_and_warmup_agent(self, ckpt: str, onnx_path: str) -> tuple[Any, float]:
+        t0 = time.perf_counter()
+        if self._agent_builder is not None:
+            new_agent = self._agent_builder(ckpt, onnx_path, self.threads)
+        else:
+            import onnxruntime as ort  # type: ignore
+            from laya.onnx_agent import ONNXAgent  # type: ignore
+
+            new_agent = ONNXAgent(ckpt, onnx_path=onnx_path)
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = self.threads
+            new_agent.session = ort.InferenceSession(onnx_path, so, providers=["CPUExecutionProvider"])
+
+        new_agent.system_one(
             {"title": "Warmup", "subtitle": "", "lead": "", "text": "Warmup"},
             {"w": {"type": "noul", "instructions": "Warmup?"}},
-            max_len=max_len,
-            head_max_len=head_max_len,
+            max_len=self.max_len,
+            head_max_len=self.head_max_len,
         )
+        warmup_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        return new_agent, warmup_ms
+
+    def hot_swap(
+        self,
+        *,
+        version_tag: str,
+        ckpt_path: str,
+        onnx_path: str,
+        expected_sha256: str = "",
+    ) -> dict[str, Any]:
+        """Stage, verify SHA-256, warm up in second buffer, and atomically swap active ONNX session."""
+        clean_tag = (version_tag or "").strip()
+        if not clean_tag:
+            raise ValueError("Empty version_tag for hot_swap")
+        eff_onnx = (onnx_path or self.onnx_path).strip()
+        eff_ckpt = (ckpt_path or self.ckpt).strip()
+        if not eff_onnx or not os.path.isfile(eff_onnx):
+            raise FileNotFoundError(f"ONNX artifact missing on worker: {eff_onnx!r}")
+        if eff_ckpt and not os.path.exists(eff_ckpt):
+            raise FileNotFoundError(f"Checkpoint directory missing on worker: {eff_ckpt!r}")
+
+        if expected_sha256:
+            actual_sha = compute_onnx_sha256(eff_onnx)
+            if actual_sha.lower() != expected_sha256.strip().lower():
+                raise ValueError(
+                    f"ONNX SHA-256 mismatch for {clean_tag}: "
+                    f"expected {expected_sha256[:16]}..., got {actual_sha[:16]}..."
+                )
+
+        # Fast path: same physical ONNX file already loaded in memory (e.g. initial baseline tag adoption)
+        if os.path.abspath(eff_onnx) == os.path.abspath(self.onnx_path) and os.path.abspath(eff_ckpt) == os.path.abspath(self.ckpt):
+            with self._lock:
+                self.active_version_tag = clean_tag
+                self.model = clean_tag
+            return {"swapped": True, "adopted_existing": True, "version_tag": clean_tag, "warmup_ms": 0.0}
+
+        # Build & warm up in isolated staging buffer so active inference never blocks or breaks on bad weights
+        staged_agent, warmup_ms = self._build_and_warmup_agent(eff_ckpt, eff_onnx)
+        with self._lock:
+            self.agent = staged_agent
+            self.ckpt = eff_ckpt
+            self.onnx_path = eff_onnx
+            self.active_version_tag = clean_tag
+            self.model = clean_tag
+            self.generation += 1
+        return {
+            "swapped": True,
+            "adopted_existing": False,
+            "version_tag": clean_tag,
+            "warmup_ms": warmup_ms,
+            "generation": self.generation,
+        }
 
     def infer(self, state: Any, questions: dict[str, Any]) -> dict[str, Any]:
         c_state, c_questions = _canonicalize_payload(state, questions)
+        with self._lock:
+            agent = self.agent
+            active_model = self.active_version_tag
         t0 = time.perf_counter()
-        res = self.agent.system_one(
+        res = agent.system_one(
             c_state,
             c_questions,
             max_len=self.max_len,
@@ -142,25 +248,172 @@ class InProcessOnnxRunner:
         answers = res.get("answers", res) if isinstance(res, dict) else {}
         return {
             "backend": "laya_worker_onnx",
-            "model": self.model,
+            "model": active_model,
             "latency_ms": ms,
             "answers": answers,
         }
 
 
-def run_once(site_url: str, token: str, runner, *, worker_id: str = "") -> tuple[bool, int | None]:
-    """Claim and process at most one queued ``AIJob``. Returns ``(processed, job_id)``."""
+class DistillationSubprocessManager:
+    """Non-blocking background trainer launcher so live CPU ONNX inference never stalls during GPU training."""
+
+    def __init__(self, trainer_script: str = "", extra_args: list[str] | None = None):
+        default_script = str(Path(__file__).resolve().with_name("distill_trainer.py"))
+        self.trainer_script = trainer_script or os.environ.get("S1_DISTILL_TRAINER_SCRIPT", default_script)
+        self.extra_args = list(extra_args or ())
+        self._proc: subprocess.Popen | None = None
+        self._active_job_id: int | None = None
+
+    def is_busy(self) -> bool:
+        if self._proc is None:
+            return False
+        rc = self._proc.poll()
+        if rc is None:
+            return True
+        self._proc = None
+        self._active_job_id = None
+        return False
+
+    def launch(self, *, site_url: str, token: str, worker_id: str, job_id: int, job_payload: dict[str, Any]) -> None:
+        if not os.path.isfile(self.trainer_script):
+            raise FileNotFoundError(f"Distillation trainer script not found: {self.trainer_script}")
+        env = dict(os.environ)
+        env["AI_WORKER_TOKEN"] = token
+        cmd = [
+            sys.executable,
+            self.trainer_script,
+            "--site-url",
+            site_url,
+            "--worker-id",
+            worker_id,
+            "--job-id",
+            str(job_id),
+            "--job-json",
+            json.dumps(job_payload or {}, ensure_ascii=False),
+            *self.extra_args,
+        ]
+        self._proc = subprocess.Popen(cmd, env=env)
+        self._active_job_id = job_id
+
+
+def _sync_desired_model(
+    base_url: str,
+    auth_headers: dict[str, str],
+    runner: Any,
+    desired: Any,
+    failed_versions: set[str] | None = None,
+) -> None:
+    if not isinstance(desired, dict) or not hasattr(runner, "hot_swap"):
+        return
+    d_tag = str(desired.get("version_tag") or "").strip()
+    d_onnx = str(desired.get("onnx_path") or "").strip()
+    if not d_tag or not d_onnx:
+        return
+    if d_tag == getattr(runner, "active_version_tag", ""):
+        return
+    if failed_versions is not None and d_tag in failed_versions:
+        return
+
+    d_ckpt = str(desired.get("ckpt_path") or "").strip()
+    d_sha = str(desired.get("sha256") or "").strip()
+    try:
+        swap_res = runner.hot_swap(
+            version_tag=d_tag,
+            ckpt_path=d_ckpt,
+            onnx_path=d_onnx,
+            expected_sha256=d_sha,
+        )
+        print(
+            f"[laya-worker] Hot-Swap OK -> {d_tag} (warmup={swap_res.get('warmup_ms')} ms)",
+            flush=True,
+        )
+        _http_json(
+            f"{base_url}/api/publisher/ai/models/report-health/",
+            method="POST",
+            headers={**auth_headers, "X-Worker-Model": runner.active_version_tag},
+            payload={
+                "version_tag": d_tag,
+                "ok": True,
+                "warmup_ms": swap_res.get("warmup_ms", 0.0),
+            },
+            timeout=15.0,
+        )
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+        print(f"[laya-worker] Hot-Swap FAILED for {d_tag} (keeping {runner.active_version_tag}): {err_msg}", flush=True)
+        if failed_versions is not None:
+            failed_versions.add(d_tag)
+        try:
+            _http_json(
+                f"{base_url}/api/publisher/ai/models/report-health/",
+                method="POST",
+                headers=auth_headers,
+                payload={"version_tag": d_tag, "ok": False, "error": err_msg},
+                timeout=15.0,
+            )
+        except Exception as rep_exc:
+            print(f"[laya-worker] report-health warning: {rep_exc}", flush=True)
+
+
+def run_once(
+    site_url: str,
+    token: str,
+    runner,
+    *,
+    worker_id: str = "",
+    trainer_mgr: DistillationSubprocessManager | None = None,
+    failed_versions: set[str] | None = None,
+) -> tuple[bool, int | None]:
+    """Synchronize desired active ONNX version and claim/process at most one queued ``AIJob``."""
     base = site_url.rstrip("/")
+    eff_worker = worker_id or socket.gethostname()[:64]
+    training_busy = trainer_mgr.is_busy() if trainer_mgr is not None else False
+    active_model = getattr(runner, "active_version_tag", getattr(runner, "model", "")) or ""
+
     auth_headers = {
         "Authorization": f"Bearer {token}",
-        "X-Worker": worker_id or socket.gethostname()[:64],
+        "X-Worker": eff_worker,
+        "X-Worker-Model": str(active_model)[:80],
+        "X-Worker-Training": "1" if training_busy else "0",
     }
     polled = _http_json(f"{base}/api/publisher/ai/jobs/next/", headers=auth_headers, timeout=15.0)
+
+    _sync_desired_model(base, auth_headers, runner, polled.get("desired_model"), failed_versions=failed_versions)
+    auth_headers["X-Worker-Model"] = str(getattr(runner, "active_version_tag", active_model))[:80]
+
     job = polled.get("job")
     if not job:
         return False, None
 
     job_id = int(job["id"])
+    job_kind = str(job.get("kind") or "analyze")
+
+    if job_kind == "distill_train":
+        if trainer_mgr is None:
+            trainer_mgr = DistillationSubprocessManager()
+        try:
+            trainer_mgr.launch(
+                site_url=base,
+                token=token,
+                worker_id=eff_worker,
+                job_id=job_id,
+                job_payload=job.get("payload") or {},
+            )
+            print(
+                f"[laya-worker] launched background distillation job #{job_id} "
+                f"({(job.get('payload') or {}).get('version_tag', '')})",
+                flush=True,
+            )
+        except Exception as exc:
+            _http_json(
+                f"{base}/api/publisher/ai/jobs/{job_id}/result/",
+                method="POST",
+                headers=auth_headers,
+                payload={"error": f"{type(exc).__name__}: {exc}"},
+                timeout=15.0,
+            )
+        return True, job_id
+
     try:
         result_payload = runner.infer(job["state"], job["questions"])
     except Exception as exc:
@@ -191,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--onnx-ckpt", default="")
     p.add_argument("--onnx-path", default="")
     p.add_argument("--model", default="convaiinnovations/laya-multilingual")
+    p.add_argument("--trainer-script", default=os.environ.get("S1_DISTILL_TRAINER_SCRIPT", ""))
     p.add_argument("--worker-id", default=os.environ.get("AI_WORKER_ID", f"s1-worker-{socket.gethostname()}"))
     p.add_argument("--poll-seconds", type=float, default=1.5)
     p.add_argument("--once", action="store_true", help="Обработать одну доступную задачу и завершиться.")
@@ -205,10 +459,20 @@ def main(argv: list[str] | None = None) -> int:
     else:
         runner = SidecarRunner(args.laya_url, model=args.model)
 
+    trainer_mgr = DistillationSubprocessManager(trainer_script=args.trainer_script)
+    failed_versions: set[str] = set()
+
     processed_total = 0
     while True:
         try:
-            did_work, job_id = run_once(args.site_url, args.token, runner, worker_id=args.worker_id)
+            did_work, job_id = run_once(
+                args.site_url,
+                args.token,
+                runner,
+                worker_id=args.worker_id,
+                trainer_mgr=trainer_mgr,
+                failed_versions=failed_versions,
+            )
             if did_work:
                 processed_total += 1
                 print(f"[laya-worker] job #{job_id} processed (total={processed_total})", flush=True)

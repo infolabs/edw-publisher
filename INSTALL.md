@@ -1,4 +1,4 @@
-# Installing & Integrating `edw-publisher` (`0.2.1`)
+# Installing & Integrating `edw-publisher` (`0.4.0`)
 
 **[← Back to README](README.md)** · **[Русский обзор (README.ru.md)](README.ru.md)**
 
@@ -33,6 +33,7 @@ In your host app (whose `app_label` matches `EDW_APP_LABEL`, e.g. `portal`), mat
 from edw_publisher.models import (
     BaseAIDecisionTrace,
     BaseAIJob,
+    BaseAIModelArtifact,
     BaseContentBlock,
     BaseContentRevision,
     BaseEditorialEvent,
@@ -151,6 +152,13 @@ class KnowledgeChunk(BaseKnowledgeChunk):
 
     class Meta(BaseKnowledgeChunk.Meta):
         abstract = False
+
+
+class AIModelArtifact(BaseAIModelArtifact):
+    """Versioned System-One ONNX Model Registry & RegressionGate audit table (v0.4+)."""
+
+    class Meta(BaseAIModelArtifact.Meta):
+        abstract = False
 ```
 
 Register the corresponding Admin classes from `edw_publisher.admin` (`BasePageAdmin`, `BasePublicationAdmin`, `BasePersonAdmin`, `BaseLayoutTemplateAdmin`, `BaseSiteSettingsAdmin`, `BaseFormDefinitionAdmin`, `BaseFormSubmissionAdmin`, etc.) and enable the zero-dependency **Editorial Command Center Dashboard** + logical 4-section menu grouping in `portal/admin.py`:
@@ -182,7 +190,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     # ... standard Django middleware ...
-    "edw_publisher.telemetry.middleware.TelemetryMiddleware",
+    "edw_publisher.telemetry.TelemetryMiddleware",
 ]
 
 EDW_PUBLISHER = {
@@ -195,6 +203,7 @@ EDW_PUBLISHER = {
     "FEED_MODEL": "portal.SyndicationFeed",
     "AI_JOB_MODEL": "portal.AIJob",
     "AI_TRACE_MODEL": "portal.AIDecisionTrace",
+    "AI_MODEL_ARTIFACT_MODEL": "portal.AIModelArtifact",  # v0.4+ ONNX Model Registry & Hot-Swap
     "EDITORIAL_EVENT_MODEL": "portal.EditorialEvent",
     "TELEMETRY_MODEL": "portal.TelemetryRollup",
     "EXTERNAL_SYNC_MODEL": "portal.ExternalPublicationSync",
@@ -301,7 +310,7 @@ Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_
 }
 ```
 
-Set `EDW_MCP_PROFILE` to `full` (`47` tools), `webmaster` (`38` tools), `journalist` (`16` tools), or `analyst` (`16` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
+Set `EDW_MCP_PROFILE` to `full` (`48` tools), `webmaster` (`39` tools), `journalist` (`16` tools), or `analyst` (`17` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
 
 By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and `publisher_transition_state` to keep AI-authored edits in `draft` / `on_editing` / `on_approval` states until a human editor approves them, unless `SiteSettings.mcp_publish_policy` is switched to `allow_publish` in Django Admin.
 
@@ -309,7 +318,7 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
 
 ## 7. Running Optional Background Workers
 
-- **Outbound System-One Pull-Worker** (runs on an internal inference node with zero inbound ports, either in-process via ONNX Runtime on CPU or against a local HTTP sidecar):
+- **Outbound System-One Pull-Worker & Continuous Distillation Trainer (`v0.4+`)** (runs on an internal inference/GPU node with zero inbound ports, performing Double-Buffered `< 1 s` ONNX Hot-Swap, `SHA-256` verification, Self-Healing Auto-Rollback, and isolated low-priority background GPU fine-tuning via `edw-publisher-distill-trainer` when `AIJob(kind="distill_train")` is queued):
   ```bash
   EDW_PUBLISHER_SITE_URL=https://portal.example.org \
   AI_WORKER_TOKEN="$(cat /run/secrets/ai_worker_token)" \

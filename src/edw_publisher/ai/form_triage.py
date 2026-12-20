@@ -676,4 +676,10 @@ def record_form_triage_gold(submission, *, is_spam_gold: bool, spam_class_gold: 
         agreement=ag,
         gold_at=timezone.now(),
     )
+    try:
+        from . import registry
+
+        registry.maybe_schedule_auto_distillation(reason="record_gold:form_triage")
+    except Exception as exc:
+        log.debug("auto-distillation check skipped on form_triage gold: %s", exc)
     return trace

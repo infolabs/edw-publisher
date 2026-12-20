@@ -74,6 +74,31 @@ class BaseSitePortalSettings(models.Model):
         help_text="«Авто» использует гибридное слияние RRF (векторный ONNX + FTS) и прозрачно переходит на FTS, если эмбеддер выключен.",
     )
 
+    s1_auto_distill_enabled = models.BooleanField(
+        "Автодообучение S1 по накопленным эталонам",
+        default=True,
+        help_text=(
+            "Автоматически ставит фоновую задачу дообучения Laya на GPU-воркере "
+            "при накоплении заданного числа новых эталонов Gold."
+        ),
+    )
+    s1_auto_distill_threshold = models.PositiveIntegerField(
+        "Порог новых Gold-эталонов для запуска дообучения S1",
+        default=25,
+        help_text=(
+            "Минимальное количество новых эталонов AIDecisionTrace (публикации, персоны, "
+            "шаблоны вёрстки, заявки веб-форм) с момента последнего обучения."
+        ),
+    )
+    s1_auto_promote_on_gate = models.BooleanField(
+        "Автопереключение воркера (Hot-Swap) при прохождении шлюза качества",
+        default=True,
+        help_text=(
+            "Если новая версия модели успешно проходит все проверки RegressionGate без деградации "
+            "метрик, она автоматически активируется на боевом воркере без участия редактора."
+        ),
+    )
+
     class Meta:
         abstract = True
         verbose_name = "Настройки сайта"
@@ -161,11 +186,11 @@ class BaseEditorialEvent(models.Model, metaclass=deferred.ForeignKeyBuilder):
 
 
 class BaseAIJob(models.Model, metaclass=deferred.ForeignKeyBuilder):
-    """Queue item for System-One/Two analysis (pull-worker friendly)."""
+    """Queue item for System-One/Two analysis & background distillation (pull-worker friendly)."""
 
     STATE_CHOICES = (("queued", "В очереди"), ("taken", "В работе"), ("done", "Готово"), ("failed", "Ошибка"))
 
-    entity = deferred.ForeignKey("BaseEntity", on_delete=models.CASCADE, related_name="ai_jobs")
+    entity = deferred.ForeignKey("BaseEntity", null=True, blank=True, on_delete=models.CASCADE, related_name="ai_jobs")
     kind = models.CharField(max_length=30, default="analyze")
     state = models.CharField(max_length=10, choices=STATE_CHOICES, default="queued", db_index=True)
     payload = models.JSONField(default=dict, blank=True)
@@ -207,6 +232,67 @@ class BaseAIDecisionTrace(models.Model, metaclass=deferred.ForeignKeyBuilder):
         ordering = ("-created_at",)
         verbose_name = "ИИ-трасса решения"
         verbose_name_plural = "ИИ-трассы решений"
+
+
+class BaseAIModelArtifact(models.Model):
+    """Versioned ONNX System-One (`Laya`) model registry record with RegressionGate audit & Hot-Swap pointer."""
+
+    STATUS_CHOICES = (
+        ("queued", "В очереди на обучение"),
+        ("training", "Идёт обучение (GPU)"),
+        ("candidate", "Кандидат (шлюз пройден)"),
+        ("active", "Активна в бою"),
+        ("archived", "В архиве"),
+        ("rejected", "Отклонена шлюзом регрессии"),
+        ("rolled_back", "Откачена"),
+        ("failed", "Ошибка обучения"),
+    )
+
+    version_tag = models.CharField("Тег версии", max_length=80, unique=True)
+    parent_version = models.CharField("Базовая версия", max_length=80, blank=True)
+    status = models.CharField("Статус", max_length=20, choices=STATUS_CHOICES, default="queued", db_index=True)
+    is_desired_active = models.BooleanField("Целевая активная модель воркера", default=False, db_index=True)
+    auto_promote = models.BooleanField("Автопереключение при прохождении шлюза", default=True)
+
+    ckpt_path = models.CharField("Путь к чекпоинту на воркере", max_length=400, blank=True)
+    onnx_path = models.CharField("Путь к FP32 ONNX на воркере", max_length=400, blank=True)
+    quant_onnx_path = models.CharField("Путь к Quant ONNX на воркере", max_length=400, blank=True)
+    onnx_sha256 = models.CharField("SHA-256 ONNX-артефакта", max_length=64, blank=True)
+    onnx_size_mb = models.FloatField("Размер ONNX (МБ)", default=0.0)
+
+    max_gold_trace_id = models.PositiveIntegerField("Курсор последнего Gold AIDecisionTrace", default=0)
+    gold_traces_count = models.PositiveIntegerField("Усвоено Gold-эталонов портала", default=0)
+    training_summary = models.JSONField("Сводка обучения и датасета", default=dict, blank=True)
+    metrics = models.JSONField("Метрики на контрольной выборке", default=dict, blank=True)
+    baseline_deltas = models.JSONField("Дельта к активному чемпиону", default=dict, blank=True)
+    gate_passed = models.BooleanField("Шлюз регрессии пройден", null=True, blank=True)
+    gate_report = models.JSONField("Отчёт контрольного шлюза", default=dict, blank=True)
+
+    job_id_ref = models.PositiveIntegerField("ID задачи AIJob", null=True, blank=True)
+    worker_id = models.CharField("Воркер", max_length=64, blank=True)
+    worker_active_confirmed_at = models.DateTimeField("Подтверждена воркером (Hot-Swap)", null=True, blank=True)
+    last_error = models.TextField("Последняя ошибка / причина отказа", blank=True)
+    triggered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Инициатор",
+    )
+    trigger_reason = models.CharField("Причина запуска", max_length=64, default="manual", blank=True)
+    created_at = models.DateTimeField("Создана", auto_now_add=True, db_index=True)
+    activated_at = models.DateTimeField("Активирована", null=True, blank=True)
+    updated_at = models.DateTimeField("Обновлена", auto_now=True)
+
+    class Meta:
+        abstract = True
+        ordering = ("-created_at", "-id")
+        verbose_name = "S1-модель (ONNX)"
+        verbose_name_plural = "Реестр S1-моделей (ONNX)"
+
+    def __str__(self) -> str:
+        return f"{self.version_tag} [{self.get_status_display()}]"
 
 
 class BaseTelemetryRollup(models.Model):

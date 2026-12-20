@@ -14,6 +14,7 @@ from .publication import (
 from .service import (
     BaseAIDecisionTrace,
     BaseAIJob,
+    BaseAIModelArtifact,
     BaseContentRevision,
     BaseEditorialEvent,
     BaseExternalPublicationSync,
@@ -30,7 +31,7 @@ from .service import (
 )
 
 __all__ = [
-    "BaseAIDecisionTrace", "BaseAIJob", "BaseContentBlock", "BaseContentRevision", "BaseEditorialEvent",
+    "BaseAIDecisionTrace", "BaseAIJob", "BaseAIModelArtifact", "BaseContentBlock", "BaseContentRevision", "BaseEditorialEvent",
     "BaseExternalPublicationSync", "BaseFormDefinition", "BaseFormField", "BaseFormSubmission",
     "BaseKnowledgeChunk", "BasePoll", "BasePollOption", "BasePollVote",
     "BaseSitePortalSettings", "BaseSyndicationFeed",
