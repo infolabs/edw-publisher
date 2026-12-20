@@ -38,7 +38,7 @@ Publishing and CMS platforms cluster into six distinct architectural families—
 | 13 | **Privacy-First Anti-Spam Without Third-Party Cookie Trackers** | **WebCrypto SHA-256 Micro-PoW + local S1 triage + adaptive step-up** | External CAPTCHA packages | No public forms | Built-in signup protection | External integration required | External integration required | Captcha / Antibot contrib modules | Legacy image CAPTCHA or external Marketplace plugins |
 | 14 | **News Aggregator Feeds & Ad-Marking (`erid`) Compliance** | **Built-in (`rss2_media`, `yandex_news`, `dzen`, `google_news`, `erid` + S1 QA)** | Basic RSS only | IPTC / NewsML-G2 wire standards | Basic RSS | No | No | Custom/regional contrib modules | Basic RSS/Yandex export; `erid` via third-party Marketplace add-ons |
 | 15 | **Two-Way Social Sync (`Site ⇄ VK / MAX`)** | **Transactional Outbox + anti-echo webhooks** | No | Outbound wire/social outputs | Zapier / webhooks | No | No | Separate contrib modules | Paid Marketplace add-ons *(typically one-way posting)* |
-| 16 | **ERP E-Commerce (`CommerceML / 1C`), Paywall & Bulk ESP** | Not built-in *(deliberate non-goal)* | External integration | No | **Built-in Paywall (Stripe + Newsletter)** | External integration | External integration | External Commerce/Newsletter modules | **Turnkey CIS e-commerce & native `1C:Enterprise` (`CommerceML`) sync** |
+| 16 | **E-Commerce, ERP (`1C`) Integration & Reader Paywalls** | **Modular over `django-edw` (`edw-shop` + `CommerceML 2/3/3.1` + governed agentic `1C` catalog-query bridge)**; Paywall/ESP external | External integration | No | **Built-in Paywall (Stripe + Newsletter)** | External integration | External integration | External Commerce/Newsletter modules | Turnkey single-store retail & batch XML `CommerceML` sync with `1C` |
 
 ---
 
@@ -96,9 +96,9 @@ Publishing and CMS platforms cluster into six distinct architectural families—
 3. **Focused Theme Ecosystem**:
    - *Reality*: Ships clean semantic HTML/JSON-LD primitives and reference templates rather than a marketplace of hundreds of consumer themes.
    - *Mitigation*: Clean separation between block schemas (`blocks/`), structured metadata (`seo/`), and presentation layouts (`TEMPLATE_DIRS_PREFIX` + `LayoutTemplate`) allows rapid adaptation to custom corporate design systems (demonstrated by [infolabs.ru](https://infolabs.ru/)).
-4. **No Built-In ERP E-Commerce (`CommerceML / 1C`), Subscriber Paywall, or Bulk Marketing ESP**:
-   - *Reality*: Does not bundle native `1C:Enterprise` (`CommerceML`) warehouse/cart synchronization (unlike `1C-Bitrix`), Stripe reader billing (unlike `Ghost`), or bulk newsletter campaign management.
-   - *Mitigation*: Intentional scope discipline—focused on knowledge portals, newsrooms, and multi-axis registries while providing clean syndication feeds, webhooks, and REST/MCP hooks to integrate external ERP, billing, or ESP systems when needed.
+4. **Modular Separation of Publishing Core and Commerce Layer (`Composable Commerce`) + External Paywall/ESP**:
+   - *Reality*: Shopping carts, payment gateways, and ERP sync are deliberately kept out of the base `edw-publisher` package (so newsroom and B2G portals stay lean), as are creator paywalls (`Ghost`) and bulk newsletter ESPs.
+   - *Mitigation*: E-commerce and ERP integration plug in **modularly over the same `django-edw` MDM core**—combining production-proven `edw-shop` / `CommerceML 2 / 3 / 3.1` exchange services (B2B distributor pricing matrices, multi-tenant storefronts, TTL stock reservations, fiscal receipt gateways) with a governed agentic `1C:Enterprise` catalog-query bridge.
 
 ---
 
@@ -108,7 +108,9 @@ Publishing and CMS platforms cluster into six distinct architectural families—
    - Organizations increasingly require portals that serve verified, structured facts (`*.md` + `Schema.org @graph`) to external and internal AI assistants without hallucination-inducing HTML noise.
 2. **Multi-Portal Regional Media Networks & Migration Off Legacy `1C-Bitrix` Monoliths**:
    - Replacing EAV-bottlenecked PHP/InfoBlock portals and running dozens of regional newsrooms (such as the next-generation InfoLabs *Network Media Platform*) without annual commercial CMS renewals—over shared taxonomy conventions, social outboxes, and centralized local S1 ONNX pre-tagging workers.
-3. **Privacy-Preserving Active Learning on Editorial & Form Streams (Shipped in Stage C)**:
+3. **Next-Generation B2B Distribution, Multi-Brand D2C & Governed Agentic ERP / `1C:Enterprise` Integration**:
+   - Moving far beyond `1C-Bitrix`'s flat XML `CommerceML` dumps: pairing `django-edw` + `edw-publisher` (`Schema.org Product / Offer` & `*.md` product catalogs for AI procurement agents, contractor-specific B2B pricing matrices, license-free multi-tenant storefronts, and `CommerceML 2/3/3.1` sync) with a **governed agentic ERP contour over live `1C:Enterprise`**—an approved catalog-query registry (Graft-style, zero arbitrary `SELECT`s and zero exposed DB credentials), `SHA-256`-verified scheduled operational slices, deterministic primary-document/tax-ID validation + local CPU OCR, and strict role-scoped analytics delivered across Web portals, Telegram, and MAX.
+4. **Privacy-Preserving Active Learning on Editorial & Form Streams (Shipped in Stage C)**:
    - Unifying editorial rubric traces and 1-click `FormSubmission` triage moderation inside `AIDecisionTrace`—bootstrapped via Zero-PII distillation on information from open-source online media (`alder_corpus.py`)—lets regulated organizations continuously refine calibrated local ONNX S1 classifiers with zero PII exposure.
 
 ---
@@ -116,13 +118,13 @@ Publishing and CMS platforms cluster into six distinct architectural families—
 ### Threats (External) & Risk Management
 
 1. **Rapid AI/MCP Plugin Proliferation in Mainstream CMSs (incl. cloud CoPilot in `1C-Bitrix`)**:
-   - *Mitigation*: Double down on deep structural differentiators that thin plugins cannot replicate—**Zero-ETL boolean MPTT/DAG DataMarts, `/pivot/` analytics, IC-weighted `semantic_similar` routing, the `publisher_s1_classify` MCP co-processor, and local S1 teacher-student distillation**.
+   - *Mitigation*: Double down on deep structural differentiators that thin plugins cannot replicate—**Zero-ETL boolean MPTT/DAG DataMarts, `/pivot/` analytics, IC-weighted `semantic_similar` routing, the `publisher_s1_classify` MCP co-processor, governed ERP/`1C` catalog queries, and local S1 teacher-student distillation**.
 2. **Market Inertia Around Commodity `1C-Bitrix` Integrators & Turnkey Marketplace Skins**:
-   - *Mitigation*: Lower adoption friction through dialogue-driven page assembly in **Conversational Page Studio** (`46` MCP tools + visual 24-block Admin editor) and ship turnkey reference **Starter Kits** (`Corporate / B2G`, `Regional Media Newsroom`, `R&D Knowledge Hub`) on the `v1.0` roadmap.
+   - *Mitigation*: Lower adoption friction through dialogue-driven page assembly in **Conversational Page Studio** (`46` MCP tools + visual 24-block Admin editor) and ship turnkey reference **Starter Kits** (`Corporate / B2G`, `Regional Media Newsroom`, `B2B & R&D Catalog Hub`) on the `v1.0` roadmap.
 3. **External Social & Aggregator API Churn (`VK`, `MAX`, news feeds)**:
    - *Mitigation*: Isolate external protocols behind idempotent `ExternalPublicationSync` outbox adapters and `SyndicationFeed` formatters with `dry_run` verification.
-4. **Scope Creep Toward Consumer Site-Builders & E-Commerce Suites**:
-   - *Mitigation*: Maintain strict non-goals—never dilute the core semantic publishing & MDM architecture by chasing e-commerce carts or no-code landing-page builders.
+4. **Monolith Bloat Risk**:
+   - *Mitigation*: Preserve strict **Composable Architecture** boundaries—keep `edw-publisher` focused on content, DataMarts, newsroom FSM, GEO, and MCP Studio while composing e-commerce (`edw-shop`, `CommerceML 2/3/3.1`) and governed `1C` ERP bridges as modular packages over `django-edw`.
 
 ---
 
@@ -130,10 +132,10 @@ Publishing and CMS platforms cluster into six distinct architectural families—
 
 ```mermaid
 flowchart TD
-    Q1{"Do you need faceted DataMarts, boolean\ntaxonomy, newsroom FSM, native GEO (*.md / llms.txt),\nor governed MCP on Python / Django + PostgreSQL?"}
-    Q1 -- "Yes" --> WIN["Choose edw-publisher + django-edw\n(Media networks, B2G, research & corporate portals,\nexpert CV & product registries)"]
-    Q1 -- "No" --> Q_BX{"Is the primary goal an e-commerce store\nwith native 1C:Enterprise (CommerceML) inventory sync\nor turnkey PHP/Bitrix Marketplace templates?"}
-    Q_BX -- "Yes" --> BITRIX["Choose 1C-Bitrix: Site Management\n(commercial PHP platform)"]
+    Q1{"Do you need faceted DataMarts, MDM ontology,\nnewsroom FSM, B2B / multi-brand commerce with ERP/1C,\nnative GEO (*.md / llms.txt), or governed MCP on Python + PostgreSQL?"}
+    Q1 -- "Yes" --> WIN["Choose edw-publisher + django-edw (+ edw-shop / Governed 1C Bridge)\n(Media networks, B2G, B2B distributors, multi-brand e-commerce,\nresearch & corporate portals)"]
+    Q1 -- "No" --> Q_BX{"Do you need a single commodity retail shop\non an off-the-shelf Bitrix Marketplace PHP template\nwith no Python team or custom MDM/AI needs?"}
+    Q_BX -- "Yes" --> BITRIX["Choose 1C-Bitrix: Site Management\n(turnkey PHP storefront template)"]
     Q_BX -- "No" --> Q2{"Is the primary goal a creator blog\nwith Stripe paywalls & email newsletters?"}
     Q2 -- "Yes" --> GHOST["Choose Ghost (Node.js)"]
     Q2 -- "No" --> Q3{"Is your team 100% TypeScript / Next.js\nbuilding a pure headless backend?"}
@@ -145,5 +147,5 @@ flowchart TD
 
 ### Summary of Applicability Boundaries
 
-- **Choose `edw-publisher`** when your portal is a **living knowledge graph, multi-role newsroom, or multi-axis catalog**: hundreds to hundreds of thousands of typed entities, intersecting boolean facets, strict editorial governance without per-site commercial CMS royalties, sovereign local AI pre-tagging, `100/100` GEO machine readability, and agentic MCP operations.
-- **Choose an alternative** when you need an e-commerce storefront with native `1C:Enterprise` (`CommerceML`) inventory sync (`1C-Bitrix`), a no-code visual landing-page builder for non-technical marketers (`Wagtail` / `Webflow` / `WordPress`), or a solo creator newsletter with built-in Stripe billing (`Ghost`).
+- **Choose `edw-publisher` (+ the `django-edw` ecosystem)** when your portal is a **living knowledge graph, multi-role newsroom, competency registry, or high-complexity B2B/multi-brand product platform**: hundreds to hundreds of thousands of typed entities, intersecting boolean facets, multi-tenant or distributor storefronts with zero per-site CMS royalties, two-tier ERP/`1C` integration (`CommerceML 2/3/3.1` + governed agentic catalog queries with role-scoped delivery), sovereign local AI, `100/100` GEO machine readability, and agentic MCP operations.
+- **Choose an alternative** when you need a single off-the-shelf retail shop built over a weekend on a PHP Marketplace skin with no Python team (`1C-Bitrix`), a no-code visual landing-page builder for non-technical marketers (`Wagtail` / `Webflow` / `WordPress`), or a solo creator newsletter with built-in Stripe billing (`Ghost`).
