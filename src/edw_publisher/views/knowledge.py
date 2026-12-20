@@ -119,18 +119,21 @@ def _format_search_markdown(sname: str, report: dict[str, Any]) -> str:
             lines.append(f"- {f_item['fact']} — [{f_item['title']}]({f_item['url']})")
         lines.append("")
 
-    results = report.get("results") or []
-    if not results:
+    docs = report.get("documents") or []
+    if not docs:
         lines.append("_По вашему запросу материалов не найдено._")
         return "\n".join(lines) + "\n"
 
-    lines.append("## Релевантные фрагменты")
+    lines.append("## Найденные материалы")
     lines.append("")
-    for idx, r in enumerate(results, start=1):
-        yr = f" ({r['published_year']})" if r.get("published_year") else ""
-        lines.append(f"### [{idx}] [{r['heading_path']}]({r['url']}) — _{r['entity_kind_label']}{yr}_")
+    for idx, doc in enumerate(docs, start=1):
+        yr = f" ({doc['published_year']})" if doc.get("published_year") else ""
+        sec = f" → {doc['primary_section']}" if doc.get("primary_section") else ""
+        lines.append(f"### [{idx}] [{doc['title']}{sec}]({doc['url']}) — _{doc['entity_kind_label']}{yr}_")
         lines.append("")
-        lines.append(r.get("snippet") or "")
+        lines.append(doc.get("snippet") or "")
+        for sub in (doc.get("matched_sections") or []):
+            lines.append(f"  - **[{sub['section_title']}]({sub['url']})**: {sub.get('snippet') or ''}")
         lines.append("")
     return "\n".join(lines)
 
@@ -147,6 +150,8 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
     if active_kind not in ("page", "publication", "person"):
         active_kind = ""
     active_year = _parse_int_opt(request.GET.get("year"))
+    raw_group = (request.GET.get("group") or "").strip().lower()
+    group_mode = "kind" if (raw_group == "kind" and not active_kind) else "relevance"
 
     report = (
         search_knowledge(
@@ -167,6 +172,8 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
             "answer_capsule": None,
             "facets": {"by_kind": {}},
             "results": [],
+            "documents": [],
+            "sections": [],
         }
     )
 
@@ -192,6 +199,7 @@ def public_search_page(request: HttpRequest, as_markdown: bool = False) -> HttpR
         "query": q,
         "active_kind": active_kind,
         "active_year": active_year,
+        "group_mode": group_mode,
         "search_report": report,
         "knowledge_status": status_info,
     }

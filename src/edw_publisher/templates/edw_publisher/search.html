@@ -60,11 +60,12 @@
         >
         {% if active_kind %}<input type="hidden" name="kind" value="{{ active_kind }}">{% endif %}
         {% if active_year %}<input type="hidden" name="year" value="{{ active_year }}">{% endif %}
+        {% if group_mode == 'kind' and not active_kind %}<input type="hidden" name="group" value="kind" data-kb-group-input>{% endif %}
         <button type="submit" class="mk-kb-search-bar__submit">Найти</button>
       </div>
 
       <div class="mk-kb-filters">
-        <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+        <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}{% if group_mode == 'kind' %}&amp;group=kind{% endif %}"
            class="mk-kb-chip{% if not active_kind %} is-active{% endif %}">
           Все разделы
           {% if query and search_report.total_candidates %}<span>{{ search_report.total_candidates }}</span>{% endif %}
@@ -92,6 +93,7 @@
         {% endif %}
       </div>
     </form>
+
     {% if not query %}
       <div class="mk-kb-empty mk-kb-empty--welcome">
         <h3>Введите тему, технологию или вопрос на естественном языке</h3>
@@ -106,18 +108,33 @@
     {% else %}
       <div class="mk-kb-status-row">
         <span>
-          По запросу <strong>«{{ query }}»</strong> найдено фрагментов: <strong>{{ search_report.results|length }}</strong>
-          (объектов: {{ search_report.total_candidates }})
+          По запросу <strong>«{{ query }}»</strong> показано материалов: <strong>{{ search_report.documents|length }}</strong>{% if search_report.total_candidates > search_report.documents|length %} (всего найдено: {{ search_report.total_candidates }}){% endif %}
         </span>
-        <span class="mk-kb-status-row__tech">
-          {% if search_report.mode_used == 'hybrid' %}
-            <i class="fa fa-bolt" aria-hidden="true"></i> Hybrid RRF (FTS + ONNX)
-          {% else %}
-            <i class="fa fa-database" aria-hidden="true"></i> PostgreSQL FTS
+        <div class="mk-kb-status-row__right">
+          {% if not active_kind and search_report.sections|length > 1 %}
+            <div class="mk-kb-view-toggle" role="group" aria-label="Группировка выдачи">
+              <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+                 class="mk-kb-view-toggle__btn{% if group_mode != 'kind' %} is-active{% endif %}"
+                 data-kb-view-switch="relevance">
+                По релевантности
+              </a>
+              <a href="/search/?q={{ query|urlencode }}{% if active_year %}&amp;year={{ active_year }}{% endif %}&amp;group=kind"
+                 class="mk-kb-view-toggle__btn{% if group_mode == 'kind' %} is-active{% endif %}"
+                 data-kb-view-switch="kind">
+                По разделам
+              </a>
+            </div>
           {% endif %}
-          · {{ search_report.elapsed_ms }} мс
-          · <a href="/search.md?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}">.md</a>
-        </span>
+          <span class="mk-kb-status-row__tech">
+            {% if search_report.mode_used == 'hybrid' %}
+              <i class="fa fa-bolt" aria-hidden="true"></i> Hybrid RRF (FTS + ONNX)
+            {% else %}
+              <i class="fa fa-database" aria-hidden="true"></i> PostgreSQL FTS
+            {% endif %}
+            · {{ search_report.elapsed_ms }} мс
+            · <a href="/search.md?q={{ query|urlencode }}{% if active_kind %}&amp;kind={{ active_kind }}{% endif %}">.md</a>
+          </span>
+        </div>
       </div>
 
       {% if search_report.answer_capsule and search_report.answer_capsule.facts %}
@@ -137,24 +154,42 @@
         </aside>
       {% endif %}
 
-      {% if search_report.results %}
-        <div class="mk-kb-list">
-          {% for hit in search_report.results %}
+      {% if search_report.documents %}
+        {# 1. Unified RRF relevance feed (1 card per entity, nested sub-sections inside) #}
+        <div class="mk-kb-list" data-kb-view-panel="relevance"{% if group_mode == 'kind' %} hidden{% endif %}>
+          {% for doc in search_report.documents %}
             <article class="mk-kb-card">
               <div class="mk-kb-card__meta">
-                <span class="mk-kb-kind mk-kb-kind--{{ hit.entity_kind }}">{{ hit.entity_kind_label }}</span>
-                {% if hit.published_year %}
-                  <a href="/search/?q={{ query|urlencode }}&amp;year={{ hit.published_year }}" class="mk-kb-year">{{ hit.published_year }} г.</a>
+                <span class="mk-kb-kind mk-kb-kind--{{ doc.entity_kind }}">{{ doc.entity_kind_label }}</span>
+                {% if doc.published_year %}
+                  <a href="/search/?q={{ query|urlencode }}&amp;year={{ doc.published_year }}" class="mk-kb-year">{{ doc.published_year }} г.</a>
                 {% endif %}
-                <span class="mk-kb-url">{{ hit.url }}</span>
+                <span class="mk-kb-url">{{ doc.base_url }}</span>
               </div>
               <h2 class="mk-kb-card__title">
-                <a href="{{ hit.url }}">{{ hit.heading_path }}</a>
+                <a href="{{ doc.url }}">
+                  {{ doc.title }}{% if doc.primary_section %}<span class="mk-kb-card__subpath"> → {{ doc.primary_section }}</span>{% endif %}
+                </a>
               </h2>
-              <p class="mk-kb-card__snippet">{{ hit.snippet_html|safe }}</p>
-              {% if hit.key_facts %}
+              <p class="mk-kb-card__snippet">{{ doc.snippet_html|safe }}</p>
+
+              {% if doc.matched_sections %}
+                <div class="mk-kb-subhits">
+                  {% for sub in doc.matched_sections %}
+                    <div class="mk-kb-subhit">
+                      <a href="{{ sub.url }}" class="mk-kb-subhit__head">
+                        <span class="mk-kb-subhit__arrow" aria-hidden="true">↳</span>
+                        <span>{{ sub.section_title }}</span>
+                      </a>
+                      <p class="mk-kb-subhit__snippet">{{ sub.snippet_html|safe }}</p>
+                    </div>
+                  {% endfor %}
+                </div>
+              {% endif %}
+
+              {% if doc.key_facts %}
                 <div class="mk-kb-card__facts">
-                  {% for kf in hit.key_facts|slice:":3" %}
+                  {% for kf in doc.key_facts|slice:":3" %}
                     <span class="mk-kb-fact-tag">{{ kf|truncatechars:95 }}</span>
                   {% endfor %}
                 </div>
@@ -162,6 +197,68 @@
             </article>
           {% endfor %}
         </div>
+
+        {# 2. Grouped by entity section (Variant A toggle: "По разделам") #}
+        {% if not active_kind and search_report.sections|length > 1 %}
+          <div class="mk-kb-sections-wrap" data-kb-view-panel="kind"{% if group_mode != 'kind' %} hidden{% endif %}>
+            {% for sec in search_report.sections %}
+              <section class="mk-kb-section-group">
+                <div class="mk-kb-section-group__head">
+                  <h2 class="mk-kb-section-group__title">
+                    <i class="fa {{ sec.icon }}" aria-hidden="true"></i>
+                    <span>{{ sec.title }}</span>
+                    <span class="mk-kb-section-group__count">{{ sec.count }}</span>
+                  </h2>
+                  <a href="/search/?q={{ query|urlencode }}&amp;kind={{ sec.kind }}{% if active_year %}&amp;year={{ active_year }}{% endif %}"
+                     class="mk-kb-section-group__more">
+                    Фильтр по разделу →
+                  </a>
+                </div>
+                <div class="mk-kb-list">
+                  {% for doc in sec.documents %}
+                    <article class="mk-kb-card">
+                      <div class="mk-kb-card__meta">
+                        <span class="mk-kb-kind mk-kb-kind--{{ doc.entity_kind }}">{{ doc.entity_kind_label }}</span>
+                        {% if doc.published_year %}
+                          <a href="/search/?q={{ query|urlencode }}&amp;year={{ doc.published_year }}" class="mk-kb-year">{{ doc.published_year }} г.</a>
+                        {% endif %}
+                        <span class="mk-kb-url">{{ doc.base_url }}</span>
+                      </div>
+                      <h3 class="mk-kb-card__title">
+                        <a href="{{ doc.url }}">
+                          {{ doc.title }}{% if doc.primary_section %}<span class="mk-kb-card__subpath"> → {{ doc.primary_section }}</span>{% endif %}
+                        </a>
+                      </h3>
+                      <p class="mk-kb-card__snippet">{{ doc.snippet_html|safe }}</p>
+
+                      {% if doc.matched_sections %}
+                        <div class="mk-kb-subhits">
+                          {% for sub in doc.matched_sections %}
+                            <div class="mk-kb-subhit">
+                              <a href="{{ sub.url }}" class="mk-kb-subhit__head">
+                                <span class="mk-kb-subhit__arrow" aria-hidden="true">↳</span>
+                                <span>{{ sub.section_title }}</span>
+                              </a>
+                              <p class="mk-kb-subhit__snippet">{{ sub.snippet_html|safe }}</p>
+                            </div>
+                          {% endfor %}
+                        </div>
+                      {% endif %}
+
+                      {% if doc.key_facts %}
+                        <div class="mk-kb-card__facts">
+                          {% for kf in doc.key_facts|slice:":3" %}
+                            <span class="mk-kb-fact-tag">{{ kf|truncatechars:95 }}</span>
+                          {% endfor %}
+                        </div>
+                      {% endif %}
+                    </article>
+                  {% endfor %}
+                </div>
+              </section>
+            {% endfor %}
+          </div>
+        {% endif %}
       {% else %}
         <div class="mk-kb-empty">
           <h3>Материалы по запросу «{{ query }}» не найдены</h3>

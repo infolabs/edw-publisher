@@ -1,14 +1,16 @@
-"""Hybrid RAG retriever: PostgreSQL 16 FTS + token/trigram + ONNX vectors + RRF.
+"""Hybrid RAG retriever: PostgreSQL 16 FTS + word-boundary token/acronym + ONNX vectors + RRF.
 
 Enforces transactional ``Zero-Draft-Leak & Zero-PII`` visibility via live subqueries
-against ``Page``, ``Publication``, and ``Person`` tables, and produces an extractive
-zero-hallucination GEO Answer Capsule alongside ranked block citations.
+against ``Page``, ``Publication``, and ``Person`` tables, groups multi-chunk hits into
+clean single-entity document cards (`documents` + `sections` by entity kind), and
+produces an extractive zero-hallucination GEO Answer Capsule.
 """
 from __future__ import annotations
 
 import html
 import re
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from django.apps import apps
@@ -22,10 +24,19 @@ from . import get_chunk_model, get_portal_knowledge_settings
 from .embedders import NoopEmbedder, batch_cosine_scores, get_embedder
 
 _WORD_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-]{1,48}")
+_WB_LEFT = r"(?<![0-9A-Za-zА-Яа-яЁё])"
+_WB_RIGHT = r"(?![0-9A-Za-zА-Яа-яЁё])"
+
+# Common 2-4 letter Russian prepositions, conjunctions, particles & pronouns.
+# Lowercase occurrences are dropped; explicit UPPERCASE 2-3 letter acronyms (e.g. "ПО", "ИИ", "ОС")
+# are preserved ONLY as strict case-sensitive whole-word tokens so "ПО" never matches "Пользователя".
 _RU_STOPWORDS = {
-    "для", "или", "как", "что", "это", "при", "над", "под", "без", "про", "все",
-    "они", "она", "оно", "мы", "вы", "его", "ее", "их", "кто", "где", "когда",
-    "какие", "какой", "какая", "есть", "был", "были", "быть", "же", "ли", "бы",
+    "по", "на", "из", "за", "от", "до", "со", "во", "об", "ко", "не", "ни", "но",
+    "да", "то", "та", "те", "ту", "он", "им", "ей", "ею", "уж", "ну", "ли", "же", "бы",
+    "для", "или", "как", "что", "это", "при", "над", "под", "без", "про", "все", "всё",
+    "они", "она", "оно", "мы", "вы", "его", "ее", "её", "их", "кто", "где", "куда",
+    "когда", "какие", "какой", "какая", "каких", "есть", "был", "была", "были", "быть",
+    "также", "через", "между", "после", "перед", "около", "более", "менее",
 }
 
 _KIND_LABELS_RU = {
@@ -34,20 +45,105 @@ _KIND_LABELS_RU = {
     "person": "Команда и CV",
 }
 
+_SECTION_META: tuple[tuple[str, str, str], ...] = (
+    ("page", "Решения и страницы портала", "fa-cubes"),
+    ("person", "Команда, компетенции и свидетельства (CV)", "fa-id-card-o"),
+    ("publication", "Публикации и кейсы", "fa-newspaper-o"),
+)
 
-def _query_tokens(query: str) -> list[str]:
-    seen: list[str] = []
+_BLOCK_TYPE_LABELS_RU = {
+    "header": "Обзор",
+    "rich_text": "Описание",
+    "markdown": "Описание",
+    "faq": "Вопросы и ответы (FAQ)",
+    "metrics_kpi": "Ключевые показатели",
+    "comparison_table": "Сравнительная таблица",
+    "feature_cards": "Возможности",
+    "step_timeline": "Этапы",
+    "doc_links": "Документы и ссылки",
+    "cv_experience": "Опыт и проекты",
+    "cv_credentials": "Свидетельства и патенты",
+    "cv_education": "Образование и публикации",
+    "video": "Видеодемонстрация",
+    "callout": "Примечание",
+    "official_comment": "Комментарий",
+    "expert_quote": "Цитата эксперта",
+}
+
+
+@dataclass(frozen=True)
+class QueryTerm:
+    raw: str
+    low: str
+    stem: str
+    case_sensitive: bool
+    regex: re.Pattern[str]
+    html_regex: re.Pattern[str]
+
+
+def _build_query_term(raw_tok: str) -> QueryTerm | None:
+    low = raw_tok.lower()
+    if len(low) < 2:
+        return None
+    has_alpha = any(ch.isalpha() for ch in raw_tok)
+    is_upper_acronym = has_alpha and len(raw_tok) <= 4 and raw_tok == raw_tok.upper()
+
+    if low in _RU_STOPWORDS:
+        if not is_upper_acronym:
+            return None
+        # Uppercase acronym colliding with a Russian preposition/pronoun (e.g. "ПО", "ИИ", "ОС"):
+        # require exact uppercase whole-word match!
+        pat = re.compile(_WB_LEFT + re.escape(raw_tok) + _WB_RIGHT)
+        esc_pat = re.compile(_WB_LEFT + re.escape(html.escape(raw_tok)) + _WB_RIGHT)
+        return QueryTerm(
+            raw=raw_tok,
+            low=low,
+            stem=raw_tok,
+            case_sensitive=True,
+            regex=pat,
+            html_regex=esc_pat,
+        )
+
+    if len(low) >= 5 and re.match(r"^[а-яё]+$", low):
+        stem = low[: max(4, len(low) - 2)]
+        pat = re.compile(_WB_LEFT + re.escape(stem) + r"[А-Яа-яЁё]{0,6}" + _WB_RIGHT, re.I)
+        esc_pat = re.compile(_WB_LEFT + re.escape(html.escape(stem)) + r"[А-Яа-яЁё]{0,6}" + _WB_RIGHT, re.I)
+        return QueryTerm(
+            raw=raw_tok,
+            low=low,
+            stem=stem,
+            case_sensitive=False,
+            regex=pat,
+            html_regex=esc_pat,
+        )
+
+    pat = re.compile(_WB_LEFT + re.escape(low) + _WB_RIGHT, re.I)
+    esc_pat = re.compile(_WB_LEFT + re.escape(html.escape(low)) + _WB_RIGHT, re.I)
+    return QueryTerm(
+        raw=raw_tok,
+        low=low,
+        stem=low,
+        case_sensitive=False,
+        regex=pat,
+        html_regex=esc_pat,
+    )
+
+
+def _parse_query_terms(query: str) -> list[QueryTerm]:
+    out: list[QueryTerm] = []
+    seen_keys: set[tuple[str, bool]] = set()
     for raw in _WORD_RE.findall(query or ""):
-        low = raw.lower()
-        if low in _RU_STOPWORDS:
+        qt = _build_query_term(raw)
+        if qt is None:
             continue
-        if len(low) < 2:
+        key = (qt.raw if qt.case_sensitive else qt.low, qt.case_sensitive)
+        if key in seen_keys:
             continue
-        if low not in seen:
-            seen.append(low)
-        if len(seen) >= 12:
+        seen_keys.add(key)
+        out.append(qt)
+        if len(out) >= 12:
             break
-    return seen
+    return out
 
 
 def _live_visibility_q(*, include_drafts: bool = False) -> Q:
@@ -107,25 +203,18 @@ def _expand_term_ids(term_ids: list[int]) -> list[int]:
         return clean
 
 
-def _build_snippet(content: str, tokens: list[str], max_len: int = 240) -> tuple[str, str]:
-    """Return ``(plain_snippet, safe_highlighted_html_snippet)``."""
+def _build_snippet(content: str, qterms: list[QueryTerm], max_len: int = 240) -> tuple[str, str]:
+    """Return ``(plain_snippet, safe_word_boundary_highlighted_html_snippet)``."""
     text = " ".join((content or "").split())
     if not text:
         return "", ""
 
     best_pos = 0
-    low_text = text.lower()
-    for tok in tokens:
-        pos = low_text.find(tok)
-        if pos >= 0:
-            best_pos = pos
+    for qt in qterms:
+        m = qt.regex.search(text)
+        if m is not None:
+            best_pos = m.start()
             break
-        # Try 4-char stem prefix for inflected Russian words
-        if len(tok) >= 5:
-            pos = low_text.find(tok[:4])
-            if pos >= 0:
-                best_pos = pos
-                break
 
     if len(text) <= max_len:
         window = text
@@ -145,33 +234,139 @@ def _build_snippet(content: str, tokens: list[str], max_len: int = 240) -> tuple
         window = f"{prefix}{text[start:end].strip()}{suffix}"
 
     escaped = html.escape(window)
-    if tokens:
-        # Highlight exact tokens or 5+ char stems safely inside already-escaped text
-        patterns: list[str] = []
-        for tok in sorted(tokens, key=len, reverse=True)[:8]:
-            esc_tok = re.escape(html.escape(tok))
-            if len(tok) >= 5 and re.match(r"^[а-яё]+$", tok):
-                stem = re.escape(html.escape(tok[: max(4, len(tok) - 2)]))
-                patterns.append(rf"{stem}[А-Яа-яЁё]{{0,5}}")
-            else:
-                patterns.append(esc_tok)
-        if patterns:
-            hl_re = re.compile(r"(" + "|".join(patterns) + r")", re.I)
-            escaped = hl_re.sub(r"<mark>\1</mark>", escaped)
+    # Apply strict word-boundary highlighting using temporary non-HTML placeholders so nested tags cannot occur
+    if qterms:
+        marks: list[str] = []
+
+        def _stash(m: re.Match[str]) -> str:
+            idx = len(marks)
+            marks.append(m.group(0))
+            return f"\x00M{idx}\x01"
+
+        for qt in sorted(qterms, key=lambda x: len(x.stem), reverse=True)[:8]:
+            escaped = qt.html_regex.sub(_stash, escaped)
+
+        for idx, val in enumerate(marks):
+            escaped = escaped.replace(f"\x00M{idx}\x01", f"<mark>{val}</mark>")
 
     return window, escaped
 
 
-def _build_answer_capsule(results: list[dict[str, Any]], tokens: list[str]) -> dict[str, Any] | None:
-    """Compile a zero-hallucination Extractive GEO Answer Capsule from top ranked chunks."""
-    if not results:
+def _section_label_from_hit(hit: dict[str, Any]) -> str:
+    title = (hit.get("title") or "").strip()
+    hpath = (hit.get("heading_path") or "").strip()
+    if hpath and title and hpath.startswith(title + " → "):
+        sub = hpath[len(title) + 3 :].strip()
+        if sub:
+            return sub
+    if hpath and hpath != title:
+        return hpath
+    btype = str(hit.get("block_type") or "header")
+    return _BLOCK_TYPE_LABELS_RU.get(btype, "Фрагмент документа")
+
+
+def _group_chunks_into_documents(
+    chunk_hits: list[dict[str, Any]],
+    *,
+    max_docs: int,
+    max_subhits_per_doc: int = 2,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Group flat chunk hits into 1 card per entity (`documents`) + kind-grouped `sections`."""
+    docs_by_eid: dict[int, dict[str, Any]] = {}
+    doc_order: list[int] = []
+
+    for hit in chunk_hits:
+        eid = int(hit["entity_id"])
+        sec_lbl = _section_label_from_hit(hit)
+        base_url = str(hit["url"]).split("#", 1)[0] or hit["url"]
+
+        if eid not in docs_by_eid:
+            if len(doc_order) >= max_docs:
+                continue
+            doc_order.append(eid)
+            primary_sub = (
+                sec_lbl
+                if (hit.get("heading_path") and hit.get("heading_path") != hit.get("title"))
+                else ""
+            )
+            docs_by_eid[eid] = {
+                "entity_id": eid,
+                "entity_kind": hit["entity_kind"],
+                "entity_kind_label": hit["entity_kind_label"],
+                "title": hit["title"],
+                "primary_section": primary_sub,
+                "heading_path": hit["heading_path"],
+                "url": hit["url"],
+                "base_url": base_url,
+                "published_year": hit.get("published_year"),
+                "snippet": hit["snippet"],
+                "snippet_html": hit["snippet_html"],
+                "key_facts": list(hit.get("key_facts") or [])[:4],
+                "term_ids": list(hit.get("term_ids") or []),
+                "score": hit["score"],
+                "lexical_rank": hit.get("lexical_rank"),
+                "semantic_score": hit.get("semantic_score"),
+                "matched_sections": [],
+                "matched_chunks_count": 1,
+            }
+        else:
+            doc = docs_by_eid[eid]
+            doc["matched_chunks_count"] += 1
+            # Merge additional unique key_facts onto the document card
+            existing_facts = set(doc["key_facts"])
+            for kf in (hit.get("key_facts") or []):
+                if kf not in existing_facts and len(doc["key_facts"]) < 4:
+                    doc["key_facts"].append(kf)
+                    existing_facts.add(kf)
+
+            if len(doc["matched_sections"]) >= max_subhits_per_doc:
+                continue
+            # Avoid showing near-identical snippets twice inside the same card
+            norm_primary = re.sub(r"\W+", "", (doc["snippet"] or "").lower())[:120]
+            norm_cand = re.sub(r"\W+", "", (hit["snippet"] or "").lower())[:120]
+            if norm_cand and norm_cand == norm_primary:
+                continue
+            doc["matched_sections"].append(
+                {
+                    "chunk_id": hit["chunk_id"],
+                    "block_id": hit.get("block_id"),
+                    "block_type": hit.get("block_type"),
+                    "section_title": sec_lbl,
+                    "url": hit["url"],
+                    "snippet": hit["snippet"],
+                    "snippet_html": hit["snippet_html"],
+                }
+            )
+
+    documents = [docs_by_eid[eid] for eid in doc_order]
+
+    sections: list[dict[str, Any]] = []
+    for kind_key, sec_title, sec_icon in _SECTION_META:
+        kind_docs = [d for d in documents if d["entity_kind"] == kind_key]
+        if kind_docs:
+            sections.append(
+                {
+                    "kind": kind_key,
+                    "title": sec_title,
+                    "icon": sec_icon,
+                    "count": len(kind_docs),
+                    "documents": kind_docs,
+                }
+            )
+
+    return documents, sections
+
+
+def _build_answer_capsule(documents: list[dict[str, Any]], qterms: list[QueryTerm]) -> dict[str, Any] | None:
+    """Compile a zero-hallucination Extractive GEO Answer Capsule from top ranked documents."""
+    if not documents:
         return None
 
     scored_facts: list[tuple[int, dict[str, Any]]] = []
     seen_norm: set[str] = set()
 
-    for idx, hit in enumerate(results[:5], start=1):
-        for fact in (hit.get("key_facts") or []):
+    for idx, doc in enumerate(documents[:5], start=1):
+        for fact in (doc.get("key_facts") or []):
             f_str = str(fact or "").strip()
             if not f_str:
                 continue
@@ -179,10 +374,7 @@ def _build_answer_capsule(results: list[dict[str, Any]], tokens: list[str]) -> d
             if not norm or norm in seen_norm:
                 continue
             seen_norm.add(norm)
-            overlap = sum(
-                1 for tok in tokens
-                if tok in f_str.lower() or (len(tok) >= 5 and tok[:4] in f_str.lower())
-            )
+            overlap = sum(1 for qt in qterms if qt.regex.search(f_str) is not None)
             priority = overlap * 10 + max(0, 6 - idx)
             scored_facts.append(
                 (
@@ -190,16 +382,16 @@ def _build_answer_capsule(results: list[dict[str, Any]], tokens: list[str]) -> d
                     {
                         "fact": f_str,
                         "source_index": idx,
-                        "title": hit["title"],
-                        "url": hit["url"],
+                        "title": doc["title"],
+                        "url": doc["url"],
                     },
                 )
             )
 
     scored_facts.sort(key=lambda pair: -pair[0])
     selected = [item for _, item in scored_facts[:4]]
-    top_hit = results[0]
-    lead_summary = top_hit["snippet"]
+    top_doc = documents[0]
+    lead_summary = top_doc["snippet"]
     if not selected and not lead_summary:
         return None
 
@@ -207,9 +399,9 @@ def _build_answer_capsule(results: list[dict[str, Any]], tokens: list[str]) -> d
         "lead": lead_summary,
         "lead_source": {
             "source_index": 1,
-            "title": top_hit["title"],
-            "heading_path": top_hit["heading_path"],
-            "url": top_hit["url"],
+            "title": top_doc["title"],
+            "heading_path": top_doc["heading_path"],
+            "url": top_doc["url"],
         },
         "facts": selected,
     }
@@ -226,7 +418,7 @@ def search_knowledge(
     include_drafts: bool = False,
     max_per_entity: int | None = None,
 ) -> dict[str, Any]:
-    """Execute hybrid (`FTS + ONNX Dense + RRF`) or lexical search over indexed chunks."""
+    """Execute hybrid (`FTS + ONNX Dense + RRF`) or lexical search with entity grouping."""
     t0 = time.perf_counter()
     cfg = get_portal_knowledge_settings()
     ChunkModel = get_chunk_model()
@@ -239,6 +431,8 @@ def search_knowledge(
             "mode_used": "off",
             "query": q_clean,
             "results": [],
+            "documents": [],
+            "sections": [],
         }
 
     top_k = max(1, min(int(top_k or 8), 30))
@@ -252,6 +446,8 @@ def search_knowledge(
             "answer_capsule": None,
             "facets": {"by_kind": {}},
             "results": [],
+            "documents": [],
+            "sections": [],
         }
 
     req_mode = (mode or str(cfg.get("mode") or "auto")).strip().lower()
@@ -270,19 +466,22 @@ def search_knowledge(
         if exp_terms:
             base_qs = base_qs.filter(entity__terms__id__in=exp_terms).distinct()
 
-    tokens = _query_tokens(q_clean)
-    cand_limit = max(top_k * 8, 48)
+    qterms = _parse_query_terms(q_clean)
+    cand_limit = max(top_k * 10, 64)
 
-    # --- 1. Lexical Pass (PostgreSQL FTS + exact/stem token fallback) ------------
+    # --- 1. Lexical Pass (PostgreSQL FTS + strict word-boundary token/acronym match) ---
     lexical_scores: dict[int, float] = {}
     if connection.vendor == "postgresql":
-        sq_ru = SearchQuery(q_clean, search_type="websearch", config="russian")
-        sq_simple = SearchQuery(q_clean, search_type="websearch", config="simple")
+        # Strip lowercase 2-3 char prepositions before building FTS query so 'simple' dictionary
+        # does not over-match common prepositions like 'по'/'на'/'и' when user typed uppercase 'ПО'
+        fts_query_text = " ".join(qt.raw for qt in qterms) or q_clean
+        sq_ru = SearchQuery(fts_query_text, search_type="websearch", config="russian")
+        sq_simple = SearchQuery(fts_query_text, search_type="websearch", config="simple")
         fts_qs = (
             base_qs.filter(Q(search_vector=sq_ru) | Q(search_vector=sq_simple))
             .annotate(
                 fts_rank=SearchRank(F("search_vector"), sq_ru)
-                + SearchRank(F("search_vector"), sq_simple) * 0.6
+                + SearchRank(F("search_vector"), sq_simple) * 0.55
             )
             .order_by("-fts_rank", "chunk_index", "id")
             .values_list("id", "fts_rank")[:cand_limit]
@@ -290,30 +489,44 @@ def search_knowledge(
         for cid, r_val in fts_qs:
             lexical_scores[int(cid)] = float(r_val or 0.0)
 
-    # Token & acronym match (handles 2-3 char acronyms like ИИ, S1, ОСК, ОРД, GNN, 1С, MCP)
-    if tokens:
+    # Word-boundary token & uppercase acronym scoring (never matches 'ПО' inside 'Пользователя')
+    if qterms:
         tok_q = Q()
-        for tok in tokens[:6]:
-            tok_q |= Q(title__icontains=tok) | Q(heading_path__icontains=tok) | Q(content__icontains=tok)
-            if len(tok) >= 6 and re.match(r"^[а-яё]+$", tok):
-                stem = tok[: max(4, len(tok) - 2)]
-                tok_q |= Q(title__icontains=stem) | Q(content__icontains=stem)
-        for row in base_qs.filter(tok_q).values("id", "title", "heading_path", "content")[:cand_limit]:
+        for qt in qterms[:8]:
+            if qt.case_sensitive:
+                tok_q |= (
+                    Q(title__contains=qt.raw)
+                    | Q(heading_path__contains=qt.raw)
+                    | Q(content__contains=qt.raw)
+                )
+            else:
+                probe = qt.stem
+                tok_q |= (
+                    Q(title__icontains=probe)
+                    | Q(heading_path__icontains=probe)
+                    | Q(content__icontains=probe)
+                )
+        for row in base_qs.filter(tok_q).values("id", "title", "heading_path", "content")[: cand_limit * 2]:
             cid = int(row["id"])
-            t_low = (row["title"] or "").lower()
-            h_low = (row["heading_path"] or "").lower()
-            c_low = (row["content"] or "").lower()
+            t_txt = row["title"] or ""
+            h_txt = row["heading_path"] or ""
+            c_txt = row["content"] or ""
             bonus = 0.0
-            for tok in tokens:
-                stem = tok[: max(4, len(tok) - 2)] if (len(tok) >= 6 and re.match(r"^[а-яё]+$", tok)) else tok
-                if tok in t_low or stem in t_low:
-                    bonus += 0.45
-                elif tok in h_low or stem in h_low:
-                    bonus += 0.28
-                elif tok in c_low or stem in c_low:
-                    bonus += 0.14
-            if bonus > 0:
-                lexical_scores[cid] = lexical_scores.get(cid, 0.0) + bonus
+            matched_terms = 0
+            for qt in qterms:
+                if qt.regex.search(t_txt):
+                    bonus += 0.50
+                    matched_terms += 1
+                elif qt.regex.search(h_txt):
+                    bonus += 0.32
+                    matched_terms += 1
+                elif qt.regex.search(c_txt):
+                    bonus += 0.16
+                    matched_terms += 1
+            if matched_terms > 0:
+                # Reward documents covering multiple distinct query concepts
+                coverage_ratio = matched_terms / max(1, len(qterms))
+                lexical_scores[cid] = lexical_scores.get(cid, 0.0) + bonus * (0.7 + 0.6 * coverage_ratio)
 
     lexical_ranked_ids = [
         cid for cid, _ in sorted(lexical_scores.items(), key=lambda kv: -kv[1])[:cand_limit]
@@ -354,7 +567,7 @@ def search_knowledge(
                         vector_scores[cid] = float(sim)
                         vector_rank_pos[cid] = pos
 
-    # --- 3. Reciprocal Rank Fusion (RRF) & Diversity De-duplication --------------
+    # --- 3. Reciprocal Rank Fusion (RRF) & Entity Grouping -----------------------
     all_candidate_ids = set(lexical_rank_pos) | set(vector_rank_pos)
     if not all_candidate_ids:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -367,6 +580,8 @@ def search_knowledge(
             "answer_capsule": None,
             "facets": {"by_kind": {}},
             "results": [],
+            "documents": [],
+            "sections": [],
         }
 
     rrf_k = float(cfg.get("rrf_k") or 60)
@@ -391,20 +606,20 @@ def search_knowledge(
             score += w_lex / (rrf_k + r_lex)
         if r_vec is not None:
             score += w_vec / (rrf_k + r_vec)
-            # Direct tie-breaker bonus proportional to cosine similarity
             score += vector_scores[cid] * 0.008
         if r_lex is not None and r_vec is not None:
-            # Hybrid consensus bonus when both lexical FTS and dense ONNX agree
-            score += 0.006
+            score += 0.007
         if q_low in (c_obj.title or "").lower():
-            score += 0.008
+            score += 0.009
+        elif qterms and sum(1 for qt in qterms if qt.regex.search(c_obj.title or "")) >= max(1, len(qterms) - 1):
+            score += 0.006
         elif c_obj.block_type in ("header", "faq", "metrics_kpi", "cv_credentials"):
-            score += 0.0015
+            score += 0.0018
         fused.append((score, cid))
 
     fused.sort(key=lambda pair: -pair[0])
 
-    cap_per_entity = int(max_per_entity if max_per_entity is not None else (cfg.get("max_chunks_per_entity") or 2))
+    cap_per_entity = int(max_per_entity if max_per_entity is not None else max(3, int(cfg.get("max_chunks_per_entity") or 2)))
     cap_per_entity = max(1, cap_per_entity)
 
     by_kind_counts: dict[str, int] = {}
@@ -416,16 +631,22 @@ def search_knowledge(
             seen_entities_for_facets.add(ekey)
             by_kind_counts[c_obj.entity_kind] = by_kind_counts.get(c_obj.entity_kind, 0) + 1
 
+    # Collect chunks until we have `top_k` distinct documents (with up to `cap_per_entity` sub-chunks each)
     per_entity_used: dict[int, int] = {}
-    results: list[dict[str, Any]] = []
+    distinct_eids: set[int] = set()
+    all_selected_hits: list[dict[str, Any]] = []
+
     for rrf_score, cid in fused:
         c_obj = chunk_objs[cid]
         eid = int(c_obj.entity_id)
+        if eid not in distinct_eids and len(distinct_eids) >= top_k:
+            continue
         if per_entity_used.get(eid, 0) >= cap_per_entity:
             continue
+        distinct_eids.add(eid)
         per_entity_used[eid] = per_entity_used.get(eid, 0) + 1
-        plain_snip, html_snip = _build_snippet(c_obj.content, tokens)
-        results.append(
+        plain_snip, html_snip = _build_snippet(c_obj.content, qterms)
+        all_selected_hits.append(
             {
                 "chunk_id": cid,
                 "entity_id": eid,
@@ -446,10 +667,10 @@ def search_knowledge(
                 "semantic_score": round(vector_scores[cid], 4) if cid in vector_scores else None,
             }
         )
-        if len(results) >= top_k:
-            break
 
-    capsule = _build_answer_capsule(results, tokens)
+    documents, sections = _group_chunks_into_documents(all_selected_hits, max_docs=top_k, max_subhits_per_doc=2)
+    flat_results = all_selected_hits[: max(top_k, len(documents))]
+    capsule = _build_answer_capsule(documents, qterms)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     return {
@@ -460,7 +681,9 @@ def search_knowledge(
         "elapsed_ms": elapsed_ms,
         "answer_capsule": capsule,
         "facets": {"by_kind": by_kind_counts},
-        "results": results,
+        "results": flat_results,
+        "documents": documents,
+        "sections": sections,
     }
 
 
@@ -494,7 +717,6 @@ def find_semantic_crosslink_candidates(
     if len(rows) < 2:
         return []
 
-    # Deduplicate to 1 header vector per entity matching the majority dimension
     dim = int(rows[0]["embedding_dim"])
     expected_bytes = dim * 2
     dedup: list[dict[str, Any]] = []
