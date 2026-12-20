@@ -1265,13 +1265,72 @@ class BaseSyndicationFeedAdmin(admin.ModelAdmin):
 
 
 class BaseEditorialEventAdmin(admin.ModelAdmin):
-    list_display = ("id", "created_at", "entity", "actor", "actor_role", "via", "transition", "from_state", "to_state")
+    list_display = (
+        "id",
+        "created_at_col",
+        "entity_col",
+        "actor",
+        "via_col",
+        "transition_col",
+        "state_arrow_col",
+        "comment_col",
+    )
+    list_display_links = ("id", "created_at_col")
     list_filter = ("via", "actor_role", "transition", "to_state")
-    search_fields = ("comment",)
+    search_fields = ("=entity__id", "comment", "actor__username")
+    date_hierarchy = "created_at"
+    ordering = ("-created_at", "-id")
     readonly_fields = (
         "entity", "actor", "actor_role", "via", "transition", "from_state", "to_state",
         "comment", "changed_fields", "created_at",
     )
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("actor", "entity")
+
+    @admin.display(description="Время", ordering="created_at")
+    def created_at_col(self, obj):
+        local_dt = timezone.localtime(obj.created_at) if timezone.is_aware(obj.created_at) else obj.created_at
+        return local_dt.strftime("%d.%m.%Y %H:%M:%S")
+
+    @admin.display(description="Материал / Персона", ordering="entity_id")
+    def entity_col(self, obj):
+        real = obj.entity.get_real_instance() if obj.entity and hasattr(obj.entity, "get_real_instance") else obj.entity
+        if real is None:
+            return f"#{obj.entity_id}"
+        kind = str(type(real)._meta.verbose_name).capitalize()
+        title = str(real)
+        if title == "/":
+            title = "Главная страница (/)"
+        try:
+            url = reverse(f"admin:{real._meta.app_label}_{real._meta.model_name}_change", args=[real.pk])
+            return format_html('<span style="opacity:.75;">{}:</span> <a href="{}">{}</a>', kind, url, title)
+        except Exception:
+            return f"{kind}: {title}"
+
+    @admin.display(description="Канал / Узел", ordering="via")
+    def via_col(self, obj):
+        cf = obj.changed_fields if isinstance(obj.changed_fields, dict) else {}
+        node = str(cf.get("mcp_client") or "").strip()
+        if str(obj.via or "").startswith("mcp"):
+            label = f"MCP · {node}" if node else "MCP"
+            return format_html('<strong style="color:#c084fc;">{}</strong>', label)
+        return obj.via
+
+    @admin.display(description="Операция", ordering="transition")
+    def transition_col(self, obj):
+        return editorial.TRANSITION_LABELS.get(obj.transition, obj.transition)
+
+    @admin.display(description="Состояние")
+    def state_arrow_col(self, obj):
+        if obj.from_state or obj.to_state:
+            return f"{obj.from_state or '—'} → {obj.to_state or '—'}"
+        return "—"
+
+    @admin.display(description="Комментарий")
+    def comment_col(self, obj):
+        txt = (obj.comment or "").strip()
+        return (txt[:95] + "…") if len(txt) > 95 else (txt or "—")
 
     def has_add_permission(self, request):
         return False

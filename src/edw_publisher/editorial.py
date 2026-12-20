@@ -6,8 +6,11 @@ human-gold AI trace on publication.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import os
+import re
+import threading
 
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -37,6 +40,77 @@ TRANSITION_ROLE_REL = {
     "publish": REL_CHIEF,
     "unpublish": REL_CHIEF,
 }
+
+TRANSITION_LABELS = {
+    "create": "Создание",
+    "update": "Обновление",
+    "publish": "Публикация",
+    "unpublish": "Снято с публ.",
+    "send_to_editing": "В редактуру",
+    "send_to_approval": "На утверждение",
+    "return_to_editing": "Возврат в ред.",
+    "to_draft": "В черновик",
+    "archive": "В архив",
+    "unarchive": "Из архива",
+    "insert_block": "Добавлен блок",
+    "patch_block": "Правка блока",
+    "move_block": "Порядок блоков",
+    "delete_block": "Удалён блок",
+    "rollback": "Откат ревизии",
+    "attach_media": "Медиафайл",
+}
+
+_mcp_req_ctx = threading.local()
+_NODE_UA_RE = re.compile(r"\bnode=([A-Za-z0-9._-]{1,24})\b")
+
+
+@contextmanager
+def mcp_request_context(request):
+    prev = getattr(_mcp_req_ctx, "request", None)
+    _mcp_req_ctx.request = request
+    try:
+        yield
+    finally:
+        _mcp_req_ctx.request = prev
+
+
+def extract_mcp_client(request=None) -> str:
+    req = request if request is not None else getattr(_mcp_req_ctx, "request", None)
+    if req is None:
+        return ""
+    explicit = (req.META.get("HTTP_X_MCP_CLIENT") or "").strip()
+    if explicit:
+        return re.sub(r"[^A-Za-z0-9._-]+", "-", explicit).strip("-")[:24]
+    ua = req.META.get("HTTP_USER_AGENT") or ""
+    m = _NODE_UA_RE.search(ua)
+    if m:
+        return m.group(1)[:24]
+    return ""
+
+
+def record_admin_log_entry(obj, user, *, action_flag: int, message: str) -> None:
+    """Mirror non-admin (MCP / API) mutations into Django ``LogEntry`` so Admin History & feeds stay complete."""
+    if obj is None or not getattr(obj, "pk", None) or user is None or not getattr(user, "pk", None):
+        return
+    try:
+        from django.contrib.admin.models import LogEntry
+        from django.contrib.contenttypes.models import ContentType
+
+        real_obj = obj.get_real_instance() if hasattr(obj, "get_real_instance") else obj
+        ct = ContentType.objects.get_for_model(real_obj, for_concrete_model=False)
+        repr_txt = str(real_obj or "").strip()
+        if repr_txt == "/":
+            repr_txt = "Главная страница (/)"
+        LogEntry.objects.create(
+            user_id=user.pk,
+            content_type_id=ct.pk,
+            object_id=str(real_obj.pk),
+            object_repr=(repr_txt or f"#{real_obj.pk}")[:200],
+            action_flag=action_flag,
+            change_message=(message or "")[:500],
+        )
+    except Exception:
+        log.debug("record_admin_log_entry skipped", exc_info=True)
 
 
 def ensure_relation_terms() -> dict[str, int]:
@@ -159,15 +233,42 @@ def run_transition(entity, name: str, user, comment: str = "", via: str = "admin
 
 def log_event(entity, user, transition, from_state, to_state, comment="", via="admin", changed_fields=None):
     name = conf.get("EDITORIAL_EVENT_MODEL")
-    if not name:
-        return None
-    Event = apps.get_model(name)
-    return Event.objects.create(
-        entity_id=entity.pk, actor=user if getattr(user, "pk", None) else None,
-        actor_role=roles.get_role(user) or "", via=via, transition=transition or "",
-        from_state=from_state or "", to_state=to_state or "", comment=comment or "",
-        changed_fields=changed_fields or {},
-    )
+    via_str = str(via or "admin")
+    cf = dict(changed_fields or {})
+    client_node = ""
+    if via_str.startswith("mcp"):
+        client_node = str(cf.get("mcp_client") or extract_mcp_client() or "").strip()[:24]
+        if client_node:
+            cf["mcp_client"] = client_node
+
+    ev = None
+    if name:
+        Event = apps.get_model(name)
+        ev = Event.objects.create(
+            entity_id=entity.pk,
+            actor=user if getattr(user, "pk", None) else None,
+            actor_role=roles.get_role(user) or "",
+            via=via_str[:10],
+            transition=(transition or "")[:40],
+            from_state=(from_state or "")[:20],
+            to_state=(to_state or "")[:20],
+            comment=comment or "",
+            changed_fields=cf,
+        )
+
+    if via_str != "admin" and getattr(user, "pk", None):
+        from django.contrib.admin.models import ADDITION, CHANGE
+
+        tr_label = TRANSITION_LABELS.get(transition or "", transition or "Обновление")
+        prefix = f"[MCP · {client_node}]" if client_node else f"[{via_str.upper()}]"
+        msg = f"{prefix} {tr_label}" + (f": {comment}" if comment else "")
+        record_admin_log_entry(
+            entity,
+            user,
+            action_flag=ADDITION if transition == "create" else CHANGE,
+            message=msg,
+        )
+    return ev
 
 
 def _assign_people(entity, user, transition, from_state):

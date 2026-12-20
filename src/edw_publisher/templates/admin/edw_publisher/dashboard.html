@@ -3,7 +3,7 @@
 
 {% block extrastyle %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'edw_publisher/admin/dashboard.css' %}?v=1" {% csp_nonce_attr %}>
+  <link rel="stylesheet" href="{% static 'edw_publisher/admin/dashboard.css' %}?v=2" {% csp_nonce_attr %}>
 {% endblock %}
 
 {% block coltype %}colM{% endblock %}
@@ -299,10 +299,13 @@
         {% endif %}
       </article>
 
-      {# Panel C: Recent Admin Actions (Cleaned) #}
+      {# Panel C: Unified Recent Editorial, MCP & Admin Actions #}
       <article class="edwpub-card">
         <div class="edwpub-card-head">
           <span class="edwpub-card-kicker">{% translate 'Recent actions' %}</span>
+          {% if d.events_url %}
+            <a href="{{ d.events_url }}" class="edwpub-card-more">Журнал →</a>
+          {% endif %}
         </div>
         {% if d.recent_actions %}
           <ul class="edwpub-feed-list">
@@ -313,6 +316,9 @@
                     <span class="edwpub-act-icon is-{{ a.kind }}" aria-hidden="true">
                       {% if a.kind == 'add' %}+{% elif a.kind == 'delete' %}×{% else %}✎{% endif %}
                     </span>
+                    {% if a.via_badge %}
+                      <span class="edwpub-via-badge">{{ a.via_badge }}</span>
+                    {% endif %}
                     {% if a.url %}
                       <a href="{{ a.url }}" class="edwpub-feed-link">{{ a.title }}</a>
                     {% else %}
@@ -320,8 +326,11 @@
                     {% endif %}
                   </div>
                   <div class="edwpub-feed-meta">
-                    {{ a.model_name }}{% if a.actor %} · {{ a.actor }}{% endif %} · {{ a.action_time|date:"d.m H:i" }}
+                    {{ a.model_name }}{% if a.transition_label %} · {{ a.transition_label }}{% endif %}{% if a.actor %} · {{ a.actor }}{% endif %} · {{ a.action_time|date:"d.m H:i" }}
                   </div>
+                  {% if a.comment %}
+                    <div class="edwpub-feed-comment" title="{{ a.comment }}">{{ a.comment }}</div>
+                  {% endif %}
                 </div>
               </li>
             {% endfor %}

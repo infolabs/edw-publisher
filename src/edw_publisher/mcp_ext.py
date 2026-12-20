@@ -87,6 +87,15 @@ except ImportError:  # pragma: no cover — fallback when loaded outside edw-mcp
         return f"[tokens_saved={metrics.get('tokens_saved', 0)}]"
 
 
+def _mcp_client_node() -> str:
+    import os
+    import re
+    import socket
+
+    raw = (os.environ.get("EDW_MCP_CLIENT_NAME") or socket.gethostname().split(".")[0] or "mcp").strip()
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-")[:24] or "mcp"
+
+
 def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     rel = path if path.startswith("/") else f"/{path}"
     url = f"{client.base_url}{rel}"
@@ -94,7 +103,7 @@ def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, An
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json; charset=utf-8",
-        "User-Agent": "edw-mcp-publisher/0.2.1",
+        "User-Agent": f"edw-mcp-publisher/0.2.1 (node={_mcp_client_node()})",
     }
     auth = client._auth_header()
     if auth:

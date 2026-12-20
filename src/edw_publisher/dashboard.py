@@ -513,7 +513,7 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
     if settings_url:
         quick_actions.append({"label": "Настройки сайта", "url": settings_url, "primary": ""})
 
-    # 10. Recent Materials (`Publication` & `Page` combined by `updated_at DESC`)
+    # 10. Recent Materials (`Publication`, `Page`, and `Person` combined by `updated_at DESC`)
     recent_materials: list[dict[str, Any]] = []
     status_tones = {
         "published": "ok",
@@ -549,16 +549,91 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
                 "edit_url": _admin_url_if_permitted(admin_site, request, Page, "change", args=[pg.pk]),
                 "view_url": pg.path if is_live else preview_url(pg),
             })
+    if Person is not None and person_url:
+        for per in (
+            Person.objects.filter(is_service_agent=False, is_anonymous=False)
+            .exclude(slug="")
+            .order_by("-updated_at", "-id")[:5]
+        ):
+            is_live = bool(per.is_published and per.active)
+            det_url = per.get_detail_url() if hasattr(per, "get_detail_url") else f"/komanda/{per.slug}.html"
+            recent_materials.append({
+                "id": per.pk,
+                "kind": "Персона",
+                "title": per.name,
+                "path": det_url,
+                "status_label": "Опубликована" if is_live else "Скрыта",
+                "tone": "ok" if is_live else "muted",
+                "updated_at": per.updated_at,
+                "edit_url": _admin_url_if_permitted(admin_site, request, Person, "change", args=[per.pk]),
+                "view_url": det_url if is_live else preview_url(per),
+            })
     recent_materials.sort(key=lambda item: item["updated_at"], reverse=True)
     recent_materials = recent_materials[:7]
 
-    # 11. Cleaned Recent Admin Log Entries (normalizes legacy bare "/" page repr)
-    recent_actions: list[dict[str, Any]] = []
+    # 11. Unified Recent Editorial / MCP Events + Django Admin Log Entries
+    from .editorial import TRANSITION_LABELS
+
+    Event = _opt_model("EDITORIAL_EVENT_MODEL")
+    events_url = _admin_url_if_permitted(admin_site, request, Event, "changelist")
+    combined_actions: list[dict[str, Any]] = []
+    seen_event_slots: set[tuple[str, str, int]] = set()
+
+    if Event is not None:
+        for ev in Event.objects.select_related("actor", "entity").order_by("-created_at", "-id")[:12]:
+            real = (
+                ev.entity.get_real_instance()
+                if ev.entity is not None and hasattr(ev.entity, "get_real_instance")
+                else ev.entity
+            )
+            repr_txt = str(real or "").strip() if real is not None else ""
+            if repr_txt == "/":
+                repr_txt = "Главная страница (/)"
+            real_cls = type(real) if real is not None else None
+            model_name = (
+                str(real_cls._meta.verbose_name).capitalize()
+                if real_cls is not None
+                else "Материал"
+            )
+            admin_link = (
+                _admin_url_if_permitted(admin_site, request, real_cls, "change", args=[real.pk])
+                if real_cls is not None and real is not None
+                else ""
+            )
+            actor_name = getattr(ev.actor, "username", "") or ""
+            cf = ev.changed_fields if isinstance(ev.changed_fields, dict) else {}
+            mcp_node = str(cf.get("mcp_client") or "").strip()
+            is_mcp = str(ev.via or "").startswith("mcp")
+            via_badge = (f"MCP · {mcp_node}" if mcp_node else "MCP") if is_mcp else ""
+            tr_code = str(ev.transition or "").strip()
+            tr_label = TRANSITION_LABELS.get(tr_code, tr_code)
+            act_kind = "add" if tr_code in ("create", "insert_block", "attach_media") else (
+                "delete" if tr_code == "delete_block" else "change"
+            )
+            epoch_min = int(ev.created_at.timestamp() // 60)
+            for delta in (-1, 0, 1):
+                seen_event_slots.add((actor_name, str(ev.entity_id), epoch_min + delta))
+            combined_actions.append({
+                "title": repr_txt or f"Объект #{ev.entity_id}",
+                "model_name": model_name,
+                "actor": actor_name,
+                "via_badge": via_badge,
+                "transition_label": tr_label,
+                "comment": str(ev.comment or "").strip()[:110],
+                "action_time": ev.created_at,
+                "kind": act_kind,
+                "url": admin_link,
+            })
+
     log_qs = (
         LogEntry.objects.select_related("content_type", "user")
-        .order_by("-action_time")[:8]
+        .order_by("-action_time")[:12]
     )
     for entry in log_qs:
+        actor_name = getattr(entry.user, "username", "") or ""
+        epoch_min = int(entry.action_time.timestamp() // 60)
+        if (actor_name, str(entry.object_id), epoch_min) in seen_event_slots:
+            continue
         repr_txt = str(entry.object_repr or "").strip()
         if repr_txt == "/":
             repr_txt = "Главная страница (/)"
@@ -569,14 +644,32 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
                 admin_link = entry.get_admin_url() or ""
             except Exception:
                 admin_link = ""
-        recent_actions.append({
+        raw_msg = str(entry.change_message or "").strip()
+        via_badge = ""
+        comment_preview = ""
+        if raw_msg.startswith("[MCP"):
+            rb_end = raw_msg.find("]")
+            if rb_end > 0:
+                via_badge = raw_msg[1:rb_end].strip()
+                comment_preview = raw_msg[rb_end + 1:].strip()[:110]
+        elif raw_msg and not raw_msg.startswith("["):
+            comment_preview = raw_msg[:110]
+        elif actor_name == "mcp_agent":
+            via_badge = "MCP"
+        combined_actions.append({
             "title": repr_txt or f"Объект #{entry.object_id}",
             "model_name": (entry.content_type.name if entry.content_type else "").capitalize(),
-            "actor": getattr(entry.user, "username", ""),
+            "actor": actor_name,
+            "via_badge": via_badge,
+            "transition_label": "",
+            "comment": comment_preview,
             "action_time": entry.action_time,
             "kind": action_kind,
             "url": admin_link,
         })
+
+    combined_actions.sort(key=lambda item: item["action_time"], reverse=True)
+    recent_actions = combined_actions[:8]
 
     return {
         "quick_actions": quick_actions,
@@ -598,6 +691,7 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         "ai_system": ai_stats,
         "recent_materials": recent_materials,
         "recent_actions": recent_actions,
+        "events_url": events_url,
     }
 
 

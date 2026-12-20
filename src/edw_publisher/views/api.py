@@ -84,7 +84,8 @@ def editorial_api(min_role: str = roles.JOURNALIST):
                 return _json_error(f"Недостаточно прав (требуется роль {min_role}).", status=403)
             if not roles.has_role(user, min_role):
                 return _json_error(f"Недостаточно прав (требуется роль {min_role}).", status=403)
-            return view_fn(request, *args, **kwargs)
+            with editorial.mcp_request_context(request):
+                return view_fn(request, *args, **kwargs)
 
         return _wrapped
 
@@ -923,6 +924,7 @@ def attach_media(request: HttpRequest) -> JsonResponse:
 
     entity_id = body.get("entity_id")
     if entity_id:
+        from edw.models.entity import EntityModel
         from edw.models.related.entity_file import EntityFileModel
         from edw.models.related.entity_image import EntityImageModel
 
@@ -930,6 +932,30 @@ def attach_media(request: HttpRequest) -> JsonResponse:
             EntityImageModel.objects.get_or_create(entity_id=int(entity_id), image=obj)
         else:
             EntityFileModel.objects.get_or_create(entity_id=int(entity_id), file=obj)
+        target_ent = EntityModel.objects.filter(pk=int(entity_id)).first()
+        if target_ent is not None:
+            editorial.log_event(
+                target_ent,
+                request.user,
+                "attach_media",
+                "",
+                "attached",
+                comment=str(body.get("description") or body.get("title") or filename)[:240],
+                via="mcp",
+                changed_fields={"file_id": obj.pk, "filename": obj.original_filename},
+            )
+    else:
+        from django.contrib.admin.models import ADDITION
+
+        client_node = editorial.extract_mcp_client(request)
+        prefix = f"[MCP · {client_node}]" if client_node else "[MCP]"
+        desc = str(body.get("description") or body.get("title") or filename)[:240]
+        editorial.record_admin_log_entry(
+            obj,
+            request.user,
+            action_flag=ADDITION,
+            message=f"{prefix} Загрузка медиафайла: {desc}",
+        )
 
     return _json_ok({
         "file_id": obj.pk,
