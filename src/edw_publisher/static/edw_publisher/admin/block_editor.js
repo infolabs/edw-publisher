@@ -2136,257 +2136,62 @@
     };
   }
 
-  function clearWorkingTreeAiMarkers(treeWrap) {
-    if (!treeWrap) return;
-    treeWrap.querySelectorAll('.edw-tree-row.is-ai-applied, .edw-tree-row.is-ai-new, .edw-tree-row.is-ai-confirmed').forEach((r) => {
-      r.classList.remove('is-ai-applied', 'is-ai-new', 'is-ai-confirmed');
-    });
-    treeWrap.querySelectorAll('.edwpub-tree-ai-badge').forEach((b) => b.remove());
-  }
-
-  function expandTreeAncestorsForCheckbox(cb) {
-    let cur = cb ? cb.closest('ul.edw-tree-children') : null;
-    while (cur) {
-      if (cur.hidden) {
-        cur.hidden = false;
-        const parentLi = cur.parentElement;
-        const toggle = parentLi
-          ? parentLi.querySelector(':scope > .edw-tree-row > .edw-tree-toggle')
-          : null;
-        if (toggle) toggle.textContent = '▾';
-      }
-      cur = cur.parentElement ? cur.parentElement.closest('ul.edw-tree-children') : null;
-    }
-  }
-
-  function attachTreeAiBadge(cb, kind, pct) {
-    const row = cb ? cb.closest('.edw-tree-row') : null;
-    const lbl = cb ? cb.closest('.edw-tree-label') : null;
-    if (!row || !lbl) return;
-    row.classList.remove('is-ai-applied', 'is-ai-new', 'is-ai-confirmed');
-    lbl.querySelectorAll('.edwpub-tree-ai-badge').forEach((b) => b.remove());
-    if (!kind) return;
-
-    const isNew = kind === 'new';
-    row.classList.add('is-ai-applied', isNew ? 'is-ai-new' : 'is-ai-confirmed');
-    const text = isNew
-      ? ('✨ Новая отметка ИИ' + (pct != null ? ' · ' + pct + '%' : ''))
-      : ('✓ Подтверждено ИИ' + (pct != null ? ' · ' + pct + '%' : ''));
-    const badge = el('span', {
-      className: 'edwpub-tree-ai-badge ' + (isNew ? 'is-new' : 'is-confirmed'),
-    }, text);
-    lbl.appendChild(badge);
-  }
-
-  function scrollTreeRowIntoContainer(treeWrap, targetRow) {
-    if (!treeWrap || !targetRow) return;
-    const wrapRect = treeWrap.getBoundingClientRect();
-    const rowRect = targetRow.getBoundingClientRect();
-    if (rowRect.top < wrapRect.top + 16 || rowRect.bottom > wrapRect.bottom - 16) {
-      const offset = rowRect.top - wrapRect.top + treeWrap.scrollTop - Math.max(24, wrapRect.height * 0.28);
-      treeWrap.scrollTo({ top: Math.max(0, offset), behavior: 'smooth' });
-    }
-  }
-
-  function initLiveS1Autotagger() {
-    const metaEl = document.getElementById('edwpub-ai-form-meta');
-    const widget = document.querySelector('.edw-working-terms-widget');
-    if (!metaEl || !widget || widget.dataset.s1AutotagMounted === '1') return;
-    const toolbar = widget.querySelector('.edw-tree-toolbar');
-    const treeWrap = widget.querySelector('[data-role="tree"]');
-    if (!toolbar || !treeWrap) return;
-    widget.dataset.s1AutotagMounted = '1';
-
-    const entityKind = metaEl.dataset.entityKind || 'publication';
-    const counterEl = toolbar.querySelector('[data-role="counter"]');
-    let btnResetTimer = null;
-
-    const aiBtnIcon = el('span', { className: 'edwpub-ai-btn-icon', 'aria-hidden': 'true' }, '✨');
-    const aiBtnLabel = el('span', { className: 'edwpub-ai-btn-label' }, 'Авторазметка ИИ (S1)');
-    const aiBtn = el('button', {
-      type: 'button',
-      id: 'edwpub-ai-btn',
-      className: 'edwpub-ai-autotag-btn',
-      title: entityKind === 'layout'
+  const publisherS1Adapter = {
+    match: function () {
+      return Boolean(document.getElementById('edwpub-ai-form-meta'));
+    },
+    getButtonTitle: function () {
+      const metaEl = document.getElementById('edwpub-ai-form-meta');
+      const entityKind = (metaEl && metaEl.dataset.entityKind) || 'publication';
+      return entityKind === 'layout'
         ? 'Проанализировать название, тип, аннотацию «Когда применять» и код шаблона через System-One (Laya) и расставить профиль терминов маршрутизации'
-        : 'Проанализировать текущий текст и блоки на экране через System-One и сразу расставить отметки в дереве',
-    }, [aiBtnIcon, aiBtnLabel]);
-
-    const aiStatus = el('span', {
-      id: 'edwpub-ai-status',
-      className: 'edwpub-ai-inline-status',
-    });
-
-    if (counterEl) {
-      toolbar.insertBefore(aiBtn, counterEl);
-      toolbar.insertBefore(aiStatus, counterEl);
-    } else {
-      toolbar.append(aiBtn, aiStatus);
-    }
-
-    const progressTrack = el('div', { className: 'edwpub-ai-progress-track', 'aria-hidden': 'true' }, [
-      el('div', { className: 'edwpub-ai-progress-bar' }),
-    ]);
-    progressTrack.hidden = true;
-    widget.insertBefore(progressTrack, treeWrap);
-
-    const drawer = el('div', {
-      id: 'edwpub-ai-panel',
-      className: 'edwpub-ai-drawer',
-    });
-    drawer.hidden = true;
-    widget.insertBefore(drawer, treeWrap);
-    let activeRunId = 0;
-
-    function setButtonState(mode, labelText) {
-      if (btnResetTimer) {
-        clearTimeout(btnResetTimer);
-        btnResetTimer = null;
+        : 'Проанализировать текущий текст и блоки на экране через System-One и сразу расставить отметки в дереве';
+    },
+    getAnalyzeRequest: function () {
+      const metaEl = document.getElementById('edwpub-ai-form-meta');
+      if (!metaEl) return null;
+      const entityKind = metaEl.dataset.entityKind || 'publication';
+      const draft = collectLiveDraftFromDom(metaEl);
+      if (!draft.title.trim() && !draft.lead.trim() && !draft.blocks.length) {
+        let msg = 'Сначала заполните заголовок, лид или добавьте блок контента.';
+        if (entityKind === 'layout') {
+          msg = 'Сначала укажите название шаблона или заполните поле «Когда применять».';
+        } else if (entityKind === 'person') {
+          msg = 'Сначала заполните имя, должность, резюме или добавьте блок CV.';
+        }
+        return { validationMessage: msg };
       }
-      aiBtn.classList.remove('is-loading', 'is-success');
-      if (mode === 'loading') {
-        aiBtn.disabled = true;
-        aiBtn.setAttribute('aria-busy', 'true');
-        aiBtn.classList.add('is-loading');
-        aiBtnIcon.className = 'edwpub-ai-spinner';
-        aiBtnIcon.textContent = '';
-        aiBtnLabel.textContent = labelText || 'Идёт ИИ-разметка…';
-        progressTrack.hidden = false;
-        widget.classList.add('is-ai-loading');
-      } else if (mode === 'success') {
-        aiBtn.disabled = false;
-        aiBtn.removeAttribute('aria-busy');
-        aiBtn.classList.add('is-success');
-        aiBtnIcon.className = 'edwpub-ai-btn-icon';
-        aiBtnIcon.textContent = '✓';
-        aiBtnLabel.textContent = labelText || 'Отметки расставлены';
-        progressTrack.hidden = true;
-        widget.classList.remove('is-ai-loading');
-        btnResetTimer = setTimeout(() => {
-          aiBtn.classList.remove('is-success');
-          aiBtnIcon.textContent = '✨';
-          aiBtnLabel.textContent = 'Переразметить ИИ (S1)';
-        }, 4200);
-      } else {
-        aiBtn.disabled = false;
-        aiBtn.removeAttribute('aria-busy');
-        aiBtnIcon.className = 'edwpub-ai-btn-icon';
-        aiBtnIcon.textContent = '✨';
-        aiBtnLabel.textContent = labelText || 'Авторазметка ИИ (S1)';
-        progressTrack.hidden = true;
-        widget.classList.remove('is-ai-loading');
-      }
-    }
-
-    function captureTreeSnapshot() {
-      const checked = new Set();
-      treeWrap.querySelectorAll('input[type="checkbox"]:checked').forEach((c) => {
-        const v = parseInt(c.value, 10);
-        if (v > 0) checked.add(v);
-      });
+      return {
+        url: '/api/publisher/ai/analyze-live/',
+        payload: draft,
+        loadingStatus: 'Анализируем текст и блоки через System-One…',
+      };
+    },
+    captureExtraSnapshot: function () {
       const pinEl = document.getElementById('id_pinned_layout');
       const pageLayoutEl = document.getElementById('id_layout_key');
       const autoRo = document.querySelector('.field-layout_key .readonly');
       return {
-        checkedIds: checked,
         pinnedLayout: pinEl ? pinEl.value : '',
         pageLayout: pageLayoutEl ? pageLayoutEl.value : '',
         autoReadonlyText: autoRo ? autoRo.textContent : '',
       };
-    }
-
-    function restoreTreeSnapshot(snap) {
-      activeRunId += 1;
-      clearWorkingTreeAiMarkers(treeWrap);
-      treeWrap.querySelectorAll('input[type="checkbox"]').forEach((c) => {
-        const v = parseInt(c.value, 10);
-        const want = snap.checkedIds.has(v);
-        if (c.checked !== want) {
-          c.checked = want;
-          c.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      });
+    },
+    restoreExtraSnapshot: function (_widget, extra) {
+      if (!extra) return;
       const pinEl = document.getElementById('id_pinned_layout');
-      if (pinEl) pinEl.value = snap.pinnedLayout;
+      if (pinEl) pinEl.value = extra.pinnedLayout;
       const pageLayoutEl = document.getElementById('id_layout_key');
-      if (pageLayoutEl) pageLayoutEl.value = snap.pageLayout;
+      if (pageLayoutEl) pageLayoutEl.value = extra.pageLayout;
       const autoRo = document.querySelector('.field-layout_key .readonly');
-      if (autoRo) autoRo.textContent = snap.autoReadonlyText;
-    }
-
-    function applyAndRenderS1Result(report, preSnapshot) {
-      const myRunId = ++activeRunId;
-      drawer.replaceChildren();
-      if (report.error) {
-        aiStatus.textContent = 'Ошибка S1: ' + report.error;
-        drawer.hidden = true;
-        setButtonState('idle');
-        return;
-      }
-
-      clearWorkingTreeAiMarkers(treeWrap);
-
-      // Clear active search filter so newly ticked branches are visible
-      const searchInput = widget.querySelector('[data-role="search"]');
-      if (searchInput && searchInput.value) {
-        searchInput.value = '';
-        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-
-      const allTerms = Array.isArray(report.terms) ? report.terms : [];
-      const selectableItems = [];
-      const readonlyTerms = [];
-      let addedCount = 0;
-      let confirmedCount = 0;
-      let firstNewRow = null;
-      let firstConfirmedRow = null;
-
-      // Apply accepted terms in reverse order so highest-confidence term wins XOR_RULE branches
-      allTerms
-        .filter((t) => t && t.accepted)
-        .slice()
-        .reverse()
-        .forEach((t) => {
-          const tid = Number(t.term_id);
-          const treeCb = treeWrap.querySelector('input[type="checkbox"][value="' + String(tid) + '"]');
-          if (!treeCb) return;
-          expandTreeAncestorsForCheckbox(treeCb);
-          if (!treeCb.checked) {
-            treeCb.checked = true;
-            treeCb.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-        });
-
-      // Now inspect settled checkbox state so XOR-displaced siblings are never miscounted
-      allTerms.forEach((t) => {
-        const tid = Number(t.term_id);
-        const treeCb = treeWrap.querySelector('input[type="checkbox"][value="' + String(tid) + '"]');
-        const pct = Math.round((Number(t.confidence) || 0) * 100);
-        if (!treeCb) {
-          if (t.accepted) readonlyTerms.push(t);
-          return;
-        }
-        const wasChecked = preSnapshot.checkedIds.has(tid);
-        let statusKind = null;
-        if (treeCb.checked) {
-          expandTreeAncestorsForCheckbox(treeCb);
-          if (!wasChecked) {
-            addedCount += 1;
-            statusKind = 'new';
-            attachTreeAiBadge(treeCb, 'new', pct);
-            if (!firstNewRow) firstNewRow = treeCb.closest('.edw-tree-row');
-          } else {
-            confirmedCount += 1;
-            statusKind = 'confirmed';
-            attachTreeAiBadge(treeCb, 'confirmed', pct);
-            if (!firstConfirmedRow) firstConfirmedRow = treeCb.closest('.edw-tree-row');
-          }
-        }
-        selectableItems.push({ term: t, treeCb: treeCb, pct: pct, wasChecked: wasChecked, statusKind: statusKind });
-      });
-
-      // Auto-preview routed layout on Publication when pinned_layout is empty
+      if (autoRo) autoRo.textContent = extra.autoReadonlyText;
+    },
+    renderExtraDrawer: function (_widget, drawer, report, extraSnap) {
+      const metaEl = document.getElementById('edwpub-ai-form-meta');
+      const entityKind = (metaEl && metaEl.dataset.entityKind) || 'publication';
       const layouts = Array.isArray(report.layouts) ? report.layouts : [];
+      const snap = extraSnap || { pinnedLayout: '', pageLayout: '' };
+
       if (layouts.length && entityKind === 'publication') {
         const pinInput = document.getElementById('id_pinned_layout');
         const autoReadonly = document.querySelector('.field-layout_key .readonly');
@@ -2395,287 +2200,105 @@
         }
       }
 
-      scrollTreeRowIntoContainer(treeWrap, firstNewRow || firstConfirmedRow);
+      if (!layouts.length || entityKind === 'layout') return;
 
-      const backendLabel = [
-        report.backend || 's1',
-        report.worker ? report.worker : '',
-        report.latency_ms != null ? Math.round(report.latency_ms) + ' мс' : '',
-      ].filter(Boolean).join(' · ');
-
-      let summaryHeadline = '';
-      let summaryClass = 'edwpub-ai-summary-badge';
-      if (addedCount > 0) {
-        summaryHeadline = '✓ Расставлено новых отметок: +' + addedCount +
-          (confirmedCount > 0 ? ' (подтверждено существующих: ' + confirmedCount + ')' : '');
-        summaryClass += ' is-added';
-        setButtonState('success', 'Расставлено новых: +' + addedCount);
-      } else if (confirmedCount > 0) {
-        summaryHeadline = '✓ Проверено ИИ: все ' + confirmedCount + ' рекоменд. отметки уже стояли в дереве';
-        summaryClass += ' is-confirmed';
-        setButtonState('success', 'Проверено ИИ (' + confirmedCount + ')');
-      } else {
-        summaryHeadline = 'Новых уверенных отметок не добавлено — при необходимости отметьте кандидатов ниже';
-        summaryClass += ' is-neutral';
-        setButtonState('idle', 'Переразметить ИИ (S1)');
-      }
-      aiStatus.textContent = summaryHeadline + ' · ' + backendLabel;
-
-      const headLeft = el('div', { className: 'edwpub-ai-drawer-title' }, [
-        el('span', { className: summaryClass }, summaryHeadline),
-        el('span', { className: 'edwbe-type-code' }, backendLabel),
+      const layoutRow = el('div', { className: 'edw-s1-layout-row' }, [
+        el('span', { className: 'edw-s1-layout-label' }, 'Шаблон вёрстки:'),
       ]);
 
-      const shapeLabels = Array.isArray(report.shape_labels) && report.shape_labels.length
-        ? report.shape_labels
-        : (report.shape || []);
-      shapeLabels.forEach((lbl) => {
-        headLeft.appendChild(el('span', { className: 'edwpub-ai-shape-chip' }, String(lbl)));
-      });
-
-      const undoBtn = el('button', {
-        type: 'button',
-        className: 'edwbe-btn is-sm',
-        title: 'Вернуть выбор терминов к состоянию до нажатия ИИ-авторазметки',
-      }, '↩ Отменить разметку ИИ');
-      undoBtn.addEventListener('click', () => {
-        restoreTreeSnapshot(preSnapshot);
-        drawer.hidden = true;
-        aiStatus.textContent = 'Авторазметка отменена.';
-        setButtonState('idle', 'Авторазметка ИИ (S1)');
-      });
-
-      const closeBtn = el('button', {
-        type: 'button',
-        className: 'edwbe-btn is-sm',
-        title: 'Скрыть панель сводки (выставленные в дереве галочки сохранятся)',
-      }, 'Скрыть ×');
-      closeBtn.addEventListener('click', () => {
-        drawer.hidden = true;
-      });
-
-      drawer.appendChild(
-        el('div', { className: 'edwpub-ai-drawer-head' }, [
-          headLeft,
-          el('div', { className: 'edwpub-ai-head-btns' }, [undoBtn, closeBtn]),
-        ])
-      );
-
-      // Two-way live-synced term pills (toggling a pill immediately toggles the tree checkbox and vice versa)
-      const termsWrap = el('div', { className: 'edwpub-ai-terms-grid' });
-      const pillBindings = [];
-      const syncAllDrawerPills = () => {
-        if (myRunId !== activeRunId) return;
-        pillBindings.forEach((b) => {
-          const isChecked = b.treeCb.checked;
-          if (b.pillCb.checked !== isChecked) {
-            b.pillCb.checked = isChecked;
+      const applyLayoutChoice = (val) => {
+        if (entityKind === 'page' || entityKind === 'person') {
+          const pageLayoutInput = document.getElementById('id_layout_key');
+          if (pageLayoutInput) {
+            pageLayoutInput.value = val === '__keep__' ? snap.pageLayout : val;
           }
-          b.pill.classList.toggle('is-selected', isChecked);
-          b.pill.classList.toggle('is-newly-added', isChecked && !b.wasChecked);
-          if (isChecked) {
-            attachTreeAiBadge(b.treeCb, b.wasChecked ? 'confirmed' : 'new', b.pct);
-          } else {
-            attachTreeAiBadge(b.treeCb, null, null);
+        } else {
+          const pinInput = document.getElementById('id_pinned_layout');
+          const autoReadonly = document.querySelector('.field-layout_key .readonly');
+          if (val.startsWith('__auto__:')) {
+            const autoKey = val.slice('__auto__:'.length);
+            if (pinInput) pinInput.value = '';
+            if (autoReadonly && autoKey) autoReadonly.textContent = autoKey;
+          } else if (val.startsWith('pin:')) {
+            const pinKey = val.slice('pin:'.length);
+            if (pinInput) pinInput.value = pinKey;
           }
-        });
+        }
       };
 
-      if (!selectableItems.length) {
-        termsWrap.appendChild(
-          el('span', { className: 'edwbe-hint' }, 'Подходящих рабочих терминов для выбора не найдено.')
-        );
-      } else {
-        selectableItems.forEach((item) => {
-          const { term, treeCb, pct, wasChecked } = item;
-          const pillCb = el('input', {
-            type: 'checkbox',
-            className: 'edwpub-term-cb',
-            value: String(term.term_id),
-          });
-          pillCb.checked = treeCb.checked;
-
-          let tagNode = null;
-          if (pillCb.checked && !wasChecked) {
-            tagNode = el('span', { className: 'edwpub-ai-term-new' }, '✨ новая');
-          } else if (pillCb.checked && wasChecked) {
-            tagNode = el('span', { className: 'edwpub-ai-term-already' }, '✓ стояла');
-          }
-
-          const pill = el(
-            'label',
-            {
-              className:
-                'edwpub-ai-term-pill' +
-                (pillCb.checked ? ' is-selected' : '') +
-                (pillCb.checked && !wasChecked ? ' is-newly-added' : ''),
-            },
-            [
-              pillCb,
-              el('span', { className: 'edwpub-ai-term-name' }, String(term.name || term.slug || term.term_id)),
-              el('span', { className: 'edwpub-ai-term-conf' }, pct + '%'),
-              tagNode,
-            ]
-          );
-
-          pillBindings.push({ pill: pill, pillCb: pillCb, treeCb: treeCb, wasChecked: wasChecked, pct: pct });
-
-          pillCb.addEventListener('change', () => {
-            expandTreeAncestorsForCheckbox(treeCb);
-            if (treeCb.checked !== pillCb.checked) {
-              treeCb.checked = pillCb.checked;
-              treeCb.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-            syncAllDrawerPills();
-            if (pillCb.checked) {
-              scrollTreeRowIntoContainer(treeWrap, treeCb.closest('.edw-tree-row'));
-            }
-          });
-
-          treeCb.addEventListener('change', () => {
-            if (!drawer.hidden) syncAllDrawerPills();
-          });
-
-          termsWrap.appendChild(pill);
-        });
-      }
-      drawer.appendChild(termsWrap);
-
-      if (readonlyTerms.length) {
-        drawer.appendChild(
-          el('div', { className: 'edwbe-hint' },
-            'Системные признаки (обновляются автоматически при сохранении): ' +
-              readonlyTerms.map((t) => t.name || t.slug).join(', ')
-          )
-        );
-      }
-
-      if (layouts.length && entityKind !== 'layout') {
-        const layoutRow = el('div', { className: 'edwpub-ai-layout-row' }, [
-          el('span', { className: 'edwpub-ai-layout-label' }, 'Шаблон вёрстки:'),
-        ]);
-
-        const applyLayoutChoice = (val) => {
-          if (entityKind === 'page' || entityKind === 'person') {
-            const pageLayoutInput = document.getElementById('id_layout_key');
-            if (pageLayoutInput) {
-              pageLayoutInput.value = val === '__keep__' ? preSnapshot.pageLayout : val;
-            }
-          } else {
-            const pinInput = document.getElementById('id_pinned_layout');
-            const autoReadonly = document.querySelector('.field-layout_key .readonly');
-            if (val.startsWith('__auto__:')) {
-              const autoKey = val.slice('__auto__:'.length);
-              if (pinInput) pinInput.value = '';
-              if (autoReadonly && autoKey) autoReadonly.textContent = autoKey;
-            } else if (val.startsWith('pin:')) {
-              const pinKey = val.slice('pin:'.length);
-              if (pinInput) pinInput.value = pinKey;
-            }
-          }
-        };
-
-        if (entityKind === 'page' || entityKind === 'person') {
-          const curVal = preSnapshot.pageLayout.trim();
-          if (curVal) {
-            const keepRb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: '__keep__' });
-            keepRb.checked = true;
-            keepRb.addEventListener('change', () => { if (keepRb.checked) applyLayoutChoice('__keep__'); });
-            layoutRow.appendChild(
-              el('label', { className: 'edwpub-ai-layout-opt' }, [
-                keepRb,
-                el('span', {}, 'Оставить текущий ('),
-                el('code', {}, curVal),
-                el('span', {}, ')'),
-              ])
-            );
-          }
-          layouts.forEach((l, idx) => {
-            const rb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: String(l.key) });
-            if (!curVal && idx === 0) {
-              rb.checked = true;
-              applyLayoutChoice(String(l.key));
-            }
-            rb.addEventListener('change', () => { if (rb.checked) applyLayoutChoice(String(l.key)); });
-            layoutRow.appendChild(
-              el('label', { className: 'edwpub-ai-layout-opt' }, [
-                rb,
-                el('code', {}, String(l.key)),
-                el('span', { className: 'edwbe-hint' }, '(' + (l.title || l.key) + ')'),
-              ])
-            );
-          });
-        } else {
-          const top = layouts[0];
-          const autoVal = '__auto__:' + String(top.key);
-          const autoRb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: autoVal });
-          autoRb.checked = !preSnapshot.pinnedLayout.trim();
-          autoRb.addEventListener('change', () => { if (autoRb.checked) applyLayoutChoice(autoVal); });
+      if (entityKind === 'page' || entityKind === 'person') {
+        const curVal = (snap.pageLayout || '').trim();
+        if (curVal) {
+          const keepRb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: '__keep__' });
+          keepRb.checked = true;
+          keepRb.addEventListener('change', () => { if (keepRb.checked) applyLayoutChoice('__keep__'); });
           layoutRow.appendChild(
-            el('label', { className: 'edwpub-ai-layout-opt' }, [
-              autoRb,
-              el('span', {}, 'Авто ('),
-              el('code', {}, String(top.key)),
-              el('span', { className: 'edwbe-hint' }, ' — ' + (top.title || top.key) + ')'),
+            el('label', { className: 'edw-s1-layout-opt' }, [
+              keepRb,
+              el('span', {}, 'Оставить текущий ('),
+              el('code', {}, curVal),
+              el('span', {}, ')'),
             ])
           );
-          layouts.forEach((l) => {
-            const pinVal = 'pin:' + String(l.key);
-            const rb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: pinVal });
-            if (preSnapshot.pinnedLayout.trim() === String(l.key)) rb.checked = true;
-            rb.addEventListener('change', () => { if (rb.checked) applyLayoutChoice(pinVal); });
-            layoutRow.appendChild(
-              el('label', { className: 'edwpub-ai-layout-opt' }, [
-                rb,
-                el('span', {}, 'Закрепить '),
-                el('code', {}, String(l.key)),
-              ])
-            );
-          });
         }
-        drawer.appendChild(layoutRow);
-      }
-
-      drawer.hidden = false;
-    }
-
-    aiBtn.addEventListener('click', async () => {
-      if (aiBtn.disabled) return;
-      const draft = collectLiveDraftFromDom(metaEl);
-      if (!draft.title.trim() && !draft.lead.trim() && !draft.blocks.length) {
-        if (entityKind === 'layout') {
-          aiStatus.textContent = 'Сначала укажите название шаблона или заполните поле «Когда применять».';
-        } else if (entityKind === 'person') {
-          aiStatus.textContent = 'Сначала заполните имя, должность, резюме или добавьте блок CV.';
-        } else {
-          aiStatus.textContent = 'Сначала заполните заголовок, лид или добавьте блок контента.';
-        }
-        return;
-      }
-      const preSnapshot = captureTreeSnapshot();
-      setButtonState('loading', 'Идёт ИИ-разметка…');
-      aiStatus.textContent = 'Анализируем текст и блоки через System-One…';
-      try {
-        const resp = await fetch('/api/publisher/ai/analyze-live/', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'X-CSRFToken': getCsrfToken(),
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: JSON.stringify(draft),
+        layouts.forEach((l, idx) => {
+          const rb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: String(l.key) });
+          if (!curVal && idx === 0) {
+            rb.checked = true;
+            applyLayoutChoice(String(l.key));
+          }
+          rb.addEventListener('change', () => { if (rb.checked) applyLayoutChoice(String(l.key)); });
+          layoutRow.appendChild(
+            el('label', { className: 'edw-s1-layout-opt' }, [
+              rb,
+              el('code', {}, String(l.key)),
+              el('span', { className: 'edwbe-hint' }, '(' + (l.title || l.key) + ')'),
+            ])
+          );
         });
-        if (!resp.ok) {
-          throw new Error('HTTP ' + resp.status);
-        }
-        const report = await resp.json();
-        applyAndRenderS1Result(report, preSnapshot);
-      } catch (err) {
-        setButtonState('idle');
-        aiStatus.textContent = 'Ошибка анализа: ' + (err && err.message ? err.message : err);
+      } else {
+        const top = layouts[0];
+        const autoVal = '__auto__:' + String(top.key);
+        const autoRb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: autoVal });
+        autoRb.checked = !(snap.pinnedLayout || '').trim();
+        autoRb.addEventListener('change', () => { if (autoRb.checked) applyLayoutChoice(autoVal); });
+        layoutRow.appendChild(
+          el('label', { className: 'edw-s1-layout-opt' }, [
+            autoRb,
+            el('span', {}, 'Авто ('),
+            el('code', {}, String(top.key)),
+            el('span', { className: 'edwbe-hint' }, ' — ' + (top.title || top.key) + ')'),
+          ])
+        );
+        layouts.forEach((l) => {
+          const pinVal = 'pin:' + String(l.key);
+          const rb = el('input', { type: 'radio', name: 'edwpub_layout_pick', value: pinVal });
+          if ((snap.pinnedLayout || '').trim() === String(l.key)) rb.checked = true;
+          rb.addEventListener('change', () => { if (rb.checked) applyLayoutChoice(pinVal); });
+          layoutRow.appendChild(
+            el('label', { className: 'edw-s1-layout-opt' }, [
+              rb,
+              el('span', {}, 'Закрепить '),
+              el('code', {}, String(l.key)),
+            ])
+          );
+        });
       }
-    });
+      drawer.appendChild(layoutRow);
+    },
+  };
+
+  if (window.EdwWorkingTerms && typeof window.EdwWorkingTerms.registerS1Adapter === 'function') {
+    window.EdwWorkingTerms.registerS1Adapter(publisherS1Adapter);
+  } else {
+    window.EDW_S1_ADAPTERS = window.EDW_S1_ADAPTERS || [];
+    window.EDW_S1_ADAPTERS.push(publisherS1Adapter);
+  }
+
+  function initLiveS1Autotagger() {
+    if (window.EdwWorkingTerms && typeof window.EdwWorkingTerms.boot === 'function') {
+      window.EdwWorkingTerms.boot();
+    }
   }
 
   function initSmartEntityRefDrawer() {
