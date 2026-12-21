@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "edw-publisher"
-version = "0.4.0"
+version = "0.5.0"
 requires-python = ">=3.12"
 description = "Semantic publishing, newsroom & GEO engine for django-edw: typed content blocks, FSM editorial workflow, anti-spam forms, multi-channel syndication, System-One local AI tagging, and MCP editorial tools"
 readme = "README.md"
@@ -62,8 +62,8 @@ visual = ["playwright>=1.48"]
 test = ["pytest>=8", "pytest-django>=4.9"]
 
 [project.scripts]
-edw-publisher-ai-worker = "edw_publisher.ai.pull_worker:main"
-edw-publisher-distill-trainer = "edw_publisher.ai.distill_trainer:main"
+edw-publisher-ai-worker = "edw.ai.pull_worker:main"
+edw-publisher-distill-trainer = "edw.ai.distill_trainer:main"
 edw-publisher-knowledge-serve = "edw_publisher.knowledge.serve:main"
 
 [tool.setuptools]

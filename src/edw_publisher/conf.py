@@ -232,7 +232,17 @@ def get(key: str) -> Any:
 
 
 def ai(key: str) -> Any:
-    return get("AI").get(key)
+    from edw.ai import conf as edw_ai_conf
+
+    merged = edw_ai_conf.ai_settings()
+    alias_map = {"auto_distill_threshold": "auto_distill_gold_threshold"}
+    edw_key = alias_map.get(key, key)
+    if key == "shadow_backend":
+        sb = merged.get("shadow_backends") or []
+        return sb[0] if sb else None
+    if edw_key in merged:
+        return merged[edw_key]
+    return (get("AI") or {}).get(key)
 
 
 def crosspost(key: str | None = None) -> Any:

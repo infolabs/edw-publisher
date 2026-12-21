@@ -940,11 +940,11 @@ def record_gold(entity):
     if trace:
         trace.gold_terms = list(entity.terms.values_list("id", flat=True))
         if infer_entity_kind(entity) == "layout":
-            trace.gold_layout = getattr(entity, "key", "") or ""
+            trace.gold_routing_target = getattr(entity, "key", "") or ""
         else:
-            trace.gold_layout = getattr(entity, "effective_layout", "") or getattr(entity, "layout_key", "") or ""
+            trace.gold_routing_target = getattr(entity, "effective_layout", "") or getattr(entity, "layout_key", "") or ""
         trace.gold_at = timezone.now()
-        trace.save(update_fields=["gold_terms", "gold_layout", "gold_at"])
+        trace.save(update_fields=["gold_terms", "gold_routing_target", "gold_at"])
         try:
             from . import registry
 

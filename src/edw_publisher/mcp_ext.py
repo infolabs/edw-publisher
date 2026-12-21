@@ -770,106 +770,6 @@ def register_extension(server, client) -> None:
         handler=handle_telemetry,
     ))
 
-    def handle_export_dataset(args: dict[str, Any]) -> ToolResult:
-        payload, raw = client.get_json(
-            "/api/publisher/mcp/training-dataset/",
-            params={
-                "limit": args.get("limit", 100),
-                "only_paired": "1" if args.get("only_paired") else "0",
-            },
-        )
-        summary = payload.get("summary") or {}
-        body = (
-            f"Контрастный датасет дообучения Laya (`записей={summary.get('exported_records', 0)}`, "
-            f"`hard_negatives={summary.get('total_hard_negatives', 0)}`):\n"
-            f"- Всего трасс: `{summary.get('traces_total', 0)}` · Парных (учитель+студент): `{summary.get('paired_traces', 0)}` · "
-            f"Human Gold: `{summary.get('gold_traces', 0)}`\n"
-            f"- Shadow Agreement Rate: вопросы `{summary.get('mean_question_agreement')}`, "
-            f"term F1 `{summary.get('term_f1')}`, шаблон top-1 `{summary.get('layout_top1_agreement')}`"
-        )
-        return _wrap(body, payload, raw, rest_calls=5)
-
-    server.register_tool(ToolSpec(
-        name="publisher_export_training_dataset",
-        title="Экспорт контрастного JSONL-датасета для дообучения Laya",
-        description="Выгружает контрастный датасет (`anchor`, `positives` с soft-вероятностями Jev / Human Gold и `hard_negatives` расхождений теневой Laya) и сводку Shadow Agreement Rate.",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "limit": {"type": "integer"},
-                "only_paired": {"type": "boolean"},
-            },
-        },
-        handler=handle_export_dataset,
-    ))
-
-    def handle_manage_s1_models(args: dict[str, Any]) -> ToolResult:
-        action = str(args.get("action") or "status").strip().lower()
-        if getattr(server, "profile", "full") == "analyst" and action not in ("status", "list"):
-            raise ValueError(
-                "Профиль 'analyst' работает только в режиме чтения: доступны action='status' и action='list'."
-            )
-        if action in ("status", "list"):
-            payload, raw = client.get_json(
-                "/api/publisher/mcp/s1-models/",
-                params={"limit": args.get("limit", 15)},
-            )
-            snap = payload
-        else:
-            payload, raw = _post_json(client, "/api/publisher/mcp/s1-models/", args)
-            snap = payload.get("snapshot") or payload
-
-        wk = snap.get("worker") or {}
-        gc = snap.get("gold_cursor") or {}
-        pol = snap.get("policy") or {}
-        act = snap.get("active_model") or {}
-        lines = [
-            f"Реестр S1-моделей (`action={action}`, целевая версия=`{act.get('version_tag') or '—'}`):",
-            f"- Воркер: `{'онлайн' if wk.get('online') else 'офлайн'}` (`{wk.get('name') or '—'}`), "
-            f"ONNX в памяти=`{wk.get('active_model') or '—'}`, обучение=`{snap.get('inflight_training') or 'нет'}`",
-            f"- Эталоны Gold: `+{gc.get('new_gold_traces', 0)}` новых (порог автозапуска `{pol.get('auto_distill_threshold', 25)}`, "
-            f"всего Gold=`{gc.get('total_gold_traces', 0)}`), авто-Hot-Swap=`{pol.get('auto_promote_on_gate', True)}`",
-        ]
-        for m in (snap.get("models") or [])[:10]:
-            ca = m.get("choice_accuracy")
-            ece = m.get("ece")
-            sf1 = m.get("spam_f1")
-            star = "★ " if m.get("is_desired_active") else "  "
-            lines.append(
-                f"  {star}`{m.get('version_tag')}` [{m.get('status')}] "
-                f"gate=`{m.get('gate_passed')}` choice_acc=`{ca}` ECE=`{ece}` spam_f1=`{sf1}` gold=`{m.get('gold_traces_count', 0)}`"
-            )
-        return _wrap("\n".join(lines), payload, raw, rest_calls=4)
-
-    server.register_tool(ToolSpec(
-        name="publisher_manage_s1_models",
-        title="Реестр ONNX-моделей S1 (Laya), непрерывная дистилляция и Hot-Swap (v0.4)",
-        description=(
-            "Управляет реестром версий ONNX-модели System-One (`Laya`) и циклом непрерывной дистилляции по эталонам Gold: "
-            "`status` / `list` — активная модель на воркере, счётчик новых Gold-трасс и метрики шлюза RegressionGate; "
-            "`trigger_train` — запустить фоновое дообучение на GPU-воркере; "
-            "`activate` — горячее переключение (`Hot-Swap < 1 с`) на выбранный `version_tag`; "
-            "`rollback` — мгновенный откат на предыдущего чемпиона."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["status", "list", "trigger_train", "activate", "rollback"],
-                },
-                "version_tag": {"type": "string"},
-                "artifact_id": {"type": "integer"},
-                "auto_promote": {"type": "boolean"},
-                "epochs": {"type": "integer"},
-                "replay_limit": {"type": "integer"},
-                "reason": {"type": "string"},
-                "limit": {"type": "integer"},
-            },
-        },
-        handler=handle_manage_s1_models,
-    ))
-
     def handle_crosspost_sync(args: dict[str, Any]) -> ToolResult:
         payload, raw = _post_json(client, "/api/publisher/mcp/crosspost/sync/", args)
         records = payload.get("sync_records") or []
@@ -1957,84 +1857,7 @@ def register_extension(server, client) -> None:
         handler=handle_semantic_gardener,
     ))
 
-    def handle_s1_classify(args: dict[str, Any]) -> ToolResult:
-        payload, raw = _post_json(client, "/api/publisher/mcp/s1-classify/", args)
-        rows = payload.get("results") or []
-        lines = [
-            f"System-One сопроцессор (`элементов={payload.get('count', 0)}`, `backend={payload.get('backend')}`, "
-            f"`model={payload.get('model') or '—'}`, `суммарно={payload.get('total_latency_ms')} мс`):"
-        ]
-        for r in rows:
-            t_str = ", ".join(f"`{t['slug']}` ({int(round(t['confidence'] * 100))}%)" for t in (r.get("accepted_terms") or [])) or "—"
-            miss_str = ""
-            if r.get("missing_terms"):
-                m_list = ", ".join(f"`{t['slug']}`" for t in r["missing_terms"])
-                miss_str = f" · не проставлены в БД: {m_list}"
-            ad_str = ""
-            if r.get("ad_promo_probability") is not None:
-                ad_str = f" · промо=`{int(round(float(r['ad_promo_probability']) * 100))}%`"
-            q_str = f" · фактология=`{r['factual_quality_score']}/2.0`" if r.get("factual_quality_score") is not None else ""
-            cust_str = ""
-            if r.get("custom_answers"):
-                c_parts = []
-                for ck, ca in r["custom_answers"].items():
-                    val = ca.get("choice") if ca.get("choice") is not None else (ca.get("noul") if ca.get("noul") is not None else ca.get("score"))
-                    c_parts.append(f"`{ck}={val}`")
-                cust_str = " · custom: " + ", ".join(c_parts)
-            lines.append(
-                f"- `{r['id']}` (**{r.get('title') or r['entity_kind']}**): термины={t_str}{miss_str}{ad_str}{q_str}{cust_str}"
-            )
-            if r.get("erid_compliance_warning"):
-                lines.append(f"  · [WARN ОРД] {r['erid_compliance_warning']}")
-        empty_terms = payload.get("ontology_empty_description_terms") or []
-        if empty_terms:
-            hint_names = ", ".join(f"`{t['slug']}` ({t['name']})" for t in empty_terms[:6])
-            lines.append(f"- Подсказка онтологии: пустое поле `description` у терминов {hint_names}.")
-        return _wrap("\n".join(lines), payload, raw, rest_calls=max(4, len(rows) * 3))
-
-    server.register_tool(ToolSpec(
-        name="publisher_s1_classify",
-        title="Универсальный и пакетный System-One (S1) сопроцессор классификации (Zero-PII)",
-        description=(
-            "Быстрый локальный System-One сопроцессор для ИИ-агента: за один вызов классифицирует до 25 объектов БД "
-            "(`Page`, `Person`, `Publication`) или сырых внешних текстов/анонсов (`items`) по выбранным веткам таксономии `Term` "
-            "(`open_world=true` — независимые вопросы `noul` с правом воздержания), проверяет рекламный/промо-характер (`erid`-контроль), "
-            "фактологическую плотность `0..2` и отвечает на произвольные вопросы агента `custom_questions` (`choice` / `noul` / `score`)."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                **_TARGET_PROPS,
-                "title": {"type": "string"},
-                "subtitle": {"type": "string"},
-                "lead": {"type": "string"},
-                "text": {"type": "string"},
-                "items": {
-                    "type": "array",
-                    "description": "Пакет до 25 элементов (строки, {id, title, lead, text} или ссылки на сущности {entity_id / path / publication_id / person_slug}).",
-                    "items": {},
-                },
-                "term_roots": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Список корневых слагов Term для классификации (по умолчанию AI.tag_roots).",
-                },
-                "include_taxonomy": {"type": "boolean", "description": "Классифицировать по таксономии Term (по умолчанию true)."},
-                "open_world": {"type": "boolean", "description": "Независимые вопросы noul с правом воздержания 0..N терминов (по умолчанию true)."},
-                "include_ad_promo": {"type": "boolean", "description": "Оценить вероятность рекламного/промо-материала P(ad_promo) (по умолчанию true)."},
-                "include_quality": {"type": "boolean", "description": "Оценить фактологическую плотность 0..2 для GEO (по умолчанию true)."},
-                "min_confidence": {"type": "number", "description": "Порог принятия термина 0..1 (по умолчанию 0.58)."},
-                "custom_questions": {
-                    "type": "object",
-                    "description": "Произвольная S1-анкета агента: {ключ: {type: 'choice'|'noul'|'score', instructions: '...', criteria: ...}} (до 16 вопросов).",
-                },
-            },
-        },
-        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
-        handler=handle_s1_classify,
-    ))
-
-    # 36. publisher_knowledge_search (v0.2.1 Optional Hybrid RAG & Semantic Search)
+    # 34. publisher_knowledge_search (v0.2.1 Optional Hybrid RAG & Semantic Search)
     def handle_knowledge_search(args: dict[str, Any]) -> ToolResult:
         active_profile = str(getattr(server, "active_profile", "full") or "full").lower()
         action = str(args.get("action") or "search").strip().lower()
@@ -2180,7 +2003,6 @@ def register_extension(server, client) -> None:
                 "publisher_list_publications",
                 "publisher_get_publication",
                 "publisher_analyze_draft",
-                "publisher_s1_classify",
                 "publisher_knowledge_search",
                 "publisher_upsert_publication",
                 "publisher_attach_media",
@@ -2200,7 +2022,6 @@ def register_extension(server, client) -> None:
                 "publisher_list_publications",
                 "publisher_get_publication",
                 "publisher_analyze_draft",
-                "publisher_s1_classify",
                 "publisher_knowledge_search",
                 "publisher_upsert_publication",
                 "publisher_list_pages",
@@ -2231,14 +2052,12 @@ def register_extension(server, client) -> None:
                 "publisher_site_health_audit",
                 "publisher_manage_approvals",
                 "publisher_semantic_gardener",
-                "publisher_manage_s1_models",
             ),
         )
         server.register_profile_tools(
             "analyst",
             (
                 "publisher_get_mcp_policy",
-                "publisher_s1_classify",
                 "publisher_knowledge_search",
                 "publisher_geo_audit",
                 "publisher_telemetry_report",
@@ -2246,7 +2065,6 @@ def register_extension(server, client) -> None:
                 "publisher_preflight_check",
                 "publisher_site_health_audit",
                 "publisher_semantic_gardener",
-                "publisher_manage_s1_models",
             ),
         )
 
@@ -2408,6 +2226,6 @@ def register_extension(server, client) -> None:
             "1. ПЕРВЫЙ ШАГ: перед изменением контента вызови `publisher_get_mcp_policy` (режим `allow_publish` vs `draft_only` и статус живого ONNX-воркера `s1_pull_worker`) и при сборке секций сверяйся с `publisher_get_design_system` (24 типизированных блока, включая `video` 9:16 Split Showcase с главами, `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`, `datamart_embed`, `cv_*`). Не верстай многоколоночные сетки сырым HTML внутри `rich_text`.\n"
             "2. ХИРУРГИЯ БЛОКОВ: для правок существующих страниц/кейсов/CV всегда используй `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block` вместо перезаписи всего массива `blocks`.\n"
             "3. КОНТРОЛЬ КАЧЕСТВА И WHY-404: после правок запускай `publisher_preflight_check` (цель `100/100`) и мультимодальный `publisher_visual_snapshot` (Desktop + Mobile WebP). Всегда проверяй поле `public_reachability`: если `is_publicly_reachable=false` (например, создана `staged`-ревизия в режиме `draft_only`), явно объясни это пользователю и передай `recommended_share_url` (`/preview/<token>/`) либо карточку one-tap приёмки `/editorial/review/<token>/` через `publisher_manage_approvals`.\n"
-            "4. ГИБРИДНЫЙ RAG, СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР, РЕЕСТР МОДЕЛЕЙ И ZERO-PII: используй `publisher_knowledge_search` для быстрого (~300–500 токенов) поиска фактов, номеров свидетельств и блоков по базе знаний портала; `publisher_analyze_draft` (`publication_id` / `person_id` / `layout_id`) — для 1-клик S1-предразметки статей, компетенций сотрудников и профилей маршрутизации шаблонов вёрстки; `publisher_manage_s1_models` (`status` / `trigger_train` / `activate` / `rollback`) — для мониторинга активной версии ONNX-модели `Laya` на воркере, запуска дообучения по эталонам Gold со шлюзом `RegressionGate` и горячего переключения (`Hot-Swap < 1 с`); `publisher_s1_classify` — для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `edw_save_datamart(action='update', data_mart='...', active=false)` — для обратимого снятия активности с витрины без потери условий (боевые витрины `datamart_embed` защищены от удаления); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
+            "4. ГИБРИДНЫЙ RAG, СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР, РЕЕСТР МОДЕЛЕЙ И ZERO-PII: используй `publisher_knowledge_search` для быстрого (~300–500 токенов) поиска фактов, номеров свидетельств и блоков по базе знаний портала; `publisher_analyze_draft` (`publication_id` / `person_id` / `layout_id`) — для 1-клик S1-предразметки статей, компетенций сотрудников и профилей маршрутизации шаблонов вёрстки; `edw_manage_s1_models` (`status` / `trigger_train` / `activate` / `rollback`) — для мониторинга активной версии ONNX-модели `Laya` на воркере, запуска дообучения по эталонам Gold со шлюзом `RegressionGate` и горячего переключения (`Hot-Swap < 1 с`); `edw_s1_classify` — для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `edw_export_s1_dataset` — для выгрузки обезличенного датасета дистилляции и метрик Shadow Agreement; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `edw_save_datamart(action='update', data_mart='...', active=false)` — для обратимого снятия активности с витрины без потери условий (боевые витрины `datamart_embed` защищены от удаления); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
             "5. РЕСУРСЫ MCP: подробный регламент доступен через `publisher://skills/edw-webmaster`, схемы 24 блоков — `publisher://design-system/catalog`, 5 сценарных плейбуков — `publisher://prompts/catalog`, интерактивная студия — `ui://edw-publisher/studio.html`."
         )

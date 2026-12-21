@@ -21,8 +21,9 @@ PRIORITY_QUESTION_KEY = "priority_quality"
 
 SPAM_CRITERIA: dict[str, str] = {
     "legitimate": (
-        "Целевое осмысленное обращение человека: запрос по ИТ-продуктам или услугам, "
-        "предложение новости, обращение гражданина, вопрос в поддержку или деловое предложение"
+        "Целевое осмысленное обращение человека: запись на консультацию, приём или занятия, "
+        "обращение родителя, семьи, пациента или гражданина за помощью, запрос по ИТ-продуктам или услугам, "
+        "предложение новости, вопрос в поддержку или деловое предложение"
     ),
     "commercial_promo": (
         "Непрошеная коммерческая спам-рассылка: реклама SEO-продвижения, покупки баз данных, "
@@ -45,10 +46,11 @@ INTENT_CRITERIA: dict[str, str] = {
         "Предложение новости, сообщение очевидца о событии, пресс-релиз или информационный повод для редакции СМИ"
     ),
     "appeal_support": (
-        "Обращение гражданина или клиента с проблемой, жалобой, вопросом по работе сервиса или технической поддержкой"
+        "Запись на консультацию, приём или занятия, обращение родителя, гражданина или клиента "
+        "за помощью, поддержкой, маршрутом сопровождения или решением проблемы"
     ),
     "partnership_general": (
-        "Предложение о партнёрстве, кадровый отклик на вакансию или общий организационный вопрос"
+        "Предложение о партнёрстве, благотворительной помощи, кадровый отклик на вакансию или общий организационный вопрос"
     ),
 }
 
@@ -77,8 +79,15 @@ _URL_FULL_RE = re.compile(r"https?://([A-Za-z0-9.\-]+)(?:/[^\s\"'<>)\]]*)?", re.
 _PHONE_ANY_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().\-]{6,18}\d)(?!\w)")
 _LONG_DIGITS_RE = re.compile(r"\b\d{8,20}\b")
 _PLAIN_PERSON_NAME_RE = re.compile(r"^[А-ЯЁA-Z][а-яёa-z\-]{1,30}(?:\s+[А-ЯЁA-Z][а-яёa-z\-]{1,30}){0,2}$")
-_NAME_FIELD_KEYS = frozenset({"name", "fio", "full_name", "fullname", "author", "author_name", "person", "contact_name"})
-_CONTACT_FIELD_KEYS = frozenset({"email", "e_mail", "mail", "phone", "tel", "telephone", "contact", "contacts", " callback"})
+_NAME_FIELD_KEYS = frozenset({
+    "name", "fio", "full_name", "fullname", "author", "author_name", "person",
+    "contact_name", "parent_name", "guardian_name", "client_name", "applicant_name",
+    "first_name", "last_name", "middle_name", "user_name",
+})
+_NON_PERSON_NAME_KEYS = frozenset({
+    "company_name", "org_name", "organization_name", "product_name", "project_name", "site_name",
+})
+_CONTACT_FIELD_KEYS = frozenset({"email", "e_mail", "mail", "phone", "tel", "telephone", "contact", "contacts", "callback"})
 
 # High-precision lexical guards for deterministic stub fallback & extreme spam boosts
 _SPAM_PROMO_STEMS = (
@@ -134,7 +143,7 @@ def build_anonymized_form_state(
         if ftype in ("email", "phone", "contact") or key_low in _CONTACT_FIELD_KEYS:
             continue
 
-        if key_low in _NAME_FIELD_KEYS:
+        if key_low in _NAME_FIELD_KEYS or (key_low.endswith("_name") and key_low not in _NON_PERSON_NAME_KEYS):
             # Preserve spam payload if a bot stuffed URLs/promo into the Name field; mask normal human names
             if "http" not in val.lower() and "@" not in val and _PLAIN_PERSON_NAME_RE.match(val):
                 continue
@@ -427,9 +436,43 @@ def triage_form_submission(
     p_legit = float(spam_probs.get("legitimate", 0.85 if spam_class == "legitimate" else 0.15))
     s1_spam_prob = min(1.0, max(0.0, 1.0 - p_legit))
 
-    # Couple zero-substance score head (`level 0 >= 65%` & `prio_score <= 0.45`) so empty/test pings don't slip through as clean
+    # Structured intake forms (e.g. consultation booking with required topic select + child_age) often carry
+    # an optional or brief time preference ("После 14:00", "будни после 14:00", or empty comment).
+    # Never penalize structured non-spam intake forms as flood/zero-substance when no promo/toxic/test-flood signals exist.
+    body_only = (state.get("text") or "").strip()
+    lead_only = (state.get("lead") or "").strip()
+    combined_low = f"{lead_only} {body_only}".lower()
+    has_spam_signals = (
+        "[url:" in combined_low
+        or any(st in combined_low for st in _SPAM_PROMO_STEMS)
+        or any(st in combined_low for st in _TOXIC_STEMS)
+        or _is_explicit_test_flood(body_only)
+    )
+    has_structured_intake_context = bool(lead_only and body_only and body_only != "Пустая заявка веб-формы")
+    raw_intent_choice = str(getattr(result.answers.get(INTENT_QUESTION_KEY), "choice", "") or "")
+    is_uncorroborated_clinical_toxic = (
+        spam_class == "toxic_abuse"
+        and raw_intent_choice == "appeal_support"
+        and float(spam_probs.get("commercial_promo", 0.0)) < 0.25
+    )
+    if has_structured_intake_context and not has_spam_signals and (
+        spam_class in ("legitimate", "flood_gibberish") or is_uncorroborated_clinical_toxic
+    ):
+        if s1_spam_prob > 0.22 and float(spam_probs.get("commercial_promo", 0.0)) < 0.25 and (
+            is_uncorroborated_clinical_toxic or float(spam_probs.get("toxic_abuse", 0.0)) < 0.20
+        ):
+            s1_spam_prob = round(min(s1_spam_prob, 0.14), 4)
+            spam_class = "legitimate"
+            spam_probs = {
+                "legitimate": round(1.0 - s1_spam_prob, 4),
+                "flood_gibberish": round(s1_spam_prob * 0.85, 4),
+                "commercial_promo": round(s1_spam_prob * 0.10, 4),
+                "toxic_abuse": round(s1_spam_prob * 0.05, 4),
+            }
+
+    # Couple zero-substance score head (`level 0 >= 65%` & `prio_score <= 0.45`) ONLY on unstructured single-box pings
     zero_substance_floor = 0.0
-    if p_prio_zero >= 0.65 and prio_score <= 0.45 and s1_spam_prob >= 0.10:
+    if not has_structured_intake_context and p_prio_zero >= 0.65 and prio_score <= 0.45 and s1_spam_prob >= 0.10:
         zero_substance_floor = min(0.75, 0.35 + 0.50 * p_prio_zero)
 
     combined_spam_prob = round(

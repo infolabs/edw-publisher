@@ -166,16 +166,14 @@ def record_worker_heartbeat(
     prev_dict = prev if isinstance(prev, dict) else {}
     eff_model = (active_model or prev_dict.get("active_model") or "")[:80]
     eff_busy = bool(prev_dict.get("training_busy")) if training_busy is None else bool(training_busy)
-    cache.set(
-        WORKER_HEARTBEAT_CACHE_KEY,
-        {
-            "worker": (worker_name or prev_dict.get("worker") or "pull-worker")[:64],
-            "active_model": eff_model,
-            "training_busy": eff_busy,
-            "ts": time.time(),
-        },
-        timeout=max(5, ttl),
-    )
+    payload = {
+        "worker": (worker_name or prev_dict.get("worker") or "pull-worker")[:64],
+        "active_model": eff_model,
+        "training_busy": eff_busy,
+        "ts": time.time(),
+    }
+    cache.set(WORKER_HEARTBEAT_CACHE_KEY, payload, timeout=max(5, ttl))
+    cache.set("edw:ai:worker_heartbeat", payload, timeout=max(5, ttl))
 
 
 @csrf_exempt

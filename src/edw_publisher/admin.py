@@ -280,8 +280,32 @@ class BaseEntityParentAdmin(S1BulkAutoTagMixin, PublicationBulkTransitionMixin, 
         return "—"
 
 
+class PublicationAdminForm(forms.ModelForm):
+    redirect_url = forms.CharField(
+        label="URL перенаправления (редирект-публикация / СМИ)",
+        required=False,
+        max_length=500,
+        help_text="Если указан (https://... или /media/...), карточка в витрине открывается в новой вкладке и перенаправляет на источник.",
+        widget=admin.widgets.AdminTextInputWidget(attrs={"class": "vTextField", "placeholder": "https://..."}),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        inst = getattr(self, "instance", None)
+        if inst is not None and getattr(inst, "pk", None) and hasattr(inst, "get_redirect_url") and "redirect_url" in self.fields:
+            self.fields["redirect_url"].initial = inst.get_redirect_url()
+
+    def clean_redirect_url(self):
+        val = self.cleaned_data.get("redirect_url") or ""
+        inst_cls = type(self.instance) if getattr(self, "instance", None) is not None else None
+        if inst_cls is not None and hasattr(inst_cls, "normalize_redirect_url"):
+            return inst_cls.normalize_redirect_url(val, strict=True)
+        return str(val).strip()
+
+
 class BasePublicationAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, PublicationBulkTransitionMixin, ModernEntityChildAdmin):
     show_in_index = True
+    form = PublicationAdminForm
     actions = (*EntityBulkActionsMixin.EDW_BULK_ACTIONS, "bulk_ai_autotag_entities", "bulk_transition_publications")
     change_form_template = "admin/edw_publisher/publication/change_form.html"
     list_display = (
@@ -334,33 +358,6 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, Publi
             "classes": ("collapse",),
         }),
     )
-
-    def get_form(self, request, obj=None, change=False, **kwargs):
-        base_form = super().get_form(request, obj=obj, change=change, **kwargs)
-
-        class PublicationWithRedirectForm(base_form):
-            redirect_url = forms.CharField(
-                label="URL перенаправления (редирект-публикация / СМИ)",
-                required=False,
-                max_length=500,
-                help_text="Если указан (https://... или /media/...), карточка в витрине открывается в новой вкладке и перенаправляет на источник.",
-                widget=admin.widgets.AdminTextInputWidget(attrs={"class": "vTextField", "placeholder": "https://..."}),
-            )
-
-            def __init__(self, *f_args, **f_kwargs):
-                super().__init__(*f_args, **f_kwargs)
-                inst = getattr(self, "instance", None)
-                if inst is not None and getattr(inst, "pk", None) and hasattr(inst, "get_redirect_url"):
-                    self.fields["redirect_url"].initial = inst.get_redirect_url()
-
-            def clean_redirect_url(self):
-                val = self.cleaned_data.get("redirect_url") or ""
-                inst_cls = type(self.instance) if getattr(self, "instance", None) is not None else None
-                if inst_cls is not None and hasattr(inst_cls, "normalize_redirect_url"):
-                    return inst_cls.normalize_redirect_url(val, strict=True)
-                return str(val).strip()
-
-        return PublicationWithRedirectForm
 
     def get_inlines(self, request, obj=None):
         inlines = []
@@ -1629,7 +1626,8 @@ class BaseAIDecisionTraceAdmin(admin.ModelAdmin):
     readonly_fields = (
         "entity", "trace_kind", "term_tree_version", "anonymized_state", "questions",
         "teacher_backend", "teacher_answers", "student_backend", "student_answers",
-        "gold_terms", "gold_answers", "gold_layout", "agreement", "created_at", "gold_at",
+        "gold_terms", "gold_answers", "gold_routing_target", "gold_meta", "gold_layout",
+        "agreement", "created_at", "gold_at",
     )
 
     @admin.display(description="Эталон Gold")

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -119,6 +120,64 @@ def build_any_entity_state(kind: str, obj: Any, blocks: list[Any] | None = None)
         "lead": redact_pii_text(lead)[:600],
         "text": redact_pii_text(body)[:3600],
     }
+
+
+def publisher_entity_state_builder(entity: Any, context: dict[str, Any] | None = None) -> dict[str, str]:
+    """Domain state builder hook registered in `EDW_AI['state_builder']` for `edw.ai`."""
+    from . import service as pub_service
+
+    kind = pub_service.infer_entity_kind(entity)
+    if kind == "layout":
+        return pub_service.build_state(entity, [])
+    return build_any_entity_state(kind, entity)
+
+
+def publisher_classify_target_resolver(item: dict[str, Any]) -> tuple[str, Any]:
+    """Resolve `page_id` / `path` / `publication_id` / `person_id` / `person_slug` / `entity_id` for `edw_s1_classify`."""
+    from ..views.studio import _resolve_target_entity
+
+    return _resolve_target_entity(item)
+
+
+def publisher_classify_extra_questions(body: dict[str, Any]) -> dict[str, Question]:
+    """Inject editorial `AD_PROMO_QUESTION` (`erid` ОРД check) into `edw.ai.coprocessor.classify_batch`."""
+    out: dict[str, Question] = {}
+    if bool(body.get("include_ad_promo", True)):
+        out[AD_PROMO_KEY] = AD_PROMO_QUESTION
+    return out
+
+
+def publisher_classify_postprocess(
+    row_payload: dict[str, Any],
+    *,
+    entry: dict[str, Any],
+    extra_answers: dict[str, Any],
+    backend: str,
+    body: dict[str, Any],
+) -> None:
+    """Populate `ad_promo_probability` and `erid_compliance_warning` on `edw_s1_classify` responses."""
+    ad_prob = None
+    erid_warn = None
+    if bool(body.get("include_ad_promo", True)) and AD_PROMO_KEY in extra_answers:
+        raw_noul = extra_answers[AD_PROMO_KEY].get("noul")
+        if raw_noul is not None:
+            ad_prob = round(float(raw_noul), 4)
+            ent = entry.get("entity")
+            kind = entry.get("kind")
+            if (
+                ent is not None
+                and kind == "publication"
+                and backend != "stub"
+                and ad_prob >= 0.80
+                and not getattr(ent, "erid", "")
+                and not getattr(ent, "is_advertisement", False)
+            ):
+                erid_warn = (
+                    f"Высокая вероятность рекламного/промо-материала ({int(round(ad_prob * 100))}%), "
+                    f"но поле маркировки рекламы erid не заполнено."
+                )
+    row_payload["ad_promo_probability"] = ad_prob
+    row_payload["erid_compliance_warning"] = erid_warn
 
 
 def collect_ontology_description_hints(roots: list[Any]) -> list[dict[str, Any]]:
@@ -424,7 +483,42 @@ def simulate_form_triage(body: dict[str, Any]) -> dict[str, Any]:
 
         page_url = str(sample_obj.pop("page_url", body.get("page_url") or ""))
         sample_id = str(sample_obj.pop("id", f"sample-{idx + 1}"))
+        raw_only = bool(sample_obj.pop("raw_only", body.get("raw_only", False)))
         cleaned_fields = sample_obj if "message" in sample_obj or len(sample_obj) > 0 else {"message": ""}
+
+        # When simulating against a concrete multi-field FormDefinition (e.g. consultation booking with required
+        # select/age fields + optional textarea), map generic "message" onto the form's textarea field and fill
+        # missing required structured fields with realistic schema defaults so bare text probes simulate real browser submissions.
+        if field_specs and not raw_only:
+            spec_names = {fs.name for fs in field_specs}
+            textarea_specs = [fs for fs in field_specs if getattr(fs, "field_type", "") == "textarea"]
+            if "message" in cleaned_fields and "message" not in spec_names and textarea_specs:
+                msg_val = cleaned_fields.pop("message")
+                cleaned_fields.setdefault(textarea_specs[0].name, msg_val)
+            for fs in field_specs:
+                fn = fs.name
+                if fn in cleaned_fields and str(cleaned_fields[fn] or "").strip():
+                    continue
+                if not getattr(fs, "required", False):
+                    continue
+                ft = getattr(fs, "field_type", "text")
+                fn_low = fn.lower()
+                if ft in ("email", "phone", "contact", "hidden", "checkbox") or fn_low in ("name", "fio", "full_name", "parent_name", "contact_name") or fn_low.endswith("_name"):
+                    continue
+                if ft in ("select", "radio"):
+                    choices = fs.parsed_choices() if hasattr(fs, "parsed_choices") else []
+                    if choices:
+                        cleaned_fields[fn] = choices[0][0]
+                    elif getattr(fs, "choices_text", ""):
+                        first_line = str(fs.choices_text).splitlines()[0].strip()
+                        if first_line:
+                            cleaned_fields[fn] = first_line.split("|", 1)[0].strip()
+                else:
+                    dv = str(getattr(fs, "default_value", "") or "").strip()
+                    ph = str(getattr(fs, "placeholder", "") or "").strip()
+                    sample_val = dv or re.sub(r"^(?:например|пример)\s*[:—\-]?\s*", "", ph, flags=re.I).strip()
+                    if sample_val:
+                        cleaned_fields[fn] = sample_val
 
         tr = triage_form_submission(
             sim_form,
