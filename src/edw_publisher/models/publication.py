@@ -381,6 +381,7 @@ class PublicationMixin(models.Model):
         else:
             raw = body or sub
         raw = re.sub(r"\s+", " ", raw)
+        raw = re.sub(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\s]+", "", raw)
         letters = [ch for ch in raw if ch.isalpha()]
         if len(letters) >= 24 and (sum(1 for ch in letters if ch.isupper()) / len(letters)) > 0.72:
             keep_upper = {
