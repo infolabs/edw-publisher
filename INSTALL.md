@@ -1,4 +1,4 @@
-# Installing & Integrating `edw-publisher` (`0.4.0`)
+# Installing & Integrating `edw-publisher` (`0.5.0`)
 
 **[← Back to README](README.md)** · **[Русский обзор (README.ru.md)](README.ru.md)**
 
@@ -22,7 +22,7 @@ pip install git+https://github.com/infolabs/django-edw.git
 pip install git+https://github.com/infolabs/edw-publisher.git
 ```
 
-*(Optional extras: `pip install "edw-publisher[onnx]"` for local in-process System-One ONNX inference, `"edw-publisher[rag]"` for `edw_publisher.knowledge` ONNX dense embeddings (`numpy`, `onnxruntime`, `tokenizers`), or `"edw-publisher[visual]"` for `publisher_visual_snapshot` headless Chromium QA.)*
+*(Optional extras: `pip install "django-edw[onnx]"` / `"edw-publisher[onnx]"` for local in-process System-One ONNX inference in `edw.ai`, `"edw-publisher[rag]"` for `edw_publisher.knowledge` ONNX dense embeddings (`numpy`, `onnxruntime`, `tokenizers`), or `"edw-publisher[visual]"` for `publisher_visual_snapshot` headless Chromium QA.)*
 
 ---
 
@@ -32,10 +32,12 @@ In your host app (whose `app_label` matches `EDW_APP_LABEL`, e.g. `portal`), mat
 
 ```python
 # portal/models/content.py
-from edw_publisher.models import (
+from edw.ai.models import (
     BaseAIDecisionTrace,
     BaseAIJob,
     BaseAIModelArtifact,
+)
+from edw_publisher.models import (
     BaseContentBlock,
     BaseContentRevision,
     BaseEditorialEvent,
@@ -157,7 +159,7 @@ class KnowledgeChunk(BaseKnowledgeChunk):
 
 
 class AIModelArtifact(BaseAIModelArtifact):
-    """Versioned System-One ONNX Model Registry & RegressionGate audit table (v0.4+)."""
+    """Versioned System-One ONNX Model Registry & RegressionGate audit table (edw.ai)."""
 
     class Meta(BaseAIModelArtifact.Meta):
         abstract = False
@@ -195,6 +197,19 @@ MIDDLEWARE = [
     "edw_publisher.telemetry.TelemetryMiddleware",
 ]
 
+EDW_AI = {
+    "enabled": True,
+    "job_model": "portal.AIJob",
+    "trace_model": "portal.AIDecisionTrace",
+    "artifact_model": "portal.AIModelArtifact",
+    "decision_chain": ["pull_worker", "laya_http", "stub"],
+    "laya_url": "http://127.0.0.1:8911",
+    "tag_roots": ["rubrics", "themes"],
+    "person_tag_roots": ["person-competency"],
+    "gate_profile": "publisher_full",
+    "worker_token": "",  # Load from secret file in production
+}
+
 EDW_PUBLISHER = {
     "PAGE_MODEL": "portal.Page",
     "PUBLICATION_MODEL": "portal.Publication",
@@ -203,9 +218,6 @@ EDW_PUBLISHER = {
     "BLOCK_MODEL": "portal.ContentBlock",
     "SITE_SETTINGS_MODEL": "portal.SiteSettings",
     "FEED_MODEL": "portal.SyndicationFeed",
-    "AI_JOB_MODEL": "portal.AIJob",
-    "AI_TRACE_MODEL": "portal.AIDecisionTrace",
-    "AI_MODEL_ARTIFACT_MODEL": "portal.AIModelArtifact",  # v0.4+ ONNX Model Registry & Hot-Swap
     "EDITORIAL_EVENT_MODEL": "portal.EditorialEvent",
     "TELEMETRY_MODEL": "portal.TelemetryRollup",
     "EXTERNAL_SYNC_MODEL": "portal.ExternalPublicationSync",
@@ -227,14 +239,6 @@ EDW_PUBLISHER = {
     "DEFAULT_LAYOUT": "article",
     "ARTICLE_TYPE": "NewsArticle",  # Article | NewsArticle | TechArticle
     "MCP_PUBLISH_POLICY": "draft_only",  # Overridable live in SiteSettings admin
-    "AI": {
-        "enabled": True,
-        "decision_chain": ["laya_http", "stub"],
-        "laya_url": "http://127.0.0.1:8911",
-        "tag_roots": ["rubrics", "themes"],
-        "person_tag_roots": ["person-competency"],
-        "worker_token": "",  # Load from secret file in production
-    },
     "KNOWLEDGE": {
         "enabled": True,               # Toggleable live in SiteSettings.knowledge_search_enabled
         "public_ui_enabled": True,     # Exposes /search/, /search.md & /api/publisher/knowledge/search/
@@ -312,7 +316,7 @@ Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_
 }
 ```
 
-Set `EDW_MCP_PROFILE` to `full` (`48` tools), `webmaster` (`39` tools), `journalist` (`16` tools), or `analyst` (`17` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
+Set `EDW_MCP_PROFILE` to `full` (`48` tools: `14 edw_*` + `34 publisher_*`), `webmaster` (`40` tools), `journalist` (`16` tools), or `analyst` (`18` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
 
 By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and `publisher_transition_state` to keep AI-authored edits in `draft` / `on_editing` / `on_approval` states until a human editor approves them, unless `SiteSettings.mcp_publish_policy` is switched to `allow_publish` in Django Admin.
 
@@ -320,11 +324,11 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
 
 ## 7. Running Optional Background Workers
 
-- **Outbound System-One Pull-Worker & Continuous Distillation Trainer (`v0.4+`)** (runs on an internal inference/GPU node with zero inbound ports; auto-downloads and `SHA-256`-verifies the open **[`EagerBeager/laya-edw-s1`](https://huggingface.co/EagerBeager/laya-edw-s1)** CPU ONNX checkpoint from Hugging Face Hub via `--hf-repo`, or loads local `--onnx-ckpt` / `--onnx-path` files, performing Double-Buffered `< 1 s` ONNX Hot-Swap, Self-Healing Auto-Rollback, and isolated background GPU fine-tuning via `edw-publisher-distill-trainer` when `AIJob(kind="distill_train")` is queued):
+- **Outbound System-One Pull-Worker & Continuous Distillation Trainer (`edw.ai`, `v0.5.0+`)** (runs on an internal inference/GPU node with zero inbound ports; auto-downloads and `SHA-256`-verifies the open **[`EagerBeager/laya-edw-s1`](https://huggingface.co/EagerBeager/laya-edw-s1)** CPU ONNX checkpoint from Hugging Face Hub via `--hf-repo`, or loads local `--onnx-ckpt` / `--onnx-path` files, performing Double-Buffered `< 1 s` ONNX Hot-Swap, Self-Healing Auto-Rollback, and isolated background GPU fine-tuning via `edw-distill-trainer` when `AIJob(kind="distill_train")` is queued):
   ```bash
-  EDW_PUBLISHER_SITE_URL=https://portal.example.org \
+  EDW_SITE_URL=https://portal.example.org \
   AI_WORKER_TOKEN="$(cat /run/secrets/ai_worker_token)" \
-  edw-publisher-ai-worker \
+  edw-ai-worker \
     --hf-repo EagerBeager/laya-edw-s1 \
     --poll-seconds 0.7
   ```
