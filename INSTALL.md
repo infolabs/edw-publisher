@@ -4,6 +4,8 @@
 
 `edw-publisher` is a reusable Django publishing engine designed to sit on top of **[`django-edw 0.2.0`](https://github.com/infolabs/django-edw)**. Following `django-edw`'s deferred-materialization architecture, `edw-publisher` ships abstract mixins and base models (`PageMixin`, `PublicationMixin`, `PersonMixin`, `BaseContentBlock`, `BaseFormDefinition`, etc.) that your project materializes under its own `EDW_APP_LABEL`.
 
+> **Tip — Full Open-Source Reference Project (`BSD-3-Clause`)**: Want to inspect or fork a complete working host application instead of wiring files from scratch? Browse **[`github.com/infolabs/autism31-site`](https://github.com/infolabs/autism31-site)** (`EDW_APP_LABEL = "bluebird"`), which includes materialized models, custom page/home layouts, an accessible `ГОСТ Р 52872` + sensory-calm CSS design system, `DataMart` & `FormDefinition` bootstrap commands, a WordPress → `edw-publisher` migration pipeline with `301` redirect preservation, `pytest` cache isolation, and a production Docker Compose setup.
+
 ---
 
 ## 1. Runtime Prerequisites
