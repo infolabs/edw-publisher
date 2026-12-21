@@ -79,6 +79,59 @@ def form_of(forms_map, slug):
     return forms_map.get(str(slug).strip())
 
 
+_MD_CONSENT_LINK_RE = None
+_AUTO_PRIVACY_PHRASE_RE = None
+
+
+@register.filter
+def render_consent_label(value, default_policy_url: str = "/otchety/personal-data/"):
+    """Safely render form consent text with clickable Markdown ``[text](/url/)`` or auto-linked privacy policy phrase."""
+    import re
+
+    global _MD_CONSENT_LINK_RE, _AUTO_PRIVACY_PHRASE_RE
+    if _MD_CONSENT_LINK_RE is None:
+        _MD_CONSENT_LINK_RE = re.compile(r"\[([^\]]{2,160})\]\(((?:/|https://)[^\s)\"<>]{1,240})\)")
+        _AUTO_PRIVACY_PHRASE_RE = re.compile(
+            r"(Политик(?:ой|е|и|у)\s+(?:и\s+условиями\s+)?обработки\s+персональных\s+данных(?:\s*\(152-ФЗ\))?)",
+            re.IGNORECASE,
+        )
+
+    raw = str(value or "")
+    if not raw:
+        return ""
+
+    if _MD_CONSENT_LINK_RE.search(raw):
+        parts: list[str] = []
+        pos = 0
+        for m in _MD_CONSENT_LINK_RE.finditer(raw):
+            parts.append(escape(raw[pos:m.start()]))
+            parts.append(
+                str(
+                    format_html(
+                        '<a href="{}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;">{}</a>',
+                        m.group(2),
+                        m.group(1),
+                    )
+                )
+            )
+            pos = m.end()
+        parts.append(escape(raw[pos:]))
+        return mark_safe("".join(parts))
+
+    m_auto = _AUTO_PRIVACY_PHRASE_RE.search(raw)
+    if m_auto and default_policy_url and default_policy_url.startswith("/"):
+        before = escape(raw[:m_auto.start()])
+        linked = format_html(
+            '<a href="{}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;">{}</a>',
+            default_policy_url,
+            m_auto.group(1),
+        )
+        after = escape(raw[m_auto.end():])
+        return mark_safe(f"{before}{linked}{after}")
+
+    return escape(raw)
+
+
 @register.simple_tag(takes_context=True)
 def render_publisher_form(context, form_or_slug, title_override="", is_modal=False):
     from django.conf import settings as dj_settings

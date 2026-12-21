@@ -1,4 +1,4 @@
-{% load static %}
+{% load static publisher_tags %}
 <div class="pub-dynamic-form{% if is_modal %} pub-dynamic-form--modal{% endif %}" id="form-{{ form_def.slug }}">
   {% if title_override or form_def.title %}
     <h3 class="pub-dynamic-form__title" style="margin:0 0 10px;">{{ title_override|default:form_def.title }}</h3>
@@ -113,7 +113,7 @@
       <div class="il-form-group pub-form-consent">
         <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;font-weight:500;color:#475467;cursor:pointer;">
           <input type="checkbox" name="_consent" value="1" required style="margin-top:3px;">
-          <span>{{ form_def.consent_label }} <span style="color:#dc2626;">*</span></span>
+          <span>{{ form_def.consent_label|render_consent_label }} <span style="color:#dc2626;">*</span></span>
         </label>
         <small class="pub-field-error" data-field-error="_consent" hidden style="display:block;color:#dc2626;margin-top:4px;font-weight:600;"></small>
       </div>

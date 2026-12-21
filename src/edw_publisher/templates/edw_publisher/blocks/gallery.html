@@ -47,8 +47,8 @@
     {% if total > 1 %}
     <div class="edw-gallery__filmstrip" data-gallery-filmstrip role="tablist" aria-label="Миниатюры кадров">
       {% for it in gallery_items %}
-      <a class="edw-gallery__thumb{% if forloop.first %} is-active{% endif %}" href="{{ it.full_url }}" data-gallery-thumb="{{ it.idx }}" data-fit="{{ it.fit }}" role="tab" aria-selected="{% if forloop.first %}true{% else %}false{% endif %}" aria-label="Кадр {{ it.index }} из {{ total }}">
-        <img src="{{ it.thumb_url }}" alt="" loading="lazy">
+      <a class="edw-gallery__thumb{% if forloop.first %} is-active{% endif %}" href="{{ it.full_url }}" data-gallery-thumb="{{ it.idx }}" data-fit="{{ it.fit }}" role="tab" aria-selected="{% if forloop.first %}true{% else %}false{% endif %}" aria-label="Кадр {{ it.index }} из {{ total }}{% if it.alt %}: {{ it.alt }}{% endif %}">
+        <img src="{{ it.thumb_url }}" alt="" aria-hidden="true" loading="lazy">
       </a>
       {% endfor %}
     </div>

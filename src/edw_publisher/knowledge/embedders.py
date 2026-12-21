@@ -447,8 +447,8 @@ class HttpEmbedder(BaseEmbedder):
             headers={"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
             method="POST",
         )
-        # Allow longer timeout for multi-chunk batch indexing than interactive single-query searches
-        eff_timeout = max(self.timeout, 15.0) if len(texts) > 1 else self.timeout
+        # Allow longer timeout for document chunk indexing (`not is_query`) than interactive single-query searches
+        eff_timeout = max(self.timeout, 25.0) if (not is_query or len(texts) > 1) else self.timeout
         try:
             with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))

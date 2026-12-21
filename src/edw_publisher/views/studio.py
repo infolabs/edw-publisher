@@ -780,6 +780,21 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
     main_match = _MAIN_TAG_RE.search(html)
     scope_html = html if (include_chrome or not main_match) else main_match.group(1)
 
+    # 1b. Detect unresolved template placeholder macros (e.g. #LEGAL_NAME#, #ADMIN_EMAIL#, #BANK_ACCOUNT#)
+    macro_scan_pool = " ".join([
+        scope_html,
+        md,
+        str(getattr(obj, "meta_description", "") or ""),
+        str(getattr(obj, "lead", "") or ""),
+        str(getattr(obj, "geo_summary", "") or ""),
+    ])
+    unresolved_macros = sorted(set(re.findall(r"#[A-Z][A-Z0-9_]{2,}#", macro_scan_pool)))
+    if unresolved_macros:
+        errors.append(
+            f"Обнаружены незаполненные шаблонные макросы ({len(unresolved_macros)} шт.): "
+            + ", ".join(unresolved_macros[:6])
+        )
+
     # 2. Images existence, byte budget & alt attributes
     media_url = getattr(dj_settings, "MEDIA_URL", "/media/") or "/media/"
     media_root = Path(getattr(dj_settings, "MEDIA_ROOT", "")) if getattr(dj_settings, "MEDIA_ROOT", "") else None
@@ -794,7 +809,8 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
         src = sm.group(1).strip()
         checked_imgs += 1
         am = _ATTR_ALT_RE.search(attrs)
-        if not am or not am.group(1).strip():
+        is_aria_hidden = bool(re.search(r'\baria-hidden\s*=\s*["\']true["\']', attrs, re.IGNORECASE))
+        if not is_aria_hidden and (not am or not am.group(1).strip()):
             missing_alt += 1
         parsed_src = urlparse(src)
         src_path = parsed_src.path or ""
@@ -1290,6 +1306,14 @@ def s1_classify(request: HttpRequest) -> JsonResponse:
 def _quick_geo_score(kind: str, obj: Any) -> tuple[int, list[str]]:
     score = 100
     issues: list[str] = []
+    meta_pool = " ".join([
+        str(getattr(obj, "meta_description", "") or ""),
+        str(getattr(obj, "lead", "") or ""),
+        str(getattr(obj, "geo_summary", "") or ""),
+    ])
+    if re.search(r"#[A-Z][A-Z0-9_]{2,}#", meta_pool):
+        score -= 40
+        issues.append("unresolved_template_macros")
     has_desc = bool(
         getattr(obj, "meta_description", "")
         or getattr(obj, "lead", "")
@@ -1321,6 +1345,7 @@ def _compute_site_health(request: HttpRequest | None = None) -> dict[str, Any]:
     Rev = revisions.revision_model()
 
     live_pages = list(Page.objects.filter(active=True, is_published=True).order_by("path")) if Page else []
+    live_pubs_total = Pub.objects.published().count() if Pub else 0
     live_pubs = list(Pub.objects.published().order_by("-published_at", "-id")[:200]) if Pub else []
     live_persons = (
         list(
@@ -1419,7 +1444,8 @@ def _compute_site_health(request: HttpRequest | None = None) -> dict[str, Any]:
         "average_geo_score": avg_geo,
         "counts": {
             "live_pages": len(live_pages),
-            "live_publications": len(live_pubs),
+            "live_publications": live_pubs_total,
+            "sampled_publications_geo": len(live_pubs),
             "live_persons": len(live_persons),
             "checked_datamarts": len(checked_dm_ids),
             "active_forms": active_forms_cnt,

@@ -132,6 +132,14 @@ def base_context(request) -> dict:
             "feedback_form": FeedbackForm(request=request)}
 
 
+def _effective_allow_index(request) -> bool:
+    if getattr(dj_settings, "EDW_PUBLISHER_ALLOW_INDEX", True):
+        return True
+    canon = str(getattr(dj_settings, "CANONICAL_PRODUCTION_HOST", "") or "").strip().lower()
+    req_host = (request.get_host() or "").split(":", 1)[0].strip().lower() if request is not None else ""
+    return bool(canon and req_host == canon)
+
+
 # --- publication -----------------------------------------------------------------
 
 def publication_context(request, pub, preview: bool = False, *, blocks_override=None) -> dict:
@@ -183,7 +191,11 @@ def publication_context(request, pub, preview: bool = False, *, blocks_override=
         "og_image": absolute(effective_og, request), "jsonld": graph, "preview": preview,
         "meta_title": pub.seo_title or f"{pub.title} — {site_name()}",
         "meta_description": pub.meta_description or pub.get_short_subtitle(30),
-        "robots": "noindex, follow" if (pub.no_index or preview) else "index, follow",
+        "robots": (
+            "noindex, nofollow"
+            if (preview or not _effective_allow_index(request))
+            else ("noindex, follow" if pub.no_index else "index, follow")
+        ),
     }
 
 
@@ -229,7 +241,11 @@ def page_context(request, page, *, blocks_override=None) -> dict:
         "meta_title": page.seo_title or (site_name() if page.is_home else f"{page.title} — {site_name()}"),
         "meta_description": page.meta_description or page.lead,
         "meta_keywords": page.meta_keywords,
-        "robots": "noindex, follow" if page.no_index else "index, follow",
+        "robots": (
+            "noindex, nofollow"
+            if not _effective_allow_index(request)
+            else ("noindex, follow" if page.no_index else "index, follow")
+        ),
         "children": list(page.get_navigation_children()),
         "page_has_h1": page_has_h1,
         "og_image": absolute(_first_image_url(blocks), request),
@@ -345,7 +361,11 @@ def person_context(request, person, preview: bool = False, *, blocks_override=No
         "preview": preview,
         "meta_title": person.seo_title or f"{person.name}{title_suffix} — CV · {site_name()}",
         "meta_description": meta_desc,
-        "robots": "noindex, follow" if (person.no_index or preview) else "index, follow",
+        "robots": (
+            "noindex, nofollow"
+            if (preview or not _effective_allow_index(request))
+            else ("noindex, follow" if person.no_index else "index, follow")
+        ),
     }
 
 
