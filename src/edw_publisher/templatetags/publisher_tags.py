@@ -81,6 +81,7 @@ def form_of(forms_map, slug):
 
 @register.simple_tag(takes_context=True)
 def render_publisher_form(context, form_or_slug, title_override="", is_modal=False):
+    from django.conf import settings as dj_settings
     from ..forms_builder import get_form_definition_model, issue_form_challenge
 
     form_def = None
@@ -102,6 +103,7 @@ def render_publisher_form(context, form_or_slug, title_override="", is_modal=Fal
         "page_url": getattr(req, "path", "") if req is not None else "",
         "title_override": title_override,
         "is_modal": bool(is_modal),
+        "csrf_cookie_name": getattr(dj_settings, "CSRF_COOKIE_NAME", "csrftoken") or "csrftoken",
     }
     return mark_safe(tpl.render(ctx, req))
 

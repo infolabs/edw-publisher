@@ -10,6 +10,7 @@
   <form method="post"
         action="{% url 'edw_publisher:form-submit' slug=form_def.slug %}"
         data-publisher-form="{{ form_def.slug }}"
+        data-csrf-cookie="{{ csrf_cookie_name|default:'csrftoken' }}"
         data-pow-bits="{{ challenge.pow_bits|default:0 }}"
         novalidate>
     {% csrf_token %}
@@ -126,4 +127,4 @@
     <p class="feedback__status" role="status" aria-live="polite"></p>
   </form>
 </div>
-<script src="{% static 'edw_publisher/forms.js' %}?v=2" defer></script>
+<script src="{% static 'edw_publisher/forms.js' %}?v=3" defer></script>

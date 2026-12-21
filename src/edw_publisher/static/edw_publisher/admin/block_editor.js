@@ -85,7 +85,7 @@
   function getCsrfToken() {
     const inp = document.querySelector('input[name="csrfmiddlewaretoken"]');
     if (inp && inp.value) return inp.value;
-    const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    const m = document.cookie.match(/(?:^|;\s*)[A-Za-z0-9_]*csrftoken=([^;]+)/);
     return m ? decodeURIComponent(m[1]) : '';
   }
 

@@ -10,13 +10,15 @@
   if (window.__edwPublisherFormsReady) return;
   window.__edwPublisherFormsReady = true;
 
-  function getCsrfCookie() {
-    var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+  function getCsrfCookie(cookieName) {
+    var name = (cookieName || "csrftoken").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    var m = document.cookie.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
     return m ? decodeURIComponent(m[1]) : "";
   }
 
   function getCsrfToken(form) {
-    var cookieTok = getCsrfCookie();
+    var cookieName = (form && form.getAttribute && form.getAttribute("data-csrf-cookie")) || "csrftoken";
+    var cookieTok = getCsrfCookie(cookieName);
     var inp = form && form.querySelector('input[name="csrfmiddlewaretoken"]');
     if (cookieTok) {
       if (inp && !form._csrfFetchedToken) inp.value = cookieTok;
