@@ -10,3 +10,4 @@ dist/
 venv/
 .DS_Store
 *.sqlite3
+graft/.cache/
