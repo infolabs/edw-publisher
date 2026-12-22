@@ -11,6 +11,8 @@ from typing import Any
 from django.apps import apps
 from django.utils import timezone
 
+from edw.ai.state import collect_entity_edw_metadata_lines, merge_edw_metadata_into_state
+
 from .. import conf
 from ..blocks import registry as block_registry
 from ..blocks.loader import RenderedBlock, blocks_text, load_blocks
@@ -263,7 +265,7 @@ def build_state(entity, blocks=None) -> dict:
     blocks = blocks if blocks is not None else load_blocks([real.pk], live_only=False).get(real.pk, [])
     text = blocks_text(blocks)
     if kind == "person":
-        return build_person_state(
+        raw_st = build_person_state(
             name=getattr(real, "name", ""),
             position=getattr(real, "position", ""),
             experience_years=getattr(real, "experience_years", None),
@@ -274,12 +276,14 @@ def build_state(entity, blocks=None) -> dict:
             blocks_body=text,
             person_pk=getattr(real, "pk", None),
         )
-    return {
+        return merge_edw_metadata_into_state(raw_st, collect_entity_edw_metadata_lines(real))
+    raw_st = {
         "title": getattr(real, "title", ""),
         "subtitle": getattr(real, "subtitle", ""),
         "lead": getattr(real, "lead", ""),
         "text": text[:12000],
     }
+    return merge_edw_metadata_into_state(raw_st, collect_entity_edw_metadata_lines(real))
 
 
 def analyze_text(state: Any, roots=None, chain=None, *, entity_kind: str = "publication") -> dict:
@@ -421,6 +425,16 @@ def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = Tr
             "lead": lead,
             "text": blocks_body[:12000],
         }
+
+    draft_marks = data.get("marks") if isinstance(data.get("marks"), list) else None
+    draft_relations = data.get("relations") if isinstance(data.get("relations"), list) else None
+    if entity_kind != "layout":
+        meta_lines = collect_entity_edw_metadata_lines(
+            real_entity,
+            draft_marks=draft_marks,
+            draft_relations=draft_relations,
+        )
+        state = merge_edw_metadata_into_state(state, meta_lines)
 
     with backends.entity_context(ent_pk):
         try:

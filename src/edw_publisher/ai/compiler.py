@@ -13,6 +13,17 @@ from dataclasses import dataclass
 import hashlib
 import re
 
+from edw.ai.compiler import (
+    ATTR_CHARACTERISTIC,
+    ATTR_MARK,
+    _is_pure_relation_term,
+    _is_scalar_characteristic_key,
+    _term_attrs,
+    build_ancestor_breadcrumbs,
+    format_breadcrumb_parts,
+    normalize_mptt_specificity,
+)
+
 from .. import conf
 from .protocol import DecisionResult, Question
 
@@ -45,14 +56,15 @@ def _domain_stems(text: str) -> set[str]:
     return out
 
 
-def _compact_criterion(term) -> str:
+def _compact_criterion(term, *, prefix: str = "") -> str:
     desc = (term.description or "").strip()
+    label = f"[{prefix}] {term.name}" if prefix else term.name
     if not desc:
-        return term.name
+        return label
     short = desc.split(".")[0].strip()
     if len(short) > 78:
         short = short[:75].rsplit(" ", 1)[0].rstrip(",;:")
-    return f"{term.name}: {short}" if short else term.name
+    return f"{label}: {short}" if short else label
 
 QUALITY_KEY = "quality"
 QUALITY_LEVELS = [
@@ -81,16 +93,18 @@ def _term_model():
 
 def _children(term):
     TermModel = _term_model()
-    return list(
+    rows = list(
         TermModel.objects.filter(parent_id=term.pk, active=True)
         .exclude(system_flags=TermModel.system_flags.external_tagging_restriction)
         .order_by("lft")
     )
+    return [r for r in rows if not _is_pure_relation_term(r)]
 
 
-def _describe(term) -> str:
+def _describe(term, *, prefix: str = "") -> str:
     desc = (term.description or "").strip()
-    return f"{term.name}. {desc}" if desc else term.name
+    label = f"[{prefix}] {term.name}" if prefix else term.name
+    return f"{label}. {desc}" if desc else label
 
 
 def tree_version(root_ids: list[int]) -> str:
@@ -149,15 +163,42 @@ def compile_questions(
     questions: dict[str, Question] = {}
     slots: dict[str, TermSlot] = {}
 
-    def _leaf_children(folder, depth_left: int = 2):
-        leaves = []
+    def _collect_choice_leaves(
+        folder,
+        *,
+        depth_left: int = 4,
+        inherited_attrs: int = 0,
+        parent_is_xor: bool = True,
+        rel_parts: tuple[str, ...] = (),
+    ):
+        leaves_out = []
+        deferred_folders = []
+        cur_attrs = inherited_attrs | _term_attrs(folder)
         for ch in _children(folder):
             sub = _children(ch) if depth_left > 0 else []
             if sub:
-                leaves.extend(_leaf_children(ch, depth_left - 1))
+                ch_rule = int(getattr(ch, "semantic_rule", TermModel.OR_RULE) or TermModel.OR_RULE)
+                if ch_rule == TermModel.AND_RULE or (not parent_is_xor and ch_rule == TermModel.XOR_RULE):
+                    deferred_folders.append((ch, rel_parts, cur_attrs))
+                    continue
+                sub_l, sub_d = _collect_choice_leaves(
+                    ch,
+                    depth_left=depth_left - 1,
+                    inherited_attrs=cur_attrs,
+                    parent_is_xor=parent_is_xor,
+                    rel_parts=rel_parts + (str(ch.name),),
+                )
+                leaves_out.extend(sub_l)
+                deferred_folders.extend(sub_d)
             else:
-                leaves.append(ch)
-        return leaves
+                if _is_scalar_characteristic_key(ch, has_children=False, inherited_attrs=cur_attrs):
+                    continue
+                leaves_out.append((" › ".join(rel_parts), ch))
+        return leaves_out, deferred_folders
+
+    def _leaf_children(folder, depth_left: int = 4):
+        pairs, _def = _collect_choice_leaves(folder, depth_left=depth_left, inherited_attrs=_term_attrs(folder), parent_is_xor=True)
+        return [c for _rp, c in pairs]
 
     def add_layout_folder(term):
         children = _children(term)
@@ -251,74 +292,113 @@ def compile_questions(
             questions[key] = Question("noul", q_text)
             slots[key] = TermSlot(key, "noul", {"yes": child.pk}, {child.pk: child.name}, {child.pk: child.slug})
 
-    def add_folder(term, depth: int):
+    def add_folder(term, depth: int, anc_names: tuple[str, ...] = (), inherited_attrs: int = 0):
+        if _is_pure_relation_term(term):
+            return
         if is_layout:
             add_layout_folder(term)
             return
         children = _children(term)
         if not children or len(questions) >= budget:
             return
+        cur_anc = anc_names + (str(term.name),)
+        cur_attrs = inherited_attrs | _term_attrs(term)
+        folder_bcrumb = format_breadcrumb_parts(cur_anc)
+        parent_only_bcrumb = format_breadcrumb_parts(anc_names)
+        parent_ctx = f" (путь иерархии: «{parent_only_bcrumb}»)" if parent_only_bcrumb else ""
+        is_char_folder = (cur_attrs & ATTR_CHARACTERISTIC) != 0
+
         if term.semantic_rule == TermModel.XOR_RULE:
-            leaves = _leaf_children(term, 2) or children
-            if len(leaves) >= 2:
+            leaf_pairs, deferred = _collect_choice_leaves(
+                term,
+                depth_left=max(1, 6 - depth),
+                inherited_attrs=inherited_attrs,
+                parent_is_xor=True,
+            )
+            if len(leaf_pairs) >= 2:
                 key = f"t{term.pk}"
-                criteria = {c.slug or f"t{c.pk}": _describe(c) for c in leaves}
-                prompt = (
-                    f"Выбери подходящую характеристику сотрудника для раздела «{term.name}»"
-                    if is_person
-                    else f"Выбери вариант для «{term.name}»"
-                )
+                criteria = {c.slug or f"t{c.pk}": _describe(c, prefix=rp) for rp, c in leaf_pairs}
+                if is_person:
+                    prompt = f"Выбери подходящую характеристику сотрудника для раздела «{term.name}»{parent_ctx}"
+                elif is_char_folder:
+                    prompt = f"Выбери подходящее значение характеристики «{term.name}»{parent_ctx}"
+                else:
+                    prompt = f"Выбери вариант для «{term.name}»{parent_ctx}"
                 questions[key] = Question("choice", prompt, criteria)
                 slots[key] = TermSlot(
                     key, "choice",
-                    {(c.slug or f"t{c.pk}"): c.pk for c in leaves},
-                    {c.pk: c.name for c in leaves},
-                    {c.pk: c.slug for c in leaves},
+                    {(c.slug or f"t{c.pk}"): c.pk for _rp, c in leaf_pairs},
+                    {c.pk: c.name for _rp, c in leaf_pairs},
+                    {c.pk: c.slug for _rp, c in leaf_pairs},
                 )
+                for def_folder, def_rel, def_attrs in deferred:
+                    add_folder(def_folder, depth + len(def_rel) + 1, cur_anc + def_rel, def_attrs)
                 return
         if is_person and term.semantic_rule == TermModel.OR_RULE:
-            leaves = _leaf_children(term, 2) or children
-            if len(leaves) >= 4:
+            leaf_pairs, deferred = _collect_choice_leaves(
+                term,
+                depth_left=max(1, 6 - depth),
+                inherited_attrs=inherited_attrs,
+                parent_is_xor=False,
+            )
+            if len(leaf_pairs) >= 4:
                 key = f"tm{term.pk}"
-                criteria = {c.slug or f"t{c.pk}": _compact_criterion(c) for c in leaves}
+                criteria = {c.slug or f"t{c.pk}": _compact_criterion(c, prefix=rp) for rp, c in leaf_pairs}
                 questions[key] = Question(
                     "choice",
-                    f"Какая ключевая компетенция лучше всего описывает этого специалиста в разделе «{term.name}»?",
+                    f"Какая ключевая компетенция лучше всего описывает этого специалиста в разделе «{term.name}»{parent_ctx}?",
                     criteria,
                 )
                 slots[key] = TermSlot(
                     key,
                     "choice_multi",
-                    {(c.slug or f"t{c.pk}"): c.pk for c in leaves},
-                    {c.pk: c.name for c in leaves},
-                    {c.pk: c.slug for c in leaves},
-                    {c.pk: _describe(c) for c in leaves},
+                    {(c.slug or f"t{c.pk}"): c.pk for _rp, c in leaf_pairs},
+                    {c.pk: c.name for _rp, c in leaf_pairs},
+                    {c.pk: c.slug for _rp, c in leaf_pairs},
+                    {c.pk: _describe(c, prefix=rp) for rp, c in leaf_pairs},
                 )
+                for def_folder, def_rel, def_attrs in deferred:
+                    add_folder(def_folder, depth + len(def_rel) + 1, cur_anc + def_rel, def_attrs)
                 return
         for child in children:
             if len(questions) >= budget:
                 break
-            grand = _children(child) if depth < 2 else []
+            grand = _children(child) if depth < 6 else []
             if grand:
-                add_folder(child, depth + 1)
+                add_folder(child, depth + 1, cur_anc, cur_attrs)
+                continue
+            if _is_scalar_characteristic_key(child, has_children=False, inherited_attrs=cur_attrs):
                 continue
             key = f"t{child.pk}"
+            path_ctx = f" (путь иерархии: «{folder_bcrumb}»)" if folder_bcrumb else f" (раздел «{term.name}»)"
+            eff_child_attrs = cur_attrs | _term_attrs(child)
             if is_person:
                 is_group = term.slug == "person-group" or "групп" in (term.name or "").lower()
                 if is_group:
-                    q_text = f"Относится ли сотрудник к группе «{_describe(child)}» (раздел «{term.name}»)?"
+                    q_text = f"Относится ли сотрудник к группе «{_describe(child)}»{path_ctx}?"
                 else:
                     q_text = (
-                        f"Подтверждается ли у специалиста компетенция «{_describe(child)}» "
+                        f"Подтверждается ли у специалиста компетенция «{_describe(child)}»{path_ctx} "
                         f"по должности, резюме и опыту в проектах?"
                     )
+            elif (eff_child_attrs & ATTR_MARK) != 0:
+                q_text = f"Применима ли к материалу метка (особенность) «{_describe(child)}»{path_ctx}?"
+            elif (eff_child_attrs & ATTR_CHARACTERISTIC) != 0:
+                q_text = f"Соответствует ли материалу значение характеристики «{_describe(child)}»{path_ctx}?"
             else:
-                q_text = f"Материал относится к теме «{_describe(child)}» (раздел «{term.name}»)?"
+                q_text = f"Материал относится к теме «{_describe(child)}»{path_ctx}?"
             questions[key] = Question("noul", q_text)
             slots[key] = TermSlot(key, "noul", {"yes": child.pk}, {child.pk: child.name}, {child.pk: child.slug})
 
+    pre_anc_by_root = build_ancestor_breadcrumbs(list(roots or []))
     for root in roots:
-        add_folder(root, 1)
+        pre_parts = tuple(pre_anc_by_root[int(root.pk)].split(" › ")) if int(root.pk) in pre_anc_by_root else ()
+        pre_attrs = 0
+        if getattr(root, "parent_id", None):
+            par = TermModel.objects.filter(pk=root.parent_id).only("attributes").first()
+            if par is not None:
+                pre_attrs = _term_attrs(par)
+        add_folder(root, 1, pre_parts, pre_attrs)
 
     if with_quality and not is_layout and len(questions) < budget:
         q_prompt = (
@@ -441,10 +521,11 @@ def decode(
                                 "confidence": round(raw_noul, 3),
                                 "accepted": raw_noul >= noul_threshold, "question": key})
     quality = result.answers.get(QUALITY_KEY)
+    norm_suggestions = normalize_mptt_specificity(sorted(suggestions, key=lambda s: -s["confidence"]))
     return {
         "backend": result.backend,
         "model": result.model,
         "latency_ms": round(result.latency_ms, 1),
-        "terms": sorted(suggestions, key=lambda s: -s["confidence"]),
+        "terms": norm_suggestions,
         "quality": quality.score if quality else None,
     }

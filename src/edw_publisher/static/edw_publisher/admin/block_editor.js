@@ -2082,6 +2082,22 @@
       };
     }
 
+    function attachDraftEdwAttrs(target) {
+      const attrsInput = document.querySelector('.edw-entity-attrs-wrap input[data-role="payload-input"]');
+      if (attrsInput && attrsInput.value) {
+        try {
+          const parsedAttrs = JSON.parse(attrsInput.value);
+          if (parsedAttrs && typeof parsedAttrs === 'object') {
+            if (Array.isArray(parsedAttrs.marks)) target.marks = parsedAttrs.marks;
+            if (Array.isArray(parsedAttrs.relations)) target.relations = parsedAttrs.relations;
+          }
+        } catch (_e) {
+          /* ignore malformed draft attributes */
+        }
+      }
+      return target;
+    }
+
     if (entityKind === 'person') {
       const nameEl = document.getElementById('id_name');
       const posEl = document.getElementById('id_position');
@@ -2105,7 +2121,7 @@
       const bioVal = bioEl ? bioEl.value : '';
       const geoVal = geoEl ? geoEl.value : '';
       const expVal = expEl && expEl.value !== '' ? parseInt(expEl.value, 10) : null;
-      return {
+      return attachDraftEdwAttrs({
         entity_id: rawId > 0 ? rawId : null,
         entity_kind: 'person',
         name: nameVal,
@@ -2119,21 +2135,21 @@
         subtitle: headVal,
         lead: (bioVal || geoVal),
         blocks: blocks,
-      };
+      });
     }
 
     const titleEl = document.getElementById('id_title');
     const subEl = document.getElementById('id_subtitle') || document.getElementById('id_menu_title');
     const leadEl = document.getElementById('id_lead');
 
-    return {
+    return attachDraftEdwAttrs({
       entity_id: rawId > 0 ? rawId : null,
       entity_kind: entityKind,
       title: titleEl ? titleEl.value : '',
       subtitle: subEl ? subEl.value : '',
       lead: leadEl ? leadEl.value : '',
       blocks: blocks,
-    };
+    });
   }
 
   const publisherS1Adapter = {
