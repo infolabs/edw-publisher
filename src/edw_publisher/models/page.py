@@ -81,7 +81,7 @@ class PageMixin(models.Model):
                 for child in self.children.all():
                     child.save()
 
-    def get_absolute_url(self):
+    def get_absolute_url(self, request=None, format=None):
         return self.path
 
     def get_detail_url(self, data_mart=None):

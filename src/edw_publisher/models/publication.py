@@ -211,7 +211,7 @@ class PublicationMixin(models.Model):
             section += "/"
         return f"{section}{self.pk}.html"
 
-    def get_absolute_url(self):
+    def get_absolute_url(self, request=None, format=None):
         return self.get_detail_url()
 
     def get_markdown_url(self):

@@ -201,7 +201,7 @@ class PersonMixin(models.Model):
             return f"{self.effective_section_path}{self.slug}/"
         return f"{self.effective_section_path}#person-{self.pk}"
 
-    def get_absolute_url(self):
+    def get_absolute_url(self, request=None, format=None):
         return self.get_detail_url()
 
     def get_markdown_url(self) -> str:
