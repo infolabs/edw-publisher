@@ -1,0 +1,28 @@
+# Astral ty static type-checking configuration for edw-publisher (Python 3.12+, Django 6.1).
+
+[environment]
+python-version = "3.12"
+extra-paths = ["src"]
+
+[src]
+include = ["src/edw_publisher"]
+exclude = ["src/edw_publisher/migrations"]
+
+# Dynamic Django Admin / deferred EDW model attributes & optional ML/RAG backends.
+[[overrides]]
+include = ["src/edw_publisher/**"]
+[overrides.rules]
+import-not-found = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
+invalid-assignment = "warn"
+invalid-argument-type = "warn"
+incompatible-mutable-override = "warn"
+lost-keyword-for-regular-parameter = "warn"
+no-matching-overload = "warn"
+not-callable = "warn"
+not-iterable = "warn"
+not-subscriptable = "warn"
+possibly-missing-submodule = "warn"
+unsupported-operator = "warn"
+unused-type-ignore-comment = "ignore"

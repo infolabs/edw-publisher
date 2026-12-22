@@ -3,6 +3,8 @@ AI jobs/traces and telemetry rollups. All abstract, materialised by the site.
 """
 from __future__ import annotations
 
+from typing import Any
+
 from django.conf import settings
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField

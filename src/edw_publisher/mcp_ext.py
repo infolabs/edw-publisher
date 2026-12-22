@@ -74,6 +74,7 @@ except ImportError:  # pragma: no cover — fallback when loaded outside edw-mcp
         input_schema: dict[str, Any]
         handler: Callable[[dict[str, Any]], ToolResult]
         meta: dict[str, Any] | None = None
+        annotations: dict[str, Any] | None = None
 
     def clamp_model_text(text: str, footer: str = "") -> str:
         return f"{text}\n\n{footer}".strip() if footer else text

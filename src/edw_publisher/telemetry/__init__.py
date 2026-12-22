@@ -13,6 +13,7 @@ import json
 import logging
 import threading
 import time
+from typing import Any
 
 from django.apps import apps
 from django.db import IntegrityError, close_old_connections, connection, transaction
@@ -523,21 +524,27 @@ def live_snapshot(minutes_hours: int = 24) -> dict:
     flush(schedule_bg_rollup=False)
     hours = max(1, int(minutes_hours or 24))
     cutoff = timezone.now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours)
-    out = {"routes": {}, "audiences": {}, "formats": {}, "hits": 0, "slow": [], "window_hours": hours}
+    routes_map: dict[str, dict[str, Any]] = {}
+    audiences_map: dict[str, int] = {}
+    formats_map: dict[str, int] = {}
+    slow_list: list[Any] = []
+    total_hits = 0
 
     def _accumulate(route: str, audience: str, fmt: str, hits: float, total_ms: float, db_ms: float, db_q: float):
+        nonlocal total_hits
         if not hits or route in IGNORED_ROUTES:
             return
         if route.startswith("edw_publisher:mcp-") and audience == "human":
             audience = "other"
-        out["hits"] += int(round(hits))
-        rt = out["routes"].setdefault(route, {"hits": 0, "total_ms": 0.0, "db_ms": 0.0, "db_queries": 0})
-        rt["hits"] += int(round(hits))
+        h_int = int(round(hits))
+        total_hits += h_int
+        rt = routes_map.setdefault(route, {"hits": 0, "total_ms": 0.0, "db_ms": 0.0, "db_queries": 0})
+        rt["hits"] += h_int
         rt["total_ms"] += float(total_ms)
         rt["db_ms"] += float(db_ms)
         rt["db_queries"] += int(round(db_q))
-        out["audiences"][audience] = out["audiences"].get(audience, 0) + int(round(hits))
-        out["formats"][fmt] = out["formats"].get(fmt, 0) + int(round(hits))
+        audiences_map[audience] = audiences_map.get(audience, 0) + h_int
+        formats_map[fmt] = formats_map.get(fmt, 0) + h_int
 
     Rollup = _rollup_model()
     if Rollup is not None:
@@ -598,13 +605,20 @@ def live_snapshot(minutes_hours: int = 24) -> dict:
                 slow_items.append(parsed)
                 if len(slow_items) >= 20:
                     break
-            out["slow"] = slow_items
+            slow_list = slow_items
         except Exception:
             pass
 
-    for rt in out["routes"].values():
+    for rt in routes_map.values():
         rt["total_ms"] = round(rt["total_ms"], 1)
         rt["db_ms"] = round(rt["db_ms"], 1)
         rt["avg_ms"] = round(rt["total_ms"] / rt["hits"], 1) if rt["hits"] else 0.0
         rt["avg_queries"] = round(rt["db_queries"] / rt["hits"], 1) if rt["hits"] else 0.0
-    return out
+    return {
+        "routes": routes_map,
+        "audiences": audiences_map,
+        "formats": formats_map,
+        "hits": total_hits,
+        "slow": slow_list,
+        "window_hours": hours,
+    }

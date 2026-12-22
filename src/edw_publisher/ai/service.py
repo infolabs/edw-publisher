@@ -442,7 +442,9 @@ def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = Tr
         except RuntimeError as exc:
             decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
 
-    accepted = [s["term_id"] for s in decoded.get("terms", ()) if s.get("accepted")]
+    raw_terms = decoded.get("terms")
+    terms_list = raw_terms if isinstance(raw_terms, list) else []
+    accepted = [s["term_id"] for s in terms_list if isinstance(s, dict) and s.get("accepted")]
     layouts = (
         []
         if entity_kind == "layout"
@@ -540,7 +542,9 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
         decoded = {"backend": None, "terms": [], "quality": None, "error": str(exc), "questions": {}}
     finally:
         backends.set_current_entity_id(None)
-    accepted = [s["term_id"] for s in decoded["terms"] if s["accepted"]]
+    ent_terms = decoded.get("terms")
+    ent_terms_list = ent_terms if isinstance(ent_terms, list) else []
+    accepted = [s["term_id"] for s in ent_terms_list if isinstance(s, dict) and s.get("accepted")]
     layouts = (
         []
         if entity_kind == "layout"

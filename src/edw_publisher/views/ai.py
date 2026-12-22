@@ -424,7 +424,7 @@ def report_model_health(request):
     res = registry.record_worker_health(
         version_tag=vtag,
         ok=is_ok,
-        worker_name=worker_name,
+        worker_id=worker_name,
         error=str(body.get("error") or ""),
         warmup_ms=body.get("warmup_ms"),
     )

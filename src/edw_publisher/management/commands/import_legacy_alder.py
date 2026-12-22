@@ -876,18 +876,18 @@ class Command(BaseCommand):
             html_buf: list[str] = []
             buf_refs: list[str] = []
 
-            def _flush_html_buf():
+            def _flush_html_buf(_hbuf=html_buf, _brefs=buf_refs, _pobj=page_obj):
                 nonlocal pos, page_blocks_created
-                if not html_buf:
+                if not _hbuf:
                     return
-                joined = "\n".join(html_buf)
-                html_buf.clear()
-                ref_str = ",".join(buf_refs)[:64]
-                buf_refs.clear()
-                cleaned, _ = _clean_page_builder_html(joined, extract_embeds=False, page_title=page_obj.title)
+                joined = "\n".join(_hbuf)
+                _hbuf.clear()
+                ref_str = ",".join(_brefs)[:64]
+                _brefs.clear()
+                cleaned, _ = _clean_page_builder_html(joined, extract_embeds=False, page_title=_pobj.title)
                 if cleaned:
                     Block.objects.create(
-                        entity_id=page_obj.pk,
+                        entity_id=_pobj.pk,
                         position=pos,
                         block_type="rich_text",
                         data=block_registry.validate("rich_text", {"html": cleaned}),

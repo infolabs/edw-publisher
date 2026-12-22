@@ -14,6 +14,7 @@ from edw.ai.registry import (
     get_desired_artifact,
     inflight_distillation_job,
     invalidate_desired_model_cache,
+    mark_artifact_training,
     maybe_schedule_auto_distillation,
     next_version_tag,
     policy_snapshot,
@@ -22,6 +23,7 @@ from edw.ai.registry import (
     registry_status_snapshot,
     rollback_to_previous,
     schedule_distillation_run,
+    serialize_artifact,
 )
 
 from .. import conf
@@ -118,6 +120,7 @@ __all__ = [
     "get_desired_artifact",
     "inflight_distillation_job",
     "invalidate_desired_model_cache",
+    "mark_artifact_training",
     "maybe_schedule_auto_distillation",
     "next_version_tag",
     "policy_snapshot",
@@ -128,4 +131,5 @@ __all__ = [
     "registry_status_snapshot",
     "rollback_to_previous",
     "schedule_distillation_run",
+    "serialize_artifact",
 ]

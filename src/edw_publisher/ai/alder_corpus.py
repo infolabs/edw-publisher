@@ -154,7 +154,7 @@ def parse_mysql_values(stmt_bytes: bytes) -> Iterator[list[str | None]]:
             buf.append(ch)
 
 
-def open_sql_stream(archive_path: str | Path) -> tuple[BinaryIO, Any]:
+def open_sql_stream(archive_path: str | Path) -> tuple[Any, Any]:
     """Open `.tar.gz`, `.sql.gz`, or `.sql` as a binary line stream (prefers external `tar`/`gzip` if available)."""
     p = Path(archive_path)
     low = p.name.lower()

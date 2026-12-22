@@ -18,6 +18,7 @@ from edw.ai.compiler import (
     ATTR_MARK,
     _is_pure_relation_term,
     _is_scalar_characteristic_key,
+    _preload_children_map,
     _term_attrs,
     build_ancestor_breadcrumbs,
     format_breadcrumb_parts,
@@ -91,10 +92,18 @@ def _term_model():
     return TermModel
 
 
-def _children(term):
+def _children(term, preloaded_map: dict[int, list] | None = None):
     TermModel = _term_model()
+    t_pk = getattr(term, "pk", None)
+    if preloaded_map is not None and t_pk is not None and int(t_pk) in preloaded_map:
+        ext_bit = int(getattr(TermModel.system_flags, "external_tagging_restriction", 1 << 5))
+        return [
+            r
+            for r in preloaded_map[int(t_pk)]
+            if (int(getattr(r, "system_flags", 0) or 0) & ext_bit) == 0 and not _is_pure_relation_term(r)
+        ]
     rows = list(
-        TermModel.objects.filter(parent_id=term.pk, active=True)
+        TermModel.objects.filter(parent_id=t_pk, active=True)
         .exclude(system_flags=TermModel.system_flags.external_tagging_restriction)
         .order_by("lft")
     )
@@ -162,6 +171,8 @@ def compile_questions(
     lt_norm = (layout_target or "publication").strip().lower()
     questions: dict[str, Question] = {}
     slots: dict[str, TermSlot] = {}
+    roots_list = list(roots or [])
+    preloaded_map = _preload_children_map(roots_list)
 
     def _collect_choice_leaves(
         folder,
@@ -174,8 +185,8 @@ def compile_questions(
         leaves_out = []
         deferred_folders = []
         cur_attrs = inherited_attrs | _term_attrs(folder)
-        for ch in _children(folder):
-            sub = _children(ch) if depth_left > 0 else []
+        for ch in _children(folder, preloaded_map=preloaded_map):
+            sub = _children(ch, preloaded_map=preloaded_map) if depth_left > 0 else []
             if sub:
                 ch_rule = int(getattr(ch, "semantic_rule", TermModel.OR_RULE) or TermModel.OR_RULE)
                 if ch_rule == TermModel.AND_RULE or (not parent_is_xor and ch_rule == TermModel.XOR_RULE):
@@ -201,7 +212,7 @@ def compile_questions(
         return [c for _rp, c in pairs]
 
     def add_layout_folder(term):
-        children = _children(term)
+        children = _children(term, preloaded_map=preloaded_map)
         if not children or len(questions) >= budget:
             return
         tslug = (term.slug or "").strip()
@@ -212,13 +223,13 @@ def compile_questions(
             if lt_norm == "page":
                 page_node = next((c for c in children if c.slug in ("page-layout", "page")), None)
                 if page_node is not None:
-                    sub_opts = _children(page_node)
+                    sub_opts = _children(page_node, preloaded_map=preloaded_map)
                     if len(sub_opts) >= 2:
                         opts = sub_opts
             elif lt_norm == "publication":
                 pub_node = next((c for c in children if c.slug in ("publication-layout", "publication")), None)
                 if pub_node is not None:
-                    sub_opts = _children(pub_node)
+                    sub_opts = _children(pub_node, preloaded_map=preloaded_map)
                     if len(sub_opts) >= 2:
                         opts = sub_opts
             if len(opts) >= 2:
@@ -298,7 +309,7 @@ def compile_questions(
         if is_layout:
             add_layout_folder(term)
             return
-        children = _children(term)
+        children = _children(term, preloaded_map=preloaded_map)
         if not children or len(questions) >= budget:
             return
         cur_anc = anc_names + (str(term.name),)
@@ -363,7 +374,7 @@ def compile_questions(
         for child in children:
             if len(questions) >= budget:
                 break
-            grand = _children(child) if depth < 6 else []
+            grand = _children(child, preloaded_map=preloaded_map) if depth < 6 else []
             if grand:
                 add_folder(child, depth + 1, cur_anc, cur_attrs)
                 continue
