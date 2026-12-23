@@ -192,6 +192,16 @@ edw-ai-worker \
   --poll-seconds 0.7
 ```
 
+### 4. Developer Toolchain & Static Quality Gate (Astral `uv` + `Ruff` + `ty`)
+
+`pyproject.toml` provides a PEP 735 `[dependency-groups]` `dev` group alongside `ruff.toml` and zonal `ty.toml` (covering `mcp_ext.py`, `knowledge/`, `ai/`, `blocks/`, `forms_builder/`, `syndication/`, `geo/`, `views/`, `admin/`, and `models/`):
+
+```bash
+uv sync --group dev
+uvx ruff check --no-cache .
+uv run ty check
+```
+
 ---
 
 ## Documentation Guides

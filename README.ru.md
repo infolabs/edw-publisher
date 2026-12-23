@@ -192,6 +192,16 @@ edw-ai-worker \
   --poll-seconds 0.7
 ```
 
+### 4. Инструментарий разработки и статический контроль качества (Astral `uv` + `Ruff` + `ty`)
+
+В `pyproject.toml` настроена группа разработки PEP 735 `[dependency-groups]` `dev`, работающая в связке с `ruff.toml` и зональной конфигурацией `ty.toml` (охватывающей `mcp_ext.py`, `knowledge/`, `ai/`, `blocks/`, `forms_builder/`, `syndication/`, `geo/`, `views/`, `admin/` и `models/`):
+
+```bash
+uv sync --group dev
+uvx ruff check --no-cache .
+uv run ty check
+```
+
 ---
 
 ## Навигация по документации

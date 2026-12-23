@@ -18,8 +18,9 @@
   - `django-fsm-2 >= 4.0`, `django-filer >= 3.3`, `easy-thumbnails >= 2.10`, `nh3 >= 0.2.18`, `Pillow >= 10.4`
 
 ```bash
-pip install git+https://github.com/infolabs/django-edw.git
-pip install git+https://github.com/infolabs/edw-publisher.git
+# Using Astral uv (recommended) or standard pip:
+uv pip install git+https://github.com/infolabs/django-edw.git
+uv pip install git+https://github.com/infolabs/edw-publisher.git
 ```
 
 *(Optional extras: `pip install "django-edw[onnx]"` / `"edw-publisher[onnx]"` for local in-process System-One ONNX inference in `edw.ai`, `"edw-publisher[rag]"` for `edw_publisher.knowledge` ONNX dense embeddings (`numpy`, `onnxruntime`, `tokenizers`), or `"edw-publisher[visual]"` for `publisher_visual_snapshot` headless Chromium QA.)*
@@ -350,3 +351,15 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
   ```bash
   python manage.py publisher_telemetry_rollup
   ```
+
+---
+
+## 8. Developer Toolchain & Static Verification (Astral `uv` + `Ruff` + `ty`)
+
+For local development and CI checks on `edw-publisher`, use Astral `uv` with the PEP 735 `[dependency-groups]` `dev` profile (`ruff.toml` + zonal `ty.toml`):
+
+```bash
+uv sync --group dev
+uvx ruff check --no-cache .
+uv run ty check
+```

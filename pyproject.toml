@@ -61,6 +61,17 @@ rag = ["numpy>=2.0", "onnxruntime>=1.20", "tokenizers>=0.20"]
 visual = ["playwright>=1.48"]
 test = ["pytest>=8", "pytest-django>=4.9"]
 
+[dependency-groups]
+# PEP 735 developer & static-analysis toolchain for Astral uv / Ruff / ty (excluded from runtime wheel metadata).
+dev = [
+    "ruff>=0.9",
+    "ty>=0.0.1a0",
+    "django-stubs>=6.0",
+    "djangorestframework-stubs>=3.15",
+    "pytest>=8",
+    "pytest-django>=4.9",
+]
+
 [project.scripts]
 edw-publisher-ai-worker = "edw.ai.pull_worker:main"
 edw-publisher-distill-trainer = "edw.ai.distill_trainer:main"
