@@ -130,6 +130,68 @@ def _publisher_edw_ai_settings_provider() -> tuple[dict[str, Any], dict[str, Any
     return defaults, explicit
 
 
+def _publisher_edw_knowledge_settings_provider() -> tuple[dict[str, Any], dict[str, Any]]:
+    from django.apps import apps
+
+    from . import conf
+
+    if not apps.is_installed("edw_publisher") and not getattr(settings, "EDW_PUBLISHER", None):
+        return {}, {}
+
+    kb_cfg = dict(conf.knowledge() or {})
+    mode = str(kb_cfg.get("mode") or "auto").strip().lower()
+    public_ui = bool(kb_cfg.get("public_ui", True))
+
+    settings_model_name = conf.get("SITE_SETTINGS_MODEL")
+    if settings_model_name:
+        try:
+            SettingsModel = apps.get_model(settings_model_name)
+            row = SettingsModel.objects.order_by("id").first()
+            if row is not None:
+                if hasattr(row, "knowledge_mode") and row.knowledge_mode:
+                    mode = str(row.knowledge_mode).strip().lower()
+                if hasattr(row, "knowledge_search_enabled"):
+                    public_ui = public_ui and bool(row.knowledge_search_enabled)
+        except Exception:
+            pass
+
+    indexed_models = [
+        (kind, conf.get(key))
+        for kind, key in (("page", "PAGE_MODEL"), ("publication", "PUBLICATION_MODEL"), ("person", "PERSON_MODEL"))
+        if conf.get(key)
+    ]
+
+    defaults: dict[str, Any] = {
+        **kb_cfg,
+        "enabled": bool(kb_cfg.get("enabled", False)),
+        "chunk_model": conf.get("KNOWLEDGE_CHUNK_MODEL"),
+        "mode": mode,
+        "public_ui": public_ui,
+        "indexed_entity_models": indexed_models,
+        "chunk_builder": "edw_publisher.knowledge.chunker.build_entity_chunks",
+        "visibility_filter": "edw_publisher.knowledge.retriever.publisher_live_visibility_filter",
+        "section_meta": (
+            ("page", "Решения и страницы портала", "fa-cubes"),
+            ("person", "Команда, компетенции и свидетельства (CV)", "fa-id-card-o"),
+            ("publication", "Публикации и кейсы", "fa-newspaper-o"),
+        ),
+    }
+
+    raw_pub = getattr(settings, "EDW_PUBLISHER", None) or {}
+    explicit: dict[str, Any] = {}
+    if isinstance(raw_pub, dict):
+        if "KNOWLEDGE_CHUNK_MODEL" in raw_pub:
+            explicit["chunk_model"] = raw_pub["KNOWLEDGE_CHUNK_MODEL"]
+        raw_kb = raw_pub.get("KNOWLEDGE")
+        if isinstance(raw_kb, dict):
+            for k, v in raw_kb.items():
+                explicit[k] = v
+            explicit["mode"] = mode
+            explicit["public_ui"] = public_ui
+
+    return defaults, explicit
+
+
 class EdwPublisherConfig(AppConfig):
     """Package app: templates, template tags, views, commands."""
 
@@ -140,10 +202,12 @@ class EdwPublisherConfig(AppConfig):
 
     def ready(self) -> None:
         from edw.ai import conf as edw_ai_conf
+        from edw.knowledge import conf as edw_kb_conf
 
         from .ai import registry as pub_registry
         from .knowledge import signals as knowledge_signals
 
         pub_registry.register_publisher_gate_profile()
         edw_ai_conf.register_domain_settings_provider(_publisher_edw_ai_settings_provider)
+        edw_kb_conf.register_domain_settings_provider(_publisher_edw_knowledge_settings_provider)
         knowledge_signals.connect_knowledge_signals()

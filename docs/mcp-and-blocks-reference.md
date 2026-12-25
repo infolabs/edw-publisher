@@ -1,4 +1,4 @@
-# `edw-publisher` (`0.5.0`) Reference: 24 `ContentBlock` Schemas & 34 `publisher_*` (+ 14 Core `edw_*`) MCP Tools
+# `edw-publisher` (`0.5.0`) Reference: 24 `ContentBlock` Schemas & 34 `publisher_*` (+ 16 Core `edw_*`) MCP Tools
 
 **[← Back to README](../README.md)** · **[Русский обзор (README.ru.md)](../README.ru.md)** · **[Installation Guide](../INSTALL.md)**
 
@@ -43,7 +43,7 @@ Custom project block types can be added at startup via `edw_publisher.blocks.reg
 
 ## 2. Governed MCP Tools (`EDW_MCP_EXTENSIONS=edw_publisher.mcp_ext`)
 
-When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **34 editorial `publisher_*` tools**, **4 MCP resources** (`ui://edw-publisher/studio.html`, `publisher://design-system/catalog`, `publisher://skills/edw-webmaster`, `publisher://prompts/catalog`), **5 native `MCP Prompts`**, and automatic **`initialize.instructions`** system-prompt guidance alongside the **14 canonical core `edw_*` tools** (7 analytical read tools + 4 managed CRUD tools + 3 System-One `edw_s1_*` tools — **`48` tools** & `5` resources total with `ui://edw-mcp/analytics.html`). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
+When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **34 editorial `publisher_*` tools**, **4 MCP resources** (`ui://edw-publisher/studio.html`, `publisher://design-system/catalog`, `publisher://skills/edw-webmaster`, `publisher://prompts/catalog`), **5 native `MCP Prompts`**, and automatic **`initialize.instructions`** system-prompt guidance alongside the **16 canonical core `edw_*` tools** (7 analytical read tools + 4 managed CRUD tools + 3 System-One `edw_s1_*` tools + 2 Hybrid RAG `edw_knowledge_*` tools — **`50` tools** & `5` resources total with `ui://edw-mcp/analytics.html`). Every response includes `telemetry.tokens_saved` ("Graft for EDW" context-compression telemetry).
 
 | # | MCP Tool Name | Category | Governance & Behavior |
 |---|---|---|---|
@@ -82,15 +82,17 @@ When loaded into `edw-mcp`, `edw_publisher.mcp_ext` registers **34 editorial `pu
 | 33 | `publisher_semantic_gardener` | Graph Gardener (Stage 3) | Audits unlinked plain-text mentions of live `Person` / `Page` / `Publication` entities, stale `data-entity-ref` attributes, cross-page numeric/fact drift, dense-vector semantic cross-link candidates (`include_vector_links=true` via `edw_publisher.knowledge`), and optional `S1` missing high-confidence `Term` facets (`include_s1_facets=true`); injects `<a data-entity-ref='ID'>` links (`apply=true`) or enriches missing facets (`apply_facets=true`) governed by `ContentRevision`. |
 | 34 | `publisher_knowledge_search` | Hybrid RAG (`v0.2.1`) | Ontology-grounded Hybrid RAG search over `edw_publisher.knowledge` (`PostgreSQL 16 FTS + pg_trgm` with strict word-boundary acronym matching + local `Qwen3-Embedding-0.6B-ONNX` INT8 / `light` ONNX + `Reciprocal Rank Fusion` + two-stage `>= 55%` adaptive relevance cutoff): retrieves entity-grouped `documents` & `sections`, top-K `ContentBlock` chunks (`entity_id`, `block_id`, `heading_path`, `url`, `snippet`, `key_facts`), `pagination`, and an extractive GEO Answer Capsule in ~300–500 tokens, supporting `entity_kinds`, `term_ids`, `year`, `page`, `include_drafts`, `action='status'`, and `action='reindex'`. |
 
-### Canonical Core `edw.ai` System-One Tools in `edw-mcp` (`v0.5.0+`)
+### Canonical Core `edw.ai` System-One & `edw.knowledge` Hybrid RAG Tools in `edw-mcp` (`v0.5.0+`)
 
-In `edw-publisher 0.5.0`, the universal System-One co-processor, ONNX Model Registry, and Gold dataset export tools live canonically in core `django-edw` (`edw_mcp`) without duplicate `publisher_*` aliases (bringing core `edw_*` from `11` to `14` tools):
+In `edw-publisher 0.5.0`, the universal System-One co-processor, ONNX Model Registry, Gold dataset export, and generic Hybrid RAG knowledge tools live canonically in core `django-edw` (`edw_mcp`) (bringing core `edw_*` from `11` to `16` tools, while `publisher_knowledge_search` remains available for editorial draft/reindex workflows):
 
 | Core `edw_*` Tool | Category | Governance & Behavior |
 |---|---|---|
 | `edw_s1_classify` | Core `edw.ai` Co-Processor | Universal & batch (`<= 25` `items`) local System-One co-processor across any `Entity` (`Page`, `Person`, `Publication`, clinical cases) or raw text snippets: supports `flat`, `cascade` (MPTT beam traversal), and `hybrid_rerank` modes, 4-way assertion polarity, open-world `noul`, `custom_questions` (`choice` / `noul` / `score`), optional `apply=true`, and empty `Term.description` ontology hints. |
 | `edw_manage_s1_models` | Core `edw.ai` Registry | Manages the versioned System-One (`Laya`) ONNX Model Registry (`AIModelArtifact`) and Continuous Active-Learning Distillation Loop: inspects live `edw-ai-worker` ONNX version, unconsumed Gold trace cursor (`+N / threshold`), and `GateProfile` (`publisher_full`, `clinical_mdm`, `taxonomy_core`) metrics (`action='status' \| 'list'`), enqueues background GPU distillation (`action='trigger_train'`), or executes `< 1 s` Double-Buffered Hot-Swap (`action='activate'`) and instant rollback (`action='rollback'`). |
 | `edw_export_s1_dataset` | Core `edw.ai` Distillation | Exports Zero-PII multi-contour `AIDecisionTrace` records (`publication`, `person`, `layout`, `form_triage`, clinical reviews), `choice_multi` soft distributions, hard negatives, Shadow Agreement stats, and `max_gold_trace_id` cursors in JSONL-ready format. |
+| `edw_knowledge_search` | Core `edw.knowledge` Hybrid RAG | Ontology-grounded Hybrid RAG search (`PostgreSQL 16 FTS` + L2-normalized `ONNX float16` embeddings + `Anchored RRF`) across `edw.knowledge` chunks with `data_mart`, `terms`, boolean `NOT` `exclude_terms`, `kinds`, `scopes`, `year`, `exclude_negated` polarity filtering, pagination, and extractive `answer_capsule`. |
+| `edw_knowledge_status` | Core `edw.knowledge` Diagnostics | Inspects indexed chunk/entity counts (`by_kind`, `by_scope`), `float16` vector coverage `%`, active ONNX embedding model/dimension, and HTTP / `pull_worker` embedder status (`fresh`). |
 
 ### Role-Scoped MCP Tool Profiles (`EDW_MCP_PROFILE`)
 
@@ -98,10 +100,10 @@ Set `EDW_MCP_PROFILE` (or `--profile`) on `python -m edw_mcp.server` to trim inp
 
 | Profile | Exposed Tools | Intended Persona |
 |---|---|---|
-| `full` *(default)* | **`48`** (`14 edw_*` + `34 publisher_*`) | Senior AI webmaster / full-stack portal administrator |
-| `webmaster` | **`40`** (`7 edw_*` + `33 publisher_*`) | Page Studio, layout, media, navigation, RAG, S1 registry & SEO/GEO specialist |
-| `journalist` | **`16`** (`2 edw_*` + `14 publisher_*`) | Newsroom reporter / copywriter bot (`~70%` fewer schema tokens) |
-| `analyst` | **`18`** (`10 edw_*` + `8 publisher_*`, **strict read-only**) | Editorial BI, cohort analytics, Hybrid RAG, S1 co-processor/registry status, GEO & portal health auditor |
+| `full` *(default)* | **`50`** (`16 edw_*` + `34 publisher_*`) | Senior AI webmaster / full-stack portal administrator |
+| `webmaster` | **`42`** (`9 edw_*` + `33 publisher_*`) | Page Studio, layout, media, navigation, RAG, S1 registry & SEO/GEO specialist |
+| `journalist` | **`17`** (`3 edw_*` + `14 publisher_*`) | Newsroom reporter / copywriter bot (`~70%` fewer schema tokens) |
+| `analyst` | **`20`** (`12 edw_*` + `8 publisher_*`, **strict read-only**) | Editorial BI, cohort analytics, Hybrid RAG, S1 co-processor/registry status, GEO & portal health auditor |
 
 Every detail, upsert, block-surgery, and `publisher_preflight_check` response also includes a deterministic **`public_reachability`** diagnostic block (`is_publicly_reachable`, `anonymous_http_status: 200 | 404`, `reasons`, `has_pending_staged_revision`, `directory_visible`, and `recommended_share_url`) so AI agents never hand an unpublished `404` URL to human reviewers without explanation.
 

@@ -317,7 +317,7 @@ Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_
 }
 ```
 
-Set `EDW_MCP_PROFILE` to `full` (`48` tools: `14 edw_*` + `34 publisher_*`), `webmaster` (`40` tools), `journalist` (`16` tools), or `analyst` (`18` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
+Set `EDW_MCP_PROFILE` to `full` (`50` tools: `16 edw_*` + `34 publisher_*`), `webmaster` (`42` tools), `journalist` (`17` tools), or `analyst` (`20` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
 
 By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and `publisher_transition_state` to keep AI-authored edits in `draft` / `on_editing` / `on_approval` states until a human editor approves them, unless `SiteSettings.mcp_publish_policy` is switched to `allow_publish` in Django Admin.
 
@@ -333,7 +333,7 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
     --hf-repo EagerBeager/laya-edw-s1 \
     --poll-seconds 0.7
   ```
-- **Optional Knowledge Embedding Daemon & Index Builder (`v0.2.1+`)** (shares one quantized ONNX embedding model across all Gunicorn workers in `~550–880 MiB` RAM):
+- **Optional Knowledge Embedding Daemon & Index Builder (`v0.2.1+`, backed by core `edw.knowledge`)** (shares one ONNX embedding model across all Gunicorn workers via `edw-publisher-knowledge-serve` / `python -m edw.knowledge.serve`, or pass `--embed-model-dir /var/lib/models/Qwen3-Embedding-0.6B-ONNX` directly to `edw-ai-worker` for zero-inbound-port pull embedding):
   ```bash
   edw-publisher-knowledge-serve \
     --host 127.0.0.1 --port 8915 \

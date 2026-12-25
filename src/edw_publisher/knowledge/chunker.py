@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from edw.knowledge.chunker import ChunkSpec
+
 from ..blocks import registry as block_registry
 
 _HEADING_SPLIT_RE = re.compile(r"<h([2-4])\b[^>]*>(.*?)</h\1>", re.I | re.S)
@@ -31,23 +33,6 @@ _SYSTEM_TERM_PREFIXES = (
     "publication_wrapper",
     "system-flags",
 )
-
-
-@dataclass
-class ChunkSpec:
-    entity_id: int
-    entity_kind: str
-    block_id: int | None
-    block_type: str
-    chunk_index: int
-    title: str
-    heading_path: str
-    url: str
-    published_year: int | None
-    term_ids: list[int] = field(default_factory=list)
-    key_facts: list[str] = field(default_factory=list)
-    content: str = ""
-    content_hash: str = ""
 
 
 def strip_html_clean(raw: str) -> str:
