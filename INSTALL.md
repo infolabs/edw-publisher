@@ -345,6 +345,10 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
 
   python manage.py rebuild_knowledge_index
   ```
+- **Bootstrapping Zero-PII `S1` Distillation Datasets from Migrated Editorial Archives** (auto-discovers semantic `Term` axes, filters out calendar/system facets like `added-year/month/day`, enriches prompt criteria from matching `Page` descriptions, and optionally seeds idempotent `AIDecisionTrace` Gold records):
+  ```bash
+  python manage.py bootstrap_s1_corpus --output /tmp/portal_s1_corpus.jsonl --seed-traces
+  ```
 - **Transactional Social Crossposting Outbox (`VK / MAX`)**:
   ```bash
   python manage.py sync_crosspost --limit 25

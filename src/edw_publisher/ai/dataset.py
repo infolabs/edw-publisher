@@ -677,3 +677,508 @@ def export_training_dataset(
         "records": records,
         "jsonl": jsonl,
     }
+
+
+SYSTEM_EXCLUDED_TAG_SLUGS: frozenset[str] = frozenset({
+    "entity",
+    "added-year",
+    "added-month",
+    "added-day",
+    "view-layout",
+    "content-shape",
+    "shape-length",
+    "shape-features",
+    "gradient",
+    "emocionalnaya-okraska",
+    "person-group",
+    "person-competency",
+    "bannery",
+    "custom-logo",
+    "instagram",
+    "state",
+    "publication_wrapper",
+    "person_wrapper",
+    "poll_wrapper",
+    "selectionmaster",
+})
+
+
+def _is_excluded_system_term_slug(slug: str) -> bool:
+    s = (slug or "").strip().lower()
+    if not s or s in SYSTEM_EXCLUDED_TAG_SLUGS:
+        return True
+    if s.startswith(("added-year", "added-month", "added-day", "gradient-", "shape-")):
+        return True
+    return False
+
+
+def discover_semantic_publication_roots(root_refs: list[str] | None = None) -> list[Any]:
+    """Resolve semantic `Term` roots for `Publication` training, filtering out calendar/system facets."""
+    from edw.models.term import TermModel
+
+    Pub = _model("PUBLICATION_MODEL")
+    explicit = [r.strip() for r in (root_refs or []) if str(r).strip()]
+    if explicit:
+        return [
+            t
+            for t in compiler.resolve_roots(explicit, entity_kind="publication")
+            if not _is_excluded_system_term_slug(t.slug)
+        ]
+
+    configured = [r.strip() for r in (conf.ai("tag_roots") or []) if str(r).strip()]
+    if configured:
+        return [
+            t
+            for t in compiler.resolve_roots(configured, entity_kind="publication")
+            if not _is_excluded_system_term_slug(t.slug)
+        ]
+
+    discovered: list[Any] = []
+    seen_ids: set[int] = set()
+    top_roots = list(TermModel.objects.filter(parent__isnull=True, active=True).order_by("id"))
+    for root in top_roots:
+        if _is_excluded_system_term_slug(root.slug):
+            continue
+        children = [
+            c
+            for c in TermModel.objects.filter(parent_id=root.pk, active=True).order_by("lft")
+            if not _is_excluded_system_term_slug(c.slug)
+        ]
+        if not children:
+            continue
+        # If a container root (such as `publication-genre`) holds mixed technical nodes alongside clean
+        # semantic sub-folders (such as `zhanr`), unwrap directly to the clean sub-folders.
+        raw_children_count = TermModel.objects.filter(parent_id=root.pk, active=True).count()
+        if raw_children_count > len(children) and all(
+            TermModel.objects.filter(parent_id=c.pk, active=True).exists() for c in children
+        ):
+            candidates = children
+        else:
+            candidates = [root]
+
+        for cand in candidates:
+            if cand.pk in seen_ids or _is_excluded_system_term_slug(cand.slug):
+                continue
+            if Pub is not None:
+                desc_ids = list(cand.get_descendants(include_self=True).values_list("id", flat=True))
+                distinct_active_children = 0
+                for ch in TermModel.objects.filter(parent_id=cand.pk, active=True):
+                    if _is_excluded_system_term_slug(ch.slug):
+                        continue
+                    ch_tree_ids = list(ch.get_descendants(include_self=True).values_list("id", flat=True))
+                    if Pub.objects.filter(status="published", active=True, terms__id__in=ch_tree_ids).exists():
+                        distinct_active_children += 1
+                # Require at least 2 populated options on XOR folders, or >=1 populated branch on OR folders
+                min_populated = 2 if cand.semantic_rule == TermModel.XOR_RULE else 1
+                if distinct_active_children < min_populated:
+                    continue
+                if not Pub.objects.filter(status="published", active=True, terms__id__in=desc_ids).exists():
+                    continue
+            seen_ids.add(cand.pk)
+            discovered.append(cand)
+    return discovered
+
+
+def _build_page_description_lookup() -> tuple[dict[str, str], dict[str, str]]:
+    """Return `(by_slug, by_lower_title)` concise section descriptions from `Page` without mutating DB."""
+    Page = _model("PAGE_MODEL")
+    by_slug: dict[str, str] = {}
+    by_title: dict[str, str] = {}
+    if Page is None:
+        return by_slug, by_title
+    for pg in Page.objects.filter(active=True):
+        raw = (
+            getattr(pg, "geo_summary", "")
+            or getattr(pg, "lead", "")
+            or getattr(pg, "meta_description", "")
+            or ""
+        ).strip()
+        if not raw:
+            continue
+        clean = " ".join(raw.split())
+        if len(clean) > 160:
+            clean = clean[:157].rsplit(" ", 1)[0].rstrip(".,;:")
+        s = (getattr(pg, "slug", "") or "").strip().lower()
+        t = (getattr(pg, "title", "") or "").strip().lower()
+        if s and s not in by_slug:
+            by_slug[s] = clean
+        if t and t not in by_title:
+            by_title[t] = clean
+    return by_slug, by_title
+
+
+def export_published_corpus_dataset(
+    *,
+    root_refs: list[str] | None = None,
+    limit: int = 2000,
+    max_neg_noul_per_doc: int = 4,
+    include_top_rubric_choice: bool = True,
+    track: str = "editorial_full",
+    entity_id_offset: int = 0,
+    seed_traces: bool = False,
+) -> dict[str, Any]:
+    """Bootstrap a Zero-PII System-One training dataset directly from already-published `Publication` archives.
+
+    Designed for newly deployed or migrated `edw-publisher` portals where human editors already
+    curated `Publication.terms` and `section_path`, before `AIDecisionTrace` accumulates interactive logs:
+    1. Auto-discovers semantic `Term` axes while excluding calendar/system facets (`added-year/month/day`,
+       `entity`, `view-layout`, `content-shape`, `gradient`, `emocionalnaya-okraska`, `bannery`, etc.);
+    2. Enriches empty `Term.description` prompts in-memory from matching `Page` section descriptions
+       (`slug` or `title` match) without mutating the portal database;
+    3. Emits `XOR` `choice` targets, top-level `OR` rubric `choice` targets, and sibling-prioritized
+       balanced `noul` targets (`all positives + <= max_neg_noul_per_doc negatives`) with strict Zero-PII scrubbing;
+    4. Optionally seeds idempotent `AIDecisionTrace` Gold rows when `seed_traces=True`.
+    """
+    import hashlib
+    from django.utils import timezone
+    from edw.models.term import TermModel
+
+    Pub = _model("PUBLICATION_MODEL")
+    Trace = _model("AI_TRACE_MODEL")
+    if Pub is None:
+        return {"summary": {"exported_records": 0, "roots": []}, "records": [], "jsonl": ""}
+
+    roots = discover_semantic_publication_roots(root_refs)
+    if not roots:
+        return {"summary": {"exported_records": 0, "roots": []}, "records": [], "jsonl": ""}
+
+    by_slug_desc, by_title_desc = _build_page_description_lookup()
+
+    def _term_rich_desc(term_obj: Any) -> str:
+        own = (getattr(term_obj, "description", "") or "").strip()
+        if own:
+            return own
+        s = (getattr(term_obj, "slug", "") or "").strip().lower()
+        n = (getattr(term_obj, "name", "") or "").strip().lower()
+        return by_slug_desc.get(s) or by_title_desc.get(n) or ""
+
+    # Preload semantic term hierarchy maps
+    all_sem_terms: dict[int, Any] = {}
+    parent_of: dict[int, int | None] = {}
+    slug_to_tids: dict[str, list[int]] = {}
+    root_ids = [int(r.pk) for r in roots]
+    for r in roots:
+        for t in r.get_descendants(include_self=True).filter(active=True):
+            if _is_excluded_system_term_slug(t.slug):
+                continue
+            tid = int(t.pk)
+            all_sem_terms[tid] = t
+            parent_of[tid] = int(t.parent_id) if t.parent_id else None
+            ts = (t.slug or "").strip().lower()
+            if ts:
+                slug_to_tids.setdefault(ts, []).append(tid)
+
+    # Compile standard runtime questions & enrich prompt descriptions in-memory from Page descriptions
+    q_objs, slots = compiler.compile_questions(roots, with_quality=False, entity_kind="publication")
+    base_questions: dict[str, dict[str, Any]] = {}
+    slot_parent_folder: dict[str, int | None] = {}
+    for qkey, qobj in q_objs.items():
+        q_dict = qobj.as_payload()
+        slot = slots.get(qkey)
+        if slot is not None:
+            if slot.kind in ("choice", "choice_multi") and isinstance(q_dict.get("criteria"), dict):
+                new_crit: dict[str, str] = {}
+                for opt_k, old_desc in q_dict["criteria"].items():
+                    tid = slot.term_ids.get(opt_k)
+                    t_obj = all_sem_terms.get(tid) if tid else None
+                    extra = _term_rich_desc(t_obj) if t_obj is not None else ""
+                    if extra and extra not in old_desc:
+                        new_crit[opt_k] = f"{old_desc}. {extra}" if not old_desc.endswith(".") else f"{old_desc} {extra}"
+                    else:
+                        new_crit[opt_k] = old_desc
+                q_dict["criteria"] = new_crit
+            elif slot.kind == "noul":
+                tid = slot.term_ids.get("yes")
+                t_obj = all_sem_terms.get(tid) if tid else None
+                slot_parent_folder[qkey] = parent_of.get(tid) if tid else None
+                if t_obj is not None and not (t_obj.description or "").strip():
+                    extra = _term_rich_desc(t_obj)
+                    if extra:
+                        old_inst = str(q_dict.get("instructions") or "")
+                        needle = f"«{t_obj.name}»"
+                        if needle in old_inst:
+                            q_dict["instructions"] = old_inst.replace(needle, f"«{t_obj.name}. {extra}»", 1)
+        base_questions[qkey] = q_dict
+
+    # Build optional top-level rubric `choice` descriptors for multi-branch OR roots (e.g. `publication-subject`, `microrubric`)
+    or_rubric_choices: list[dict[str, Any]] = []
+    if include_top_rubric_choice:
+        for r in roots:
+            if r.semantic_rule != TermModel.OR_RULE:
+                continue
+            top_branches = [
+                ch
+                for ch in TermModel.objects.filter(parent_id=r.pk, active=True).order_by("lft")
+                if not _is_excluded_system_term_slug(ch.slug)
+            ]
+            if len(top_branches) < 3:
+                continue
+            branch_map: list[tuple[str, Any, set[int]]] = []
+            crit_map: dict[str, str] = {}
+            for ch in top_branches:
+                opt_k = ch.slug or f"t{ch.pk}"
+                subtree_ids = {
+                    int(x)
+                    for x in ch.get_descendants(include_self=True).filter(active=True).values_list("id", flat=True)
+                    if int(x) in all_sem_terms
+                }
+                desc_txt = _term_rich_desc(ch)
+                crit_map[opt_k] = f"{ch.name}: {desc_txt}" if desc_txt else ch.name
+                branch_map.append((opt_k, ch, subtree_ids))
+            is_micro = "микро" in (r.name or "").lower() or "micro" in (r.slug or "").lower()
+            prompt_txt = (
+                f"К какому специальному редакционному формату («{r.name}») относится материал?"
+                if is_micro
+                else f"К какой основной тематической рубрике («{r.name}») относится публикация?"
+            )
+            or_rubric_choices.append(
+                {
+                    "qkey": f"rubric_choice_{r.pk}",
+                    "question": {"type": "choice", "instructions": prompt_txt, "criteria": crit_map},
+                    "branches": branch_map,
+                }
+            )
+
+    pubs = list(
+        Pub.objects.filter(status="published", active=True)
+        .prefetch_related("terms")
+        .order_by("id")[: max(1, int(limit))]
+    )
+    pub_ids = [int(p.pk) for p in pubs]
+    bmap = load_blocks(pub_ids, live_only=False) if pub_ids else {}
+    tver = compiler.tree_version(root_ids)
+
+    records: list[dict[str, Any]] = []
+    seeded_traces = 0
+    total_q_items = 0
+
+    for pub in pubs:
+        raw_tids = {int(t.pk) for t in pub.terms.all() if int(t.pk) in all_sem_terms}
+        # Include section_path slug hits when editors routed an article via section tree
+        sec_path = str(getattr(pub, "section_path", "") or "").strip("/")
+        if sec_path:
+            for seg in sec_path.split("/"):
+                seg_clean = seg.strip().lower()
+                for mapped_tid in slug_to_tids.get(seg_clean, ()):
+                    raw_tids.add(mapped_tid)
+
+        if not raw_tids:
+            continue
+
+        # Expand upward to semantic ancestors for folder/branch matching while preserving exact set for leaf nouls
+        expanded_tids = set(raw_tids)
+        for tid in list(raw_tids):
+            cur = parent_of.get(tid)
+            while cur is not None and cur in all_sem_terms:
+                expanded_tids.add(cur)
+                cur = parent_of.get(cur)
+
+        blocks = bmap.get(int(pub.pk), [])
+        state = _scrub_state_pii(service.build_state(pub, blocks))
+        if not (state.get("title") or state.get("text") or state.get("lead")):
+            continue
+
+        q_out: dict[str, dict[str, Any]] = {}
+        q_targets: dict[str, dict[str, Any]] = {}
+        positives: list[dict[str, Any]] = []
+
+        # 1. Standard XOR `choice` & `choice_multi` slots
+        noul_pos_keys: list[str] = []
+        noul_neg_keys: list[str] = []
+        active_parent_folders: set[int] = set()
+
+        for qkey, slot in slots.items():
+            if slot.kind == "choice":
+                opts = list(slot.term_ids.keys())
+                if len(opts) < 2:
+                    continue
+                matched_opt = next((ok for ok in opts if slot.term_ids[ok] in expanded_tids), None)
+                if matched_opt is None:
+                    continue
+                w_idx = opts.index(matched_opt)
+                rem = 0.04 / max(1, len(opts) - 1)
+                q_out[qkey] = base_questions[qkey]
+                q_targets[qkey] = {
+                    "type": "choice",
+                    "options": opts,
+                    "target": [round(0.96 if i == w_idx else rem, 5) for i in range(len(opts))],
+                    "label": int(w_idx),
+                    "weight": 1.5,
+                }
+                tid = slot.term_ids[matched_opt]
+                positives.append({
+                    "question": qkey,
+                    "kind": "choice",
+                    "option": matched_opt,
+                    "term_id": tid,
+                    "slug": (slot.slugs or {}).get(tid, matched_opt),
+                    "soft_prob": 0.96,
+                })
+            elif slot.kind == "noul":
+                tid = slot.term_ids["yes"]
+                # Positive if this exact term (or one of its descendants) is assigned to the article
+                is_pos = tid in expanded_tids
+                if is_pos:
+                    noul_pos_keys.append(qkey)
+                    pf = slot_parent_folder.get(qkey)
+                    if pf is not None:
+                        active_parent_folders.add(pf)
+                else:
+                    noul_neg_keys.append(qkey)
+
+        # 2. Top-level OR rubric / microrubric `choice` questions
+        for rc in or_rubric_choices:
+            rc_key = rc["qkey"]
+            branches = rc["branches"]
+            opts = [b[0] for b in branches]
+            hit_indices = [idx for idx, (_ok, _ch, sub_ids) in enumerate(branches) if expanded_tids & sub_ids]
+            if not hit_indices:
+                continue
+            n_opts = len(opts)
+            if len(hit_indices) == 1:
+                w_idx = hit_indices[0]
+                rem = 0.04 / max(1, n_opts - 1)
+                q_out[rc_key] = rc["question"]
+                q_targets[rc_key] = {
+                    "type": "choice",
+                    "options": opts,
+                    "target": [round(0.96 if i == w_idx else rem, 5) for i in range(n_opts)],
+                    "label": int(w_idx),
+                    "weight": 1.65,
+                }
+                ch_obj = branches[w_idx][1]
+                positives.append({
+                    "question": rc_key,
+                    "kind": "choice",
+                    "option": opts[w_idx],
+                    "term_id": int(ch_obj.pk),
+                    "slug": ch_obj.slug,
+                    "soft_prob": 0.96,
+                })
+            else:
+                k_sel = len(hit_indices)
+                pos_mass = (1.0 / n_opts) if k_sel >= n_opts else (0.94 / k_sel)
+                neg_mass = 0.0 if k_sel >= n_opts else (0.06 / max(1, n_opts - k_sel))
+                raw_d = [max(1e-4, pos_mass if i in hit_indices else neg_mass) for i in range(n_opts)]
+                ns = sum(raw_d) or 1.0
+                dist = [round(v / ns, 5) for v in raw_d]
+                q_out[rc_key] = rc["question"]
+                q_targets[rc_key] = {
+                    "type": "choice",
+                    "multi_hot": True,
+                    "gold_labels": hit_indices,
+                    "allow_empty": False,
+                    "options": opts,
+                    "target": dist,
+                    "label": int(hit_indices[0]),
+                    "weight": 1.55,
+                }
+
+        # 3. Balanced `noul` questions: all positives + sibling-prioritized deterministic negatives
+        for qkey in noul_pos_keys:
+            slot = slots[qkey]
+            tid = slot.term_ids["yes"]
+            q_out[qkey] = base_questions[qkey]
+            q_targets[qkey] = {
+                "type": "noul",
+                "target": [0.02, 0.98],
+                "label": 1,
+                "weight": 1.45,
+            }
+            positives.append({
+                "question": qkey,
+                "kind": "noul",
+                "term_id": tid,
+                "slug": (slot.slugs or {}).get(tid, ""),
+                "soft_prob": 0.98,
+            })
+
+        neg_cap = max(0, int(max_neg_noul_per_doc))
+        if neg_cap > 0 and noul_neg_keys:
+            # Prioritize sibling sub-rubrics under the same parent folder (hardest semantic contrast),
+            # then deterministically hash-rank remaining negatives per article so coverage is uniform across corpus.
+            def _neg_rank(nk: str) -> tuple[int, str]:
+                is_sibling = 0 if slot_parent_folder.get(nk) in active_parent_folders else 1
+                digest = hashlib.sha1(f"{pub.pk}:{nk}".encode("utf-8")).hexdigest()
+                return (is_sibling, digest)
+
+            chosen_negs = sorted(noul_neg_keys, key=_neg_rank)[:neg_cap]
+            for qkey in chosen_negs:
+                is_sib = slot_parent_folder.get(qkey) in active_parent_folders
+                q_out[qkey] = base_questions[qkey]
+                q_targets[qkey] = {
+                    "type": "noul",
+                    "target": [0.98, 0.02],
+                    "label": 0,
+                    "weight": 1.25 if is_sib else 1.0,
+                }
+
+        if not q_targets:
+            continue
+
+        lead_txt = getattr(pub, "lead", "") or ""
+        shape_ids = structural.shape_term_ids(structural.shape_slugs(blocks, lead_txt))
+        ranked_ly = resolver.rank_layouts(sorted(raw_tids | set(shape_ids)), target="publication", limit=1)
+        target_layout = (
+            getattr(pub, "layout_key", "")
+            or (ranked_ly[0]["key"] if ranked_ly else "")
+            or getattr(pub, "effective_layout", "")
+            or conf.get("DEFAULT_LAYOUT")
+        )
+
+        if seed_traces and Trace is not None:
+            exists_gold = Trace.objects.filter(
+                entity_id=pub.pk,
+                trace_kind="publication",
+                gold_at__isnull=False,
+            ).exists()
+            if not exists_gold:
+                Trace.objects.create(
+                    entity_id=pub.pk,
+                    trace_kind="publication",
+                    term_tree_version=tver,
+                    questions=q_out,
+                    gold_terms=sorted(raw_tids),
+                    gold_layout=str(target_layout or ""),
+                    gold_at=timezone.now(),
+                    teacher_backend="editorial_archive",
+                )
+                seeded_traces += 1
+
+        total_q_items += len(q_targets)
+        records.append({
+            "trace_id": int(entity_id_offset) + int(pub.pk),
+            "trace_kind": "publication",
+            "track": track,
+            "entity_id": int(entity_id_offset) + int(pub.pk),
+            "source_entity_id": int(pub.pk),
+            "status": "published",
+            "term_tree_version": tver,
+            "label_source": "gold:published_corpus",
+            "teacher_backend": "editorial_archive",
+            "student_backend": None,
+            "agreement": None,
+            "mean_kl": None,
+            "anchor": state,
+            "questions": q_out,
+            "question_targets": q_targets,
+            "positives": positives,
+            "hard_negatives": [],
+            "target_layout": target_layout,
+        })
+
+    jsonl = "\n".join(json.dumps(r, ensure_ascii=False) for r in records)
+    summary = {
+        "exported_records": len(records),
+        "total_question_items": total_q_items,
+        "roots": [{"id": int(r.pk), "slug": r.slug, "name": r.name, "rule": int(r.semantic_rule)} for r in roots],
+        "page_descriptions_matched": len(by_slug_desc),
+        "track": track,
+        "entity_id_offset": int(entity_id_offset),
+        "seeded_traces": seeded_traces,
+    }
+    return {
+        "summary": summary,
+        "records": records,
+        "jsonl": jsonl,
+    }
