@@ -156,6 +156,13 @@ flowchart LR
 - **Доступность по ГОСТ Р 52872 и сенсорно-бережный интерфейс**: встроенная панель для слабовидящих (масштабирование кегля `85 % – 150 %`, высококонтрастные схемы «Ч/Б», «Инверсная» и «Синяя» с долгосрочным сохранением в cookie) и переключатель **«Спокойный тон»**, снижающий насыщенность палитры и отключающий фоновую canvas- и скролл-анимацию для сенсорно чувствительных посетителей.
 - **Совместный хостинг локального ИИ и обслуживание без вебмастера**: демонстрирует работу нескольких порталов `edw-publisher` на одном компактном сервере с общим локальным CPU ONNX воркером **`Laya-EDW-S1`** (пакетная авторазметка компетенций и рубрик `edw_autotag_s1` с защитой `XOR`-когорт + триаж форм) и демоном гибридного RAG-поиска **`Qwen3-Embedding`** (`⌘K` / `/search/`), позволяя сотрудникам НКО без навыков вёрстки обновлять сайт в диалоговом режиме через чат-бота в MAX и MCP (`0 МБ` GPU VRAM, `$0` за лицензии).
 
+### 3. Полный открытый референсный медиапортал сетевого СМИ — [github.com/infolabs/ob-infolabs-site](https://github.com/infolabs/ob-infolabs-site) (`BSD-3-Clause`)
+
+В пару к `autism31-site` (авторский CSS и миграция НКО с WordPress) опубликован открытый демонстрационный портал городской интернет-газеты **«Открытый Белгород»** (**[`infolabs/ob-infolabs-site`](https://github.com/infolabs/ob-infolabs-site)**, стенд [ob.infolabs.ru](https://ob.infolabs.ru/)):
+
+- **Газетная дизайн-система на базе `Bootstrap 5.3` (`MIT`) + `CSS Grid` (`Zero-Build`)**: эталонная интеграция всех 24 встроенных типизированных блоков `edw-publisher` и фасетных витрин `django-edw` с локальным **Bootstrap 5.3.3** и многоколоночной газетной вёрсткой (локальные шрифты `PT Serif` и `Golos Text` `OFL-1.1` без внешних CDN, главная полоса с главным разворотом номера и оперативной колонкой «Картина дня · Новости», ежедневные спецформаты *«Цифра дня» / «Земляк дня» / «Офис дня» / «Рецепт дня»*, колонка *«Точка зрения»*, рейтинг *«Самое читаемое»* и панель доступности по ГОСТ Р 52872 с сохранением в cookie `ob_a11y`).
+- **Эталонная миграция со старого монолита Alder EDW `3.1.1` (`MySQL 5.7` + `fluent_pages` + `page_builder` → `PostgreSQL 16`)**: идемпотентный конвейер `import_ob_alder`, переносящий **`965` публикаций** (`913` открытых материалов со 100 % совпадением канонических URL `sitemap.xml` + `52` редакционных черновика), **`39` тематических разделов**, **`52` семантические витрины `DataMart`** поверх **`203` терминов** (с полиморфной поддержкой всех 5 режимов сортировки Alder в REST и SSR), **`13` профилей авторов и редакции**, **`6 124` файла медиатеки `django-filer`**, сюжетные врезки (`alder_block_subjects`), контекстные ссылки `HotTag` и **`44` исторических `301`-редиректа `RedirectNode`**.
+
 ---
 
 ## Краткие примеры использования
@@ -211,7 +218,8 @@ uv run ty check
 | **Установка, материализация моделей и настройка `EDW_PUBLISHER`** | [INSTALL.md](INSTALL.md) |
 | **Сравнение с Open-Source аналогами и «1С-Битрикс», матрица 16 критериев, SWOT и границы применимости** | [docs/ru/swot-and-applicability.md](docs/ru/swot-and-applicability.md) · [docs/en/swot-and-applicability.md](docs/en/swot-and-applicability.md) |
 | **Справочник 24 JSON-блоков `ContentBlock` и 34 MCP-инструментов `publisher_*` (+ 16 `edw_*`)** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
-| **Полный открытый референсный портал (`BSD-3-Clause`, миграция с WordPress, ГОСТ Р 52872 и дизайн-система)** | [github.com/infolabs/autism31-site](https://github.com/infolabs/autism31-site) |
+| **Полный открытый референсный портал НКО (`BSD-3-Clause`, миграция с WordPress, авторский CSS и ГОСТ Р 52872)** | [github.com/infolabs/autism31-site](https://github.com/infolabs/autism31-site) |
+| **Полный открытый референсный портал сетевого СМИ (`BSD-3-Clause`, миграция с Alder MySQL → PG16, Bootstrap 5.3)** | [github.com/infolabs/ob-infolabs-site](https://github.com/infolabs/ob-infolabs-site) |
 | **Открытые калиброванные веса модели `Laya-EDW-S1` (`Apache-2.0`, `Safetensors` + `ONNX`)** | [huggingface.co/EagerBeager/laya-edw-s1](https://huggingface.co/EagerBeager/laya-edw-s1) |
 | **Базовое семантическое ядро и фасетные витрины (`django-edw 0.2.0`)** | [github.com/infolabs/django-edw](https://github.com/infolabs/django-edw) |
 

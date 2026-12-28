@@ -4,7 +4,9 @@
 
 `edw-publisher` is a reusable Django publishing engine designed to sit on top of **[`django-edw 0.2.0`](https://github.com/infolabs/django-edw)**. Following `django-edw`'s deferred-materialization architecture, `edw-publisher` ships abstract mixins and base models (`PageMixin`, `PublicationMixin`, `PersonMixin`, `BaseContentBlock`, `BaseFormDefinition`, etc.) that your project materializes under its own `EDW_APP_LABEL`.
 
-> **Tip — Full Open-Source Reference Project (`BSD-3-Clause`)**: Want to inspect or fork a complete working host application instead of wiring files from scratch? Browse **[`github.com/infolabs/autism31-site`](https://github.com/infolabs/autism31-site)** (`EDW_APP_LABEL = "bluebird"`), which includes materialized models, custom page/home layouts, an accessible `ГОСТ Р 52872` + sensory-calm CSS design system, `DataMart` & `FormDefinition` bootstrap commands, a WordPress → `edw-publisher` migration pipeline with `301` redirect preservation, `pytest` cache isolation, and a production Docker Compose setup.
+> **Tip — Full Open-Source Reference Projects (`BSD-3-Clause`)**: Want to inspect or fork a complete working host application instead of wiring files from scratch? Browse two full open-source reference portals:
+> - **[`github.com/infolabs/autism31-site`](https://github.com/infolabs/autism31-site)** (`EDW_APP_LABEL = "bluebird"`) — NGO portal featuring bespoke Swiss editorial CSS, `ГОСТ Р 52872` + sensory-calm accessibility, `DataMart` & `FormDefinition` bootstrap commands, and a WordPress → `edw-publisher` migration pipeline;
+> - **[`github.com/infolabs/ob-infolabs-site`](https://github.com/infolabs/ob-infolabs-site)** (`EDW_APP_LABEL = "openbelgorod"`) — regional digital newspaper built on **Bootstrap 5.3 (`MIT`) + newspaper CSS Grid** (`Zero-Build`), 52 semantic `DataMart`s across 203 `Term`s, and a legacy Alder EDW (`MySQL 5.7`) → `PostgreSQL 16` migration pipeline.
 
 ---
 

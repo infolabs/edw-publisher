@@ -156,6 +156,13 @@ For developers and integrators seeking a **complete, cloneable `edw-publisher` i
 - **Inclusive Accessibility (`ГОСТ Р 52872`) & Sensory-Friendly UX**: built-in low-vision accessibility toolbar (`85% – 150%` font scaling, high-contrast `B/W`, `Inverse`, and `Blue` themes persisted in cookies) paired with a 1-click **«Calm Tone» (`Спокойный тон`)** sensory mode that mutes palette saturation and disables canvas/scroll animations for neurodivergent visitors.
 - **Co-Hosted Shared Local AI & Non-Webmaster Operations**: demonstrates running multiple `edw-publisher` portals side-by-side on compact hardware while sharing a single CPU ONNX **`Laya-EDW-S1`** pull-worker (used for batch `edw_autotag_s1` rubrication with `XOR` cohort safety and Zero-PII form triage) and **`Qwen3-Embedding` Hybrid RAG** search (`⌘K` / `/search/`), enabling NGO staff without webmaster skills to maintain portal content conversationally via MAX / MCP (`0 MB` GPU VRAM, `$0` CMS licensing).
 
+### 3. Full Open-Source Online Media Reference Portal — [github.com/infolabs/ob-infolabs-site](https://github.com/infolabs/ob-infolabs-site) (`BSD-3-Clause`)
+
+Complementing `autism31-site` (bespoke Swiss CSS + WordPress NGO migration), **[`infolabs/ob-infolabs-site`](https://github.com/infolabs/ob-infolabs-site)** provides the open-source demo portal of the regional digital newspaper **«Открытый Белгород» ("Open Belgorod", [ob.infolabs.ru](https://ob.infolabs.ru/))**:
+
+- **`Bootstrap 5.3` (`MIT`) + Newspaper `CSS Grid` Editorial System (`Zero-Build`)**: demonstrates native integration of `edw-publisher`'s 24 built-in typed blocks and `django-edw` faceted DataMarts with self-hosted **Bootstrap 5.3.3** + a multi-column newspaper grid (`PT Serif` & `Golos Text` `OFL-1.1` local fonts, lead-story + live news wire front page, daily micro-format strips *«Цифра дня» / «Земляк дня» / «Офис дня» / «Рецепт дня»*, *«Точка зрения»* opinion columns, *«Самое читаемое»* rankings, and `ГОСТ Р 52872` low-vision accessibility persisted in `ob_a11y` cookies).
+- **Legacy Alder EDW `3.1.1` (`MySQL 5.7` + `fluent_pages` + `page_builder`) → `edw-publisher 0.5.0` (`PostgreSQL 16`) Migration**: idempotent `import_ob_alder` ETL pipeline migrating **`965` publications** (`913` live articles with `100%` `sitemap.xml` canonical URL parity + `52` editorial drafts), **`39` rubric sections**, **`52` semantic `DataMart`s** across **`203` `Term`s** (preserving all 5 Alder polymorphic ordering modes across REST and SSR), **`13` author/editorial `Person` profiles**, **`6,124` `django-filer` media assets**, inline story incuts (`alder_block_subjects`), scoped `HotTag` glossary links, and **`44` `RedirectNode` `301` redirects**.
+
 ---
 
 ## Quick Usage Examples
@@ -211,7 +218,8 @@ uv run ty check
 | **Installation, Concrete Model Wiring & Settings (`EDW_PUBLISHER`)** | [INSTALL.md](INSTALL.md) |
 | **Open-Source & 1C-Bitrix Comparison, 16-Point Matrix, SWOT & Applicability (EN / RU)** | [docs/en/swot-and-applicability.md](docs/en/swot-and-applicability.md) · [docs/ru/swot-and-applicability.md](docs/ru/swot-and-applicability.md) |
 | **24 ContentBlock JSON Schemas & 34 `publisher_*` (+ 16 Core `edw_*`) MCP Tools Reference** | [docs/mcp-and-blocks-reference.md](docs/mcp-and-blocks-reference.md) |
-| **Full Open-Source Reference Portal (`BSD-3-Clause`, WordPress Migration, Accessibility & Design System)** | [github.com/infolabs/autism31-site](https://github.com/infolabs/autism31-site) |
+| **Full Open-Source NGO Reference Portal (`BSD-3-Clause`, WordPress Migration, Bespoke CSS & Accessibility)** | [github.com/infolabs/autism31-site](https://github.com/infolabs/autism31-site) |
+| **Full Open-Source Online Media Reference Portal (`BSD-3-Clause`, Alder MySQL → PG16 Migration, Bootstrap 5.3 Newspaper UI)** | [github.com/infolabs/ob-infolabs-site](https://github.com/infolabs/ob-infolabs-site) |
 | **Open Calibrated System-One Weights `Laya-EDW-S1` (`Apache-2.0`, `Safetensors` + `ONNX`)** | [huggingface.co/EagerBeager/laya-edw-s1](https://huggingface.co/EagerBeager/laya-edw-s1) |
 | **Underlying Semantic MDM & Faceted DataMart Core (`django-edw 0.2.0`)** | [github.com/infolabs/django-edw](https://github.com/infolabs/django-edw) |
 
