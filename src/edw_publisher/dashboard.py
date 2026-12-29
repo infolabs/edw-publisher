@@ -68,6 +68,14 @@ def _admin_url_if_permitted(admin_site: admin.AdminSite, request, model, action:
 
 
 def _resolve_admin_favicon_url() -> str:
+    try:
+        from .seo.og import site_branding_urls
+
+        fav = site_branding_urls().get("favicon_url") or ""
+        if fav:
+            return fav
+    except Exception:
+        pass
     configured = str(conf.get("ADMIN_FAVICON_URL") or "").strip()
     if configured:
         return configured
@@ -76,6 +84,14 @@ def _resolve_admin_favicon_url() -> str:
 
 
 def _resolve_admin_logo_url() -> str:
+    try:
+        from .seo.og import site_branding_urls
+
+        lg = site_branding_urls().get("logo_url") or ""
+        if lg:
+            return lg
+    except Exception:
+        pass
     return str(conf.get("ADMIN_LOGO_URL") or "").strip()
 
 
@@ -882,4 +898,65 @@ def configure_publisher_admin_dashboard(
     site.get_app_list = get_app_list
     site.each_context = each_context
     site.index = index
+    _install_site_branding_bridge(site)
     site._edw_publisher_dashboard_configured = True
+
+
+def _install_site_branding_bridge(admin_site: admin.AdminSite) -> None:
+    """Add a 1-click shortcut from django.contrib.sites.Site admin to SiteSettings branding."""
+    if not apps.is_installed("django.contrib.sites"):
+        return
+    try:
+        Site = apps.get_model("sites", "Site")
+    except Exception:
+        return
+    site_ma = admin_site._registry.get(Site)
+    if site_ma is None or getattr(site_ma, "_edw_publisher_branding_bridge", False):
+        return
+
+    from django.utils.html import format_html
+
+    def branding_settings_shortcut(obj):
+        SiteSettingsModel = _opt_model("SITE_SETTINGS_MODEL")
+        if SiteSettingsModel is None or SiteSettingsModel not in admin_site._registry:
+            return "—"
+        opts = SiteSettingsModel._meta
+        first_row = SiteSettingsModel.objects.order_by("id").first()
+        try:
+            if first_row is not None:
+                target_url = reverse(f"{admin_site.name}:{opts.app_label}_{opts.model_name}_change", args=(first_row.pk,))
+            else:
+                target_url = reverse(f"{admin_site.name}:{opts.app_label}_{opts.model_name}_changelist")
+        except NoReverseMatch:
+            return "—"
+        return format_html(
+            '<div style="padding:10px 14px;border-radius:8px;background:#f0f7ff;border:1px solid #bfdbfe;'
+            'display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap;">'
+            '<span>Логотип, favicon, водяной знак и карточки Open Graph теперь настраиваются централизованно '
+            'в разделе <strong>«Настройки сайта»</strong>.</span>'
+            '<a class="button" href="{}" style="padding:6px 12px;text-decoration:none;">'
+            'Перейти в «Настройки сайта» →</a></div>',
+            target_url,
+        )
+
+    branding_settings_shortcut.short_description = "Брендинг и Open Graph"
+
+    orig_get_readonly = site_ma.get_readonly_fields
+    orig_get_fields = site_ma.get_fields
+
+    def get_readonly_fields(request, obj=None):
+        ro = list(orig_get_readonly(request, obj))
+        if "branding_settings_shortcut" not in ro:
+            ro.append("branding_settings_shortcut")
+        return tuple(ro)
+
+    def get_fields(request, obj=None):
+        flds = list(orig_get_fields(request, obj))
+        if "branding_settings_shortcut" not in flds:
+            flds.append("branding_settings_shortcut")
+        return flds
+
+    site_ma.branding_settings_shortcut = branding_settings_shortcut
+    site_ma.get_readonly_fields = get_readonly_fields
+    site_ma.get_fields = get_fields
+    site_ma._edw_publisher_branding_bridge = True

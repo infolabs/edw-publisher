@@ -40,7 +40,7 @@ from . import cache as pub_cache, conf, editorial, roles
 from .dashboard import configure_publisher_admin_dashboard
 from .blocks import registry as block_registry
 from .models.publication import COMMENT_REQUIRED
-from .seo.og import ensure_og_cover
+from .seo.og import ensure_og_cover, ensure_page_og_cover
 from .template_sandbox import (
     TemplateSandboxError,
     audit_and_compile,
@@ -429,6 +429,7 @@ class BasePublicationAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, Publi
             from .ai import service as ai_service
 
             ai_service.sync_entity_shape_and_layout(form.instance)
+            ensure_og_cover(form.instance)
             pub_cache.invalidate_entity(form.instance)
 
     def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
@@ -479,7 +480,7 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, ModernEntity
     list_display_links = ("id", "title")
     list_filter = (EntityTermsTreeFilter, "is_published", "in_navigation", EntityActiveListFilter, EntityRelationListFilter)
     search_fields = ("=id", "title", "menu_title", "path", "slug")
-    readonly_fields = ("path", "created_at", "updated_at")
+    readonly_fields = ("path", "og_image_path", "created_at", "updated_at")
     fieldsets = (
         ("Страница и навигация", {
             "fields": (
@@ -497,11 +498,12 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, ModernEntity
             "fields": ("geo_summary", "key_facts"),
             "classes": ("collapse",),
         }),
-        ("SEO и служебные поля", {
+        ("SEO и Open Graph", {
             "fields": (
                 ("seo_title", "legacy_url"),
                 "meta_description",
                 ("meta_keywords", "no_index"),
+                ("og_image", "og_image_path"),
                 ("created_at", "updated_at"),
             ),
             "classes": ("collapse",),
@@ -727,6 +729,7 @@ class BasePageAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, ModernEntity
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
+        ensure_page_og_cover(obj)
         pub_cache.invalidate_entity(obj)
 
     def save_related(self, request, form, formsets, change):
@@ -836,6 +839,7 @@ class BasePersonAdmin(_PublisherAdminLayoutMixin, S1BulkAutoTagMixin, ModernEnti
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
+        ensure_page_og_cover(obj)
         pub_cache.invalidate_entity(obj)
 
     def save_related(self, request, form, formsets, change):
@@ -1468,14 +1472,30 @@ class BaseLayoutTemplateAdmin(_PublisherAdminLayoutMixin, ModernEntityChildAdmin
 
 class BaseSiteSettingsAdmin(admin.ModelAdmin):
     list_display = (
-        "id", "site_name", "site_url", "mcp_publish_policy",
+        "id", "site_name", "site_url", "og_style", "mcp_publish_policy",
         "knowledge_search_enabled", "knowledge_mode",
         "allow_search_bots", "allow_training_bots",
     )
     list_editable = ("mcp_publish_policy", "knowledge_search_enabled")
+    actions = ("rebuild_all_og_covers",)
     fieldsets = (
         ("Основные параметры сайта", {
             "fields": ("site_name", "site_url", "canonical_hosts", "organization_json"),
+        }),
+        ("Брендинг, логотип, Favicon и Open Graph", {
+            "fields": (
+                "favicon",
+                ("logo", "logo_inverse"),
+                ("og_style", "og_page_cards_enabled"),
+                ("og_watermark", "og_overlay"),
+                "default_og_image",
+            ),
+            "description": (
+                "Централизованное управление визуальной айдентикой портала (замена старого SiteConf из Alder): "
+                "иконка вкладки браузера, логотипы шапки/футера, прозрачный PNG-водяной знак и стиль генерации "
+                "брендированных карточек og:image (1200×630) для публикаций и опорных страниц. "
+                "При изменении водяного знака, стиля или адреса сайта старые OG-карточки автоматически обновляются."
+            ),
         }),
         ("Политика ИИ, База знаний (Hybrid RAG) и MCP-агенты", {
             "fields": (
@@ -1499,6 +1519,26 @@ class BaseSiteSettingsAdmin(admin.ModelAdmin):
             "classes": ("collapse",),
         }),
     )
+
+    @admin.action(description="Пересобрать все брендированные OG-обложки (1200×630) публикаций и страниц")
+    def rebuild_all_og_covers(self, request, queryset):
+        pub_cnt = 0
+        page_cnt = 0
+        if conf.get("PUBLICATION_MODEL"):
+            Pub = apps.get_model(conf.get("PUBLICATION_MODEL"))
+            for pub in Pub.objects.filter(active=True).order_by("id"):
+                if ensure_og_cover(pub, force=True):
+                    pub_cnt += 1
+        if conf.get("PAGE_MODEL"):
+            Page = apps.get_model(conf.get("PAGE_MODEL"))
+            for page in Page.objects.filter(active=True, is_published=True).order_by("id"):
+                if ensure_page_og_cover(page, force=True):
+                    page_cnt += 1
+        self.message_user(
+            request,
+            f"Пересобрано брендированных OG-обложек (1200×630): публикации={pub_cnt}, страницы={page_cnt}.",
+            level=messages.SUCCESS,
+        )
 
     def has_add_permission(self, request):
         if not super().has_add_permission(request):

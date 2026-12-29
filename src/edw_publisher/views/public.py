@@ -27,7 +27,15 @@ from ..blocks.loader import blocks_text, load_blocks, referenced_publication_ids
 from ..feedback import FeedbackForm
 from ..seo import geo, jsonld
 from ..seo.bots import classify
-from ..seo.og import person_avatar_url
+from ..seo.og import (
+    HEIGHT as OG_HEIGHT,
+    WIDTH as OG_WIDTH,
+    _resolve_default_og_fallback,
+    ensure_og_cover,
+    person_avatar_url,
+    resolve_page_og_image,
+    resolve_publication_raw_image,
+)
 from ..seo.site import absolute, site_name, site_settings
 from ..syndication import render_feed
 
@@ -161,8 +169,30 @@ def publication_context(request, pub, preview: bool = False, *, blocks_override=
     more = [] if related_datamarts else related.more_in_section(pub, registry, limit=4)
 
     about = _term_names(pub)
-    image = _first_image_url(blocks)
-    effective_og = pub.og_image_path or image
+    raw_photo_url, _, _ = resolve_publication_raw_image(pub)
+    article_schema_image = raw_photo_url or _first_image_url(blocks)
+
+    stored_og = getattr(pub, "og_image_path", "") or ""
+    if stored_og:
+        media_root = getattr(dj_settings, "MEDIA_ROOT", None)
+        media_url = (getattr(dj_settings, "MEDIA_URL", "/media/") or "/media/").rstrip("/") + "/"
+        if media_root and stored_og.startswith(media_url):
+            if not (apps and __import__("pathlib").Path(media_root) / stored_og.removeprefix(media_url)).is_file():
+                stored_og = ""
+    if not stored_og and not preview:
+        stored_og = ensure_og_cover(pub)
+
+    og_w: int | None = None
+    og_h: int | None = None
+    if stored_og:
+        effective_og = stored_og
+        if "/og_covers/" in stored_og:
+            og_w, og_h = OG_WIDTH, OG_HEIGHT
+    elif article_schema_image:
+        effective_og = article_schema_image
+    else:
+        effective_og, og_w, og_h = _resolve_default_og_fallback()
+
     from edw.models.related import AdditionalEntityCharacteristicOrMarkModel
 
     project_url = (
@@ -175,7 +205,7 @@ def publication_context(request, pub, preview: bool = False, *, blocks_override=
     up_iso = pub.published_at.isoformat() if getattr(pub, "published_at", None) else ""
     graph = jsonld.graph(
         jsonld.breadcrumbs(crumbs, request),
-        jsonld.article(pub, url, article_type=article_type, authors=authors, image_url=effective_og, about=about,
+        jsonld.article(pub, url, article_type=article_type, authors=authors, image_url=article_schema_image, about=about,
                        request=request),
         jsonld.faq_page(blocks), jsonld.videos(blocks, request=request, page_url=url, default_upload_date=up_iso),
         jsonld.quotations(blocks, request=request),
@@ -188,7 +218,10 @@ def publication_context(request, pub, preview: bool = False, *, blocks_override=
         "related_datamarts": related_datamarts, "more_in_section": more,
         "about": about, "project_url": project_url, "canonical_url": url,
         "markdown_url": absolute(pub.get_markdown_url(), request),
-        "og_image": absolute(effective_og, request), "jsonld": graph, "preview": preview,
+        "og_image": absolute(effective_og, request),
+        "og_image_width": og_w,
+        "og_image_height": og_h,
+        "jsonld": graph, "preview": preview,
         "meta_title": pub.seo_title or f"{pub.title} — {site_name()}",
         "meta_description": pub.meta_description or pub.get_short_subtitle(30),
         "robots": (
@@ -248,7 +281,20 @@ def page_context(request, page, *, blocks_override=None) -> dict:
         ),
         "children": list(page.get_navigation_children()),
         "page_has_h1": page_has_h1,
-        "og_image": absolute(_first_image_url(blocks), request),
+        **_page_og_meta(request, page, blocks),
+    }
+
+
+def _page_og_meta(request, page, blocks) -> dict:
+    og_url, og_w, og_h = resolve_page_og_image(
+        page,
+        first_block_image=_first_image_url(blocks),
+        allow_generate=True,
+    )
+    return {
+        "og_image": absolute(og_url, request),
+        "og_image_width": og_w,
+        "og_image_height": og_h,
     }
 
 
@@ -343,6 +389,16 @@ def person_context(request, person, preview: bool = False, *, blocks_override=No
         or person.get_short_subtitle(30)
     )
     title_suffix = f" — {person.position}" if person.position else ""
+    social_og_img = effective_img
+    social_og_w: int | None = 512 if og_photo_url else None
+    social_og_h: int | None = 512 if og_photo_url else None
+    if not social_og_img:
+        social_og_img, social_og_w, social_og_h = _resolve_default_og_fallback()
+        if not social_og_img:
+            home_page = _page_for_path("/")
+            if home_page is not None:
+                social_og_img, social_og_w, social_og_h = resolve_page_og_image(home_page, allow_generate=not preview)
+
     return {
         **base_context(request),
         "object": person,
@@ -355,7 +411,9 @@ def person_context(request, person, preview: bool = False, *, blocks_override=No
         "breadcrumbs": crumbs,
         "canonical_url": url,
         "markdown_url": absolute(person.get_markdown_url(), request) if person.get_markdown_url() else "",
-        "og_image": absolute(effective_img, request) if effective_img else "",
+        "og_image": absolute(social_og_img, request) if social_og_img else "",
+        "og_image_width": social_og_w,
+        "og_image_height": social_og_h,
         "photo_url": photo_url,
         "jsonld": graph,
         "preview": preview,

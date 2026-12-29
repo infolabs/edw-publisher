@@ -9,10 +9,16 @@ from django.utils.safestring import mark_safe
 
 from ..blocks import registry as block_registry
 from ..seo import jsonld as jsonld_mod
-from ..seo.og import person_avatar_url as _build_person_avatar_url
+from ..seo.og import person_avatar_url as _build_person_avatar_url, site_branding_urls
 from ..seo.site import absolute, is_canonical_host, site_settings
 
 register = template.Library()
+
+
+@register.simple_tag
+def site_branding() -> dict[str, str]:
+    """Expose SiteSettings branding file URLs (favicon, logo, logo_inverse, watermark, default_og_image)."""
+    return site_branding_urls()
 
 
 @register.simple_tag

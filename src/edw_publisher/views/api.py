@@ -31,7 +31,7 @@ from ..blocks import registry as block_registry
 from ..blocks.loader import blocks_text, load_blocks
 from ..cache import invalidate_entity
 from ..seo import geo, jsonld
-from ..seo.og import ensure_og_cover, person_avatar_url
+from ..seo.og import ensure_og_cover, ensure_page_og_cover, person_avatar_url
 from ..seo.site import absolute, site_settings
 from .public import _first_image_url, _person_competency_terms, _term_names, page_preview_url, person_preview_url, preview_url
 
@@ -597,6 +597,13 @@ def upsert_publication(request: HttpRequest) -> JsonResponse:
 
 
 def _serialize_page(page, request: HttpRequest, include_blocks: bool = False) -> dict[str, Any]:
+    manual_og = ""
+    if getattr(page, "og_image_id", None) and getattr(page, "og_image", None):
+        try:
+            manual_og = page.og_image.url
+        except Exception:
+            manual_og = ""
+    effective_page_og = manual_og or getattr(page, "og_image_path", "") or ""
     data: dict[str, Any] = {
         "id": page.pk,
         "title": page.title,
@@ -607,6 +614,8 @@ def _serialize_page(page, request: HttpRequest, include_blocks: bool = False) ->
         "url": absolute(page.path, request),
         "preview_url": absolute(page_preview_url(page), request),
         "markdown_url": absolute(f"{page.path}index.md", request),
+        "og_image_file_id": getattr(page, "og_image_id", None),
+        "og_image_url": absolute(effective_page_og, request) if effective_page_og else None,
         "position": page.position,
         "in_navigation": page.in_navigation,
         "in_sitemaps": page.in_sitemaps,
@@ -760,6 +769,8 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
                     page.is_published = False
             if "parent_id" in body:
                 page.parent_id = body["parent_id"]
+            if "og_image_file_id" in body:
+                page.og_image_id = int(body["og_image_file_id"]) if body["og_image_file_id"] else None
             if "key_facts" in body and isinstance(body["key_facts"], list):
                 page.key_facts = body["key_facts"]
 
@@ -786,6 +797,7 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
     except (ValidationError, ValueError) as exc:
         return _json_error(str(exc), status=400)
 
+    ensure_page_og_cover(page)
     invalidate_entity(page)
     return _json_ok({
         "created": created,

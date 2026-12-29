@@ -9,6 +9,7 @@ from __future__ import annotations
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils.text import slugify
+from filer.fields.image import FilerImageField
 
 from ..typograph import typograph_text
 
@@ -32,6 +33,18 @@ class PageMixin(models.Model):
     meta_description = models.CharField("Meta description", max_length=320, blank=True)
     meta_keywords = models.CharField("Meta keywords", max_length=255, blank=True)
     no_index = models.BooleanField("Не индексировать", default=False)
+    og_image = FilerImageField(
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Обложка Open Graph (ручная)",
+        help_text=(
+            "Индивидуальная иллюстрация 1200×630 для соцсетей и мессенджеров. "
+            "Если не задана, автоматически генерируется брендированная карточка раздела или берётся обложка сайта."
+        ),
+    )
+    og_image_path = models.CharField("Сгенерированная OG-обложка", max_length=255, blank=True, editable=False)
     legacy_url = models.CharField("Старый URL", max_length=500, blank=True, db_index=True)
 
     class Meta:

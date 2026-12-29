@@ -11,6 +11,8 @@ from django.contrib.postgres.search import SearchVectorField
 from django.db import models
 from edw import deferred
 from edw.ai.models import BaseAIDecisionTrace, BaseAIJob, BaseAIModelArtifact
+from filer.fields.file import FilerFileField
+from filer.fields.image import FilerImageField
 
 
 class BaseSitePortalSettings(models.Model):
@@ -20,6 +22,75 @@ class BaseSitePortalSettings(models.Model):
     site_url = models.URLField("Канонический адрес", default="")
     organization_json = models.JSONField("Организация (Schema.org)", default=dict, blank=True)
     canonical_hosts = models.JSONField("Боевые домены (счётчики только на них)", default=list, blank=True)
+
+    OG_STYLE_CHOICES = (
+        ("inherit", "По умолчанию из настроек проекта (EDW_PUBLISHER.OG_IMAGE.style)"),
+        ("photo_overlay", "Фото статьи + водяной знак логотипа + заголовок + рубрика и домен (СМИ)"),
+        ("editorial_card", "Типографическая карточка на цветной плашке (корпоративный / B2B)"),
+        ("raw_image", "Чистая иллюстрация без наложения текста и плашек (НКО / портфолио)"),
+    )
+    favicon = FilerFileField(
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Favicon сайта (.ico / .svg / .png)",
+        help_text="Иконка вкладки браузера и админки. При загрузке .ico также синхронизируется с /media/favicon.ico.",
+    )
+    logo = FilerFileField(
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Логотип портала (шапка)",
+        help_text="Основной логотип сайта (.svg / .png). Если не выбран, используется встроенный логотип темы.",
+    )
+    logo_inverse = FilerFileField(
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Светлый логотип (тёмный футер)",
+        help_text="Инверсная версия логотипа (.svg / .png) для подвала и тёмных плашек.",
+    )
+    og_watermark = FilerImageField(
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Водяной знак / логотип для Open Graph (PNG)",
+        help_text="Светлый логотип на прозрачном фоне (.png), накладываемый на брендированные og:image материалов и разделов.",
+    )
+    og_overlay = FilerImageField(
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Градиентная маска Open Graph (опционально)",
+        help_text="Пользовательская PNG-подложка под текст на og:image. Если не задана, применяется адаптивное затемнение.",
+    )
+    default_og_image = FilerImageField(
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Резервная обложка Open Graph (1200×630)",
+        help_text="Карточка Open Graph по умолчанию для страниц без собственной иллюстрации.",
+    )
+    og_style = models.CharField(
+        "Стиль генерации og:image",
+        max_length=24,
+        choices=OG_STYLE_CHOICES,
+        default="inherit",
+    )
+    og_page_cards_enabled = models.BooleanField(
+        "Автогенерация именных OG-карточек для опорных страниц (Page)",
+        default=True,
+        help_text=(
+            "Если включено, для главной страницы и разделов без собственной обложки автоматически "
+            "создаётся брендированная карточка 1200×630 с логотипом, названием раздела и доменом."
+        ),
+    )
 
     yandex_metrika_id = models.CharField("Яндекс.Метрика ID", max_length=32, blank=True)
     yandex_metrika_webvisor = models.BooleanField("Вебвизор", default=True)
@@ -108,11 +179,87 @@ class BaseSitePortalSettings(models.Model):
         verbose_name_plural = "Настройки сайта"
 
     def save(self, *args, **kwargs):
-        res = super().save(*args, **kwargs)
+        import shutil
+        from pathlib import Path
+        from urllib.parse import urlsplit
+
+        from django.apps import apps
         from django.core.cache import cache
+
+        from .. import conf as pub_conf
         from ..seo.site import SETTINGS_CACHE_KEY
 
+        og_watch_fields = (
+            "site_name", "site_url", "og_watermark_id", "og_overlay_id",
+            "default_og_image_id", "og_style", "og_page_cards_enabled",
+        )
+        prev_vals: dict[str, Any] = {}
+        prev_logo_id = None
+        if self.pk:
+            prev_row = (
+                type(self).objects.filter(pk=self.pk)
+                .values(*og_watch_fields, "logo_id")
+                .first()
+            )
+            if prev_row:
+                prev_logo_id = prev_row.pop("logo_id", None)
+                prev_vals = prev_row
+
+        if self.logo_id and (self.logo_id != prev_logo_id or not (self.organization_json or {}).get("logo")):
+            try:
+                if self.logo and getattr(self.logo, "url", "") and isinstance(self.organization_json, dict):
+                    base_u = (self.site_url or "").rstrip("/")
+                    self.organization_json = {
+                        **self.organization_json,
+                        "logo": f"{base_u}{self.logo.url}" if base_u else self.logo.url,
+                    }
+            except Exception:
+                pass
+
+        res = super().save(*args, **kwargs)
         cache.delete(SETTINGS_CACHE_KEY)
+
+        # Keep django.contrib.sites.Site in sync with canonical site_url / site_name
+        try:
+            if apps.is_installed("django.contrib.sites"):
+                Site = apps.get_model("sites", "Site")
+                parsed_host = urlsplit(self.site_url or "").netloc.strip()
+                site_id = getattr(settings, "SITE_ID", 1)
+                updates: dict[str, Any] = {}
+                if parsed_host:
+                    updates["domain"] = parsed_host
+                if self.site_name:
+                    updates["name"] = self.site_name[:50]
+                if updates:
+                    Site.objects.filter(pk=site_id).update(**updates)
+        except Exception:
+            pass
+
+        # Mirror .ico favicon to /media/favicon.ico (Alder compatibility for legacy crawlers)
+        if self.favicon_id:
+            try:
+                f_obj = self.favicon
+                src_p = Path(f_obj.file.path)
+                media_root = getattr(settings, "MEDIA_ROOT", None)
+                if media_root and src_p.is_file() and src_p.suffix.lower() == ".ico":
+                    dst_p = Path(media_root) / "favicon.ico"
+                    dst_p.parent.mkdir(parents=True, exist_ok=True)
+                    if src_p.resolve() != dst_p.resolve():
+                        shutil.copyfile(src_p, dst_p)
+            except Exception:
+                pass
+
+        # Invalidate generated OG covers whenever branding watermark, style, or canonical domain changes
+        if prev_vals and any(getattr(self, k) != prev_vals.get(k) for k in og_watch_fields):
+            for model_key in ("PUBLICATION_MODEL", "PAGE_MODEL"):
+                m_name = pub_conf.get(model_key)
+                if m_name:
+                    try:
+                        Mdl = apps.get_model(m_name)
+                        Mdl.objects.exclude(og_image_path="").update(og_image_path="")
+                    except Exception:
+                        pass
+
         return res
 
     def __str__(self):

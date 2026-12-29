@@ -52,8 +52,12 @@ DEFAULTS: dict[str, Any] = {
     # Branded Pillow social OG covers (1200x630).
     "OG_IMAGE": {
         "enabled": True,
+        "style": "editorial_card",
+        "page_cards_enabled": True,
         "default_preset": "dark",
         "brand_label": "",
+        "watermark_static": "",
+        "default_image": "",
         "font_bold": "",
         "font_regular": "",
     },
