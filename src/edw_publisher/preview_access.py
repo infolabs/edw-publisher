@@ -102,13 +102,17 @@ def attach_preview_access_cookie(
     if not e_ids and not r_ids:
         return response
 
+    host_only = (request.get_host() or "").split(":", 1)[0].strip("[]").lower()
+    is_ip_or_local = host_only in ("localhost", "testserver") or bool(re.fullmatch(r"\d+(?:\.\d+){3}", host_only))
+    cookie_secure = bool(request.is_secure() and not is_ip_or_local)
+
     token = signing.dumps({"e": e_ids, "r": r_ids}, salt=PREVIEW_MEDIA_SALT, compress=True)
     response.set_cookie(
         PREVIEW_MEDIA_COOKIE,
         token,
         max_age=PREVIEW_MEDIA_MAX_AGE,
         httponly=True,
-        secure=bool(request.is_secure()),
+        secure=cookie_secure,
         samesite="Lax",
         path="/",
     )
