@@ -242,6 +242,23 @@ EDW_PUBLISHER = {
     "DEFAULT_LAYOUT": "article",
     "ARTICLE_TYPE": "NewsArticle",  # Article | NewsArticle | TechArticle
     "MCP_PUBLISH_POLICY": "draft_only",  # Overridable live in SiteSettings admin
+    "OG_IMAGE": {
+        "enabled": True,
+        "style": "photo_overlay",      # "photo_overlay" | "editorial_card" | "raw_image" (overridable in SiteSettings.og_style)
+        "page_cards_enabled": True,    # Auto-generates 1200x630 cards for anchor/section Pages without manual Page.og_image
+        "brand_label": "Example Portal",
+        "default_preset": "dark",      # "dark" | "crimson" | "light" (for editorial_card mode)
+        "watermark_static": "brand/og-watermark-white.png",  # Fallback transparent RGBA PNG watermark if SiteSettings.og_watermark is unset
+        "default_image": "",           # Optional static/media fallback URL for raw_image mode
+    },
+    "DESIGN_SYSTEM": {
+        "theme_name": "portal-ui",
+        "tokens": {
+            "brand_primary": "#0d293c",  # Used by edw_publisher.seo.og for branded section/homepage backdrops
+            "brand_eyes": "#3699c6",     # Kicker / domain accent on branded OG backdrops
+            "brand_accent": "#c43b1e",   # Top accent bar & divider rule on branded OG backdrops
+        },
+    },
     "KNOWLEDGE": {
         "enabled": True,               # Toggleable live in SiteSettings.knowledge_search_enabled
         "public_ui_enabled": True,     # Exposes /search/, /search.md & /api/publisher/knowledge/search/
@@ -261,6 +278,28 @@ EDW_PUBLISHER = {
     },
 }
 ```
+
+### 3.1. Portal Branding (`SiteSettings`), `{% site_branding %}`, & `1200×630` Open Graph Covers
+
+`BaseSitePortalSettings` centralizes visual identity and Open Graph social-card controls directly in Django Admin (with a 1-click shortcut button automatically added to `/admin/sites/site/<id>/change/`):
+
+- **Branding Assets (`django-filer`)**: `favicon` (`.ico` / `.svg` / `.png`; `.ico` uploads also mirror automatically to `/media/favicon.ico`), `logo` (header logo), `logo_inverse` (footer / dark-surface logo), `og_watermark` (transparent RGBA PNG overlaid on `photo_overlay` and `Page` cards), `og_overlay` (optional custom RGBA gradient mask), and `default_og_image` (`1200×630` fallback). Updating `site_name` / `site_url` syncs `django.contrib.sites.Site`, `logo` fills `Schema.org Organization.logo` when unset, and changing any OG branding field automatically invalidates cached `og_image_path` paths.
+- **Three Open Graph Modes (`SiteSettings.og_style` or `EDW_PUBLISHER["OG_IMAGE"]["style"]`)**:
+  1. `photo_overlay` — composites the article's horizontal photo (honoring Filer `subject_location` focal points), dark readability scrim (or custom `og_overlay`), white brand watermark PNG, wrapped Cyrillic/Latin headline (using bundled open-source ParaType `PT Sans` / `PT Sans Caption` `.ttf` fonts), uppercase rubric bottom-left, and canonical domain bottom-right, while **preserving the clean unwatermarked photograph in `Schema.org Article` JSON-LD**;
+  2. `editorial_card` — clean typographic `1200×630` card on solid `dark`, `crimson`, or `light` surfaces;
+  3. `raw_image` — serves the clean unwatermarked photo with `default_og_image` fallback.
+- **Anchor & Section `Page` Open Graph Cards**: resolved in priority order `Page.og_image` (manual override) → first content-block image (`figure` / `gallery` / `hero`) → auto-generated `1200×630` section/homepage card (`ensure_page_og_cover`, using a `1:1` square-crop-safe central layout on `/` for Telegram/MAX chat lists) → `SiteSettings.default_og_image`.
+- **Host `base.html` Integration (`{% site_branding %}`)**:
+  ```django
+  {% load static publisher_tags %}
+  {% site_branding as brand %}
+  {% if brand.favicon_url %}
+    <link rel="icon" href="{{ brand.favicon_url }}"{% if brand.favicon_mime %} type="{{ brand.favicon_mime }}"{% endif %}>
+  {% else %}
+    <link rel="icon" href="{% static 'brand/favicon.svg' %}" type="image/svg+xml">
+  {% endif %}
+  ```
+- **Production `X-Accel-Redirect` Media Gate Note**: if your deployment serves `/media/` behind a strict `X-Accel-Redirect` allowlist gate (as in `infolabs-site`, `autism31-site`, and `ob-infolabs-site`), allow `/media/og_covers/` paths matching either `Publication.og_image_path` (live) or `Page.og_image_path` (`active=True, is_published=True`), as well as Filer files referenced by `SiteSettings` branding fields and `Page.og_image`.
 
 ---
 
@@ -348,6 +387,10 @@ By default, `MCP_PUBLISH_POLICY = "draft_only"` forces `publisher_upsert_*` and 
 - **Bootstrapping Zero-PII `S1` Distillation Datasets from Migrated Editorial Archives** (auto-discovers semantic `Term` axes, filters out calendar/system facets like `added-year/month/day`, enriches prompt criteria from matching `Page` descriptions, and optionally seeds idempotent `AIDecisionTrace` Gold records):
   ```bash
   python manage.py bootstrap_s1_corpus --output /tmp/portal_s1_corpus.jsonl --seed-traces
+  ```
+- **Pre-Generating or Refreshing `1200×630` Open Graph Covers (`Publication` + `Page`)** (also available as a 1-click action in `SiteSettings` Admin):
+  ```bash
+  python manage.py generate_og_covers --only all --force
   ```
 - **Transactional Social Crossposting Outbox (`VK / MAX`)**:
   ```bash
