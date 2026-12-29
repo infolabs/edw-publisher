@@ -74,7 +74,8 @@ class PublicationQuerySetMixin:
     """Mix into the site's ``EntityQuerySet`` (and ``EntityManager``)."""
 
     def published(self, now=None):
-        qs = self.get_queryset() if hasattr(self, "get_queryset") else self
+        get_qs = getattr(self, "get_queryset", None)
+        qs = get_qs() if callable(get_qs) else self
         prefix = "" if qs.model.__name__.lower() == "publication" else "publication__"
         return qs.filter(live_q(prefix, now))
 

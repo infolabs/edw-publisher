@@ -15,6 +15,7 @@ import base64
 import io
 import json
 import os
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -1401,7 +1402,7 @@ def register_extension(server, client) -> None:
             )
         s1c = payload.get("s1_semantic_check") or {}
         if s1c.get("ran"):
-            ad_pct = int(round(float(s1c.get("ad_promo_probability") or 0.0) * 100))
+            ad_pct = round(float(s1c.get("ad_promo_probability") or 0.0) * 100)
             lines.append(
                 f"- Семантический контроль S1 (`{s1c.get('backend')}`): `P(ad_promo)={ad_pct}%` "
                 f"(`erid_marked={s1c.get('erid_marked')}`), фактологическая плотность=`{s1c.get('factual_quality_score')}/2.0`"
@@ -1510,8 +1511,8 @@ def register_extension(server, client) -> None:
                 f"(`примеров={len(sims)}`, `БД=не затронута`, `SMTP=не отправлялся`):"
             ]
             for s in sims:
-                sp_pct = int(round(float(s.get("combined_spam_probability") or 0.0) * 100))
-                rt_str = ", ".join(f"{t['name']} ({int(round(t['confidence'] * 100))}%)" for t in (s.get("routed_terms") or [])) or "—"
+                sp_pct = round(float(s.get("combined_spam_probability") or 0.0) * 100)
+                rt_str = ", ".join(f"{t['name']} ({round(t['confidence'] * 100)}%)" for t in (s.get("routed_terms") or [])) or "—"
                 rec_str = ", ".join(s.get("simulated_recipients") or []) or "БЛОКИРОВАН (карантин)"
                 lines.append(
                     f"- `{s['id']}`: **{s['verdict']}** (`{s['spam_class']}`, спам=`{sp_pct}%`, "
@@ -1956,7 +1957,7 @@ def register_extension(server, client) -> None:
             if payload.get("noop"):
                 return _wrap(str(payload.get("message") or "Новых фасетов S1 не найдено."), payload, raw, rest_calls=4)
             added = ((payload.get("operation_detail") or {}).get("added_terms")) or []
-            added_txt = ", ".join(f"`{t['slug']}` ({t['name']}, {int(round(t['confidence'] * 100))}%)" for t in added)
+            added_txt = ", ".join(f"`{t['slug']}` ({t['name']}, {round(t['confidence'] * 100)}%)" for t in added)
             if payload.get("staged") and payload.get("revision"):
                 rev = payload["revision"]
                 body = (
@@ -1987,7 +1988,7 @@ def register_extension(server, client) -> None:
             )
             for fopp in (fa.get("missing_facet_opportunities") or [])[:12]:
                 mt_str = ", ".join(
-                    f"`{t['slug']}` ({t['name']}, {int(round(t['confidence'] * 100))}%)"
+                    f"`{t['slug']}` ({t['name']}, {round(t['confidence'] * 100)}%)"
                     for t in (fopp.get("missing_terms") or [])
                 )
                 lines.append(f"  · [MISSING FACET] `{fopp['entity_kind']} #{fopp['entity_id']}` **{fopp['entity_title']}**: {mt_str}")

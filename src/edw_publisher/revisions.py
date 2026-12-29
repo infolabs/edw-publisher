@@ -279,7 +279,14 @@ def stage_revision(
             "entity_kind": kind,
             "fields": copy.deepcopy(new_snapshot.get("fields") or live_snap["fields"]),
             "blocks": clean_blocks,
-            "term_ids": sorted(int(x) for x in (new_snapshot.get("term_ids") if "term_ids" in new_snapshot else live_snap["term_ids"])),
+            "term_ids": sorted(
+                int(x)
+                for x in (
+                    (new_snapshot.get("term_ids") or [])
+                    if "term_ids" in new_snapshot
+                    else live_snap["term_ids"]
+                )
+            ),
         }
         diff = compute_diff_summary(live_snap, normalized_snap)
         Rev.objects.filter(entity_id=real.pk, state="staged").update(state="superseded")

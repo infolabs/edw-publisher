@@ -422,8 +422,8 @@ def triage_form_submission(
         spam_probs = lex_override["spam_probs"]
         spam_class = lex_override["spam_class"]
     elif spam_ans and spam_ans.probabilities:
-        spam_probs = {k: round(float(v), 4) for k, v in spam_ans.probabilities.items()}
-        spam_class = str(spam_ans.choice or max(spam_probs, key=spam_probs.get))
+        spam_probs = {str(k): round(float(v), 4) for k, v in spam_ans.probabilities.items()}
+        spam_class = str(spam_ans.choice or max(spam_probs.items(), key=lambda kv: kv[1])[0])
     else:
         spam_class = str(getattr(spam_ans, "choice", None) or "legitimate")
         conf_v = float(getattr(spam_ans, "confidence", 0.85) or 0.85)
@@ -493,7 +493,7 @@ def triage_form_submission(
         verdict = "quarantine"
         if spam_class == "legitimate":
             non_legit = {k: v for k, v in spam_probs.items() if k != "legitimate"}
-            spam_class = max(non_legit, key=non_legit.get) if non_legit else "flood_gibberish"
+            spam_class = max(non_legit.items(), key=lambda kv: kv[1])[0] if non_legit else "flood_gibberish"
     elif combined_spam_prob >= s_thresh:
         verdict = "suspect"
     else:
@@ -641,7 +641,7 @@ def _infer_spam_subtype_for_gold(anon_state: dict[str, Any], triage: dict[str, A
     probs = triage.get("spam_probabilities") or {}
     non_legit = {k: float(v) for k, v in probs.items() if k in SPAM_CRITERIA and k != "legitimate"}
     if non_legit:
-        best_cls = max(non_legit, key=non_legit.get)
+        best_cls = max(non_legit.items(), key=lambda kv: kv[1])[0]
         if non_legit[best_cls] >= 0.04:
             return best_cls
     if len(body) < 100 and float(triage.get("priority_score") or 0.0) <= 0.60:

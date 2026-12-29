@@ -26,7 +26,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .. import conf, editorial, related, revisions, roles
-from ..ai import compiler, dataset as ai_dataset, resolver, service as ai_service, structural
+from ..ai import dataset as ai_dataset, resolver, service as ai_service, structural
 from ..blocks import registry as block_registry
 from ..blocks.loader import blocks_text, load_blocks
 from ..cache import invalidate_entity
@@ -881,7 +881,7 @@ def attach_media(request: HttpRequest) -> JsonResponse:
             except Exception:
                 w, h = 1000, 1000
         if w > 0 and h > 0:
-            loc = f"{int(round(fx * w))},{int(round(fy * h))}"
+            loc = f"{round(fx * w)},{round(fy * h)}"
         else:
             loc = f"{fx:.3f},{fy:.3f}"
         img_obj.subject_location = loc
@@ -1280,7 +1280,7 @@ def geo_audit(request: HttpRequest) -> JsonResponse:
             targets.append(("publication", p))
 
     bmap = load_blocks([obj.pk for _, obj in targets], live_only=False)
-    items = []
+    items: list[dict[str, Any]] = []
     for kind, obj in targets:
         blocks = bmap.get(obj.pk, [])
         url = absolute(obj.get_detail_url() if kind in ("publication", "person") else obj.path, request)
@@ -1328,7 +1328,7 @@ def geo_audit(request: HttpRequest) -> JsonResponse:
             "markdown_chars": len(md),
             "issues": issues,
         })
-    avg_score = round(sum(i["score"] for i in items) / len(items), 1) if items else 100.0
+    avg_score = round(sum(float(i["score"]) for i in items) / len(items), 1) if items else 100.0
     return _json_ok({
         "average_score": avg_score,
         "checked_count": len(items),

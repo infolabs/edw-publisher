@@ -323,8 +323,10 @@ def export_training_dataset(
             if slot.kind == "noul":
                 tid = slot.term_ids["yes"]
                 tslug = (slot.slugs or {}).get(tid, "")
-                t_prob = float(t_ans.get("noul")) if t_ans.get("noul") is not None else None
-                s_prob = float(s_ans.get("noul")) if s_ans.get("noul") is not None else None
+                t_noul = t_ans.get("noul")
+                s_noul = s_ans.get("noul")
+                t_prob = float(t_noul) if t_noul is not None else None
+                s_prob = float(s_noul) if s_noul is not None else None
                 if not has_gold and t_prob is None:
                     continue
                 is_pos = (tid in gold_set) if has_gold else bool(t_prob is not None and t_prob >= 0.5)
@@ -1097,9 +1099,13 @@ def export_published_corpus_dataset(
         if neg_cap > 0 and noul_neg_keys:
             # Prioritize sibling sub-rubrics under the same parent folder (hardest semantic contrast),
             # then deterministically hash-rank remaining negatives per article so coverage is uniform across corpus.
-            def _neg_rank(nk: str) -> tuple[int, str]:
-                is_sibling = 0 if slot_parent_folder.get(nk) in active_parent_folders else 1
-                digest = hashlib.sha1(f"{pub.pk}:{nk}".encode("utf-8")).hexdigest()
+            def _neg_rank(
+                nk: str,
+                _active: set[Any] = active_parent_folders,
+                _pk: Any = pub.pk,
+            ) -> tuple[int, str]:
+                is_sibling = 0 if slot_parent_folder.get(nk) in _active else 1
+                digest = hashlib.sha1(f"{_pk}:{nk}".encode("utf-8")).hexdigest()
                 return (is_sibling, digest)
 
             chosen_negs = sorted(noul_neg_keys, key=_neg_rank)[:neg_cap]

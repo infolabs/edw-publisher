@@ -532,7 +532,7 @@ def decode(
                                 "confidence": round(raw_noul, 3),
                                 "accepted": raw_noul >= noul_threshold, "question": key})
     quality = result.answers.get(QUALITY_KEY)
-    norm_suggestions = normalize_mptt_specificity(sorted(suggestions, key=lambda s: -s["confidence"]))
+    norm_suggestions = normalize_mptt_specificity(sorted(suggestions, key=lambda s: -float(s["confidence"])))
     return {
         "backend": result.backend,
         "model": result.model,
