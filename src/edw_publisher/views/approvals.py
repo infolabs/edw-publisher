@@ -105,6 +105,9 @@ def editorial_review(request: HttpRequest, token: str) -> HttpResponse:
             "flash_error": flash_error,
         },
     )
+    from ..preview_access import attach_preview_access_cookie
+
+    attach_preview_access_cookie(request, resp, entity_id=rev.entity_id, rev_id=rev.pk)
     return _set_private_headers(resp)
 
 

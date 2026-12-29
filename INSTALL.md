@@ -299,7 +299,7 @@ EDW_PUBLISHER = {
     <link rel="icon" href="{% static 'brand/favicon.svg' %}" type="image/svg+xml">
   {% endif %}
   ```
-- **Production `X-Accel-Redirect` Media Gate Note**: if your deployment serves `/media/` behind a strict `X-Accel-Redirect` allowlist gate (as in `infolabs-site`, `autism31-site`, and `ob-infolabs-site`), allow `/media/og_covers/` paths matching either `Publication.og_image_path` (live) or `Page.og_image_path` (`active=True, is_published=True`), as well as Filer files referenced by `SiteSettings` branding fields and `Page.og_image`.
+- **Production `X-Accel-Redirect` Media Gate & Draft Preview Cookie Note**: if your deployment serves `/media/` behind a strict `X-Accel-Redirect` allowlist gate (as in `infolabs-site`, `autism31-site`, and `ob-infolabs-site`), allow `/media/og_covers/` paths matching either `Publication.og_image_path` (live) or `Page.og_image_path` (`active=True, is_published=True`), as well as Filer files referenced by `SiteSettings` branding fields and `Page.og_image`. For unpublished draft / Shadow Draft media reviewed on mobile messengers (`/preview/<token>/` and `/editorial/review/<token>/`) without a Django `/admin/` session, `edw_publisher` automatically issues the short-lived signed `HttpOnly` cookie `edw_preview_access` (TTL `30 min`) — call `edw_publisher.preview_access.is_preview_authorized_media(request, clean_rel)` inside your `ope_media_gate` fallback (returning `Cache-Control: private, no-store` for non-public assets) and ensure Nginx passes `Set-Cookie` on `/preview/` and `/editorial/review/`.
 
 ---
 
@@ -351,12 +351,16 @@ Point `edw-mcp` (from `django-edw`) at your portal with `EDW_MCP_EXTENSIONS=edw_
         "EDW_PASSWORD_FILE": "/path/to/mcp_password",
         "EDW_MCP_ALLOW_WRITES": "1",
         "EDW_MCP_PROFILE": "full",
-        "EDW_MCP_EXTENSIONS": "edw_publisher.mcp_ext"
+        "EDW_MCP_EXTENSIONS": "edw_publisher.mcp_ext",
+        "EDW_MCP_UPLOAD_ROOTS": "/path/to/allowed/uploads:/path/to/workspace/media",
+        "EDW_MCP_DEFAULT_MEDIA_FOLDER": "Редакция"
       }
     }
   }
 }
 ```
+
+`EDW_MCP_UPLOAD_ROOTS` (colon-separated absolute directories; **fail-closed** when unset) enables Zero-Base64 streaming `multipart/form-data` uploads via `publisher_attach_media(source_path=...)` across messenger attachment buffers (`.dsh-im/group-files/...`), Web UI uploads (`.dsh-uploads/<sessionId>/`), and local IDE workspaces (Antigravity, Claude Code, Cursor) with `O_NOFOLLOW` symlink rejection, magic-byte & OOXML container validation (`<= 20 MB` image/document, `<= 50 MB` MP4/WebM; `.txt` and VBA-macro Office files rejected), and `client_sha256` server-side deduplication (`client_max_body_size 60m` recommended on Nginx for `/api/publisher/mcp/`).
 
 Set `EDW_MCP_PROFILE` to `full` (`50` tools: `16 edw_*` + `34 publisher_*`), `webmaster` (`42` tools), `journalist` (`17` tools), or `analyst` (`20` strictly read-only tools) to match the agent session's persona. During `initialize`, the server also returns concise operational `instructions` (automatically injected into the system prompt by harnesses such as DeepSeek Harness `@deepseek-ai/dsh-mcp-client`) and exposes `publisher://skills/edw-webmaster` + `publisher://prompts/catalog`.
 

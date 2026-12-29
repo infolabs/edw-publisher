@@ -727,6 +727,8 @@ def preview(request, token, as_markdown: bool = False):
     except signing.BadSignature:
         raise Http404 from None
 
+    from ..preview_access import attach_preview_access_cookie
+
     want_md = bool(as_markdown or request.GET.get("format") == "md" or _wants_markdown(request))
     rev_id = data.get("rev_id")
     if rev_id:
@@ -740,42 +742,54 @@ def preview(request, token, as_markdown: bool = False):
         if rkind == "page":
             if want_md:
                 request._edwpub_route = "preview:md"
-                return _markdown_response(page_markdown(request, virtual_obj, blocks_override=vblocks), private_preview=True)
-            request._edwpub_route = "preview"
-            return render_page(request, virtual_obj, preview=True, blocks_override=vblocks)
-        if rkind == "person":
+                resp = _markdown_response(page_markdown(request, virtual_obj, blocks_override=vblocks), private_preview=True)
+            else:
+                request._edwpub_route = "preview"
+                resp = render_page(request, virtual_obj, preview=True, blocks_override=vblocks)
+        elif rkind == "person":
             if want_md:
                 request._edwpub_route = "preview:md"
-                return _markdown_response(person_markdown(request, virtual_obj, preview=True, blocks_override=vblocks), private_preview=True)
-            request._edwpub_route = "preview"
-            return render_person(request, virtual_obj, preview=True, blocks_override=vblocks)
-        if want_md:
-            request._edwpub_route = "preview:md"
-            return _markdown_response(publication_markdown(request, virtual_obj, preview=True, blocks_override=vblocks), private_preview=True)
-        request._edwpub_route = "preview"
-        return render_publication(request, virtual_obj, preview=True, blocks_override=vblocks)
+                resp = _markdown_response(person_markdown(request, virtual_obj, preview=True, blocks_override=vblocks), private_preview=True)
+            else:
+                request._edwpub_route = "preview"
+                resp = render_person(request, virtual_obj, preview=True, blocks_override=vblocks)
+        else:
+            if want_md:
+                request._edwpub_route = "preview:md"
+                resp = _markdown_response(publication_markdown(request, virtual_obj, preview=True, blocks_override=vblocks), private_preview=True)
+            else:
+                request._edwpub_route = "preview"
+                resp = render_publication(request, virtual_obj, preview=True, blocks_override=vblocks)
+        return attach_preview_access_cookie(request, resp, entity_id=rev.entity_id, rev_id=rev.pk)
 
     kind = data.get("kind", "publication")
+    target_pk = int(data["pk"])
     if kind == "page":
-        page_obj = get_object_or_404(_model("PAGE_MODEL"), pk=data["pk"])
+        page_obj = get_object_or_404(_model("PAGE_MODEL"), pk=target_pk)
         if want_md:
             request._edwpub_route = "preview:md"
-            return _markdown_response(page_markdown(request, page_obj), private_preview=True)
-        request._edwpub_route = "preview"
-        return render_page(request, page_obj, preview=True)
+            resp = _markdown_response(page_markdown(request, page_obj), private_preview=True)
+        else:
+            request._edwpub_route = "preview"
+            resp = render_page(request, page_obj, preview=True)
+        return attach_preview_access_cookie(request, resp, entity_id=page_obj.pk)
     if kind == "person":
-        person_obj = get_object_or_404(_model("PERSON_MODEL"), pk=data["pk"])
+        person_obj = get_object_or_404(_model("PERSON_MODEL"), pk=target_pk)
         if want_md:
             request._edwpub_route = "preview:md"
-            return _markdown_response(person_markdown(request, person_obj, preview=True), private_preview=True)
-        request._edwpub_route = "preview"
-        return render_person(request, person_obj, preview=True)
-    pub = get_object_or_404(_model("PUBLICATION_MODEL"), pk=data["pk"])
+            resp = _markdown_response(person_markdown(request, person_obj, preview=True), private_preview=True)
+        else:
+            request._edwpub_route = "preview"
+            resp = render_person(request, person_obj, preview=True)
+        return attach_preview_access_cookie(request, resp, entity_id=person_obj.pk)
+    pub = get_object_or_404(_model("PUBLICATION_MODEL"), pk=target_pk)
     if want_md:
         request._edwpub_route = "preview:md"
-        return _markdown_response(publication_markdown(request, pub, preview=True), private_preview=True)
-    request._edwpub_route = "preview"
-    return render_publication(request, pub, preview=True)
+        resp = _markdown_response(publication_markdown(request, pub, preview=True), private_preview=True)
+    else:
+        request._edwpub_route = "preview"
+        resp = render_publication(request, pub, preview=True)
+    return attach_preview_access_cookie(request, resp, entity_id=pub.pk)
 
 
 # --- GEO / robots / sitemaps -------------------------------------------------------

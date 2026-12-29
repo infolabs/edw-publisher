@@ -104,7 +104,7 @@ def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, An
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json; charset=utf-8",
-        "User-Agent": f"edw-mcp-publisher/0.2.1 (node={_mcp_client_node()})",
+        "User-Agent": f"edw-mcp-publisher/0.2.2 (node={_mcp_client_node()})",
     }
     auth = client._auth_header()
     if auth:
@@ -122,6 +122,115 @@ def _post_json(client, path: str, payload: dict[str, Any]) -> tuple[dict[str, An
         except Exception:
             msg = err_bytes.decode("utf-8", errors="replace")[:500]
         raise RuntimeError(f"HTTP {exc.code}: {msg}") from exc
+
+
+def _post_multipart_stream(
+    client,
+    path: str,
+    fields: dict[str, Any],
+    *,
+    file_field: str = "file",
+    filename: str,
+    fp,
+    file_size: int,
+    mime_type: str,
+) -> tuple[dict[str, Any], int]:
+    """Stream an open file handle as ``multipart/form-data`` in 64 KiB chunks (0 bytes Base64)."""
+    if hasattr(client, "post_multipart"):
+        return client.post_multipart(
+            path,
+            fields=fields,
+            file_field=file_field,
+            filename=filename,
+            fp=fp,
+            file_size=file_size,
+            mime_type=mime_type,
+        )
+
+    import http.client
+    import uuid
+
+    from .media_intake import STREAM_CHUNK_BYTES
+
+    rel = path if path.startswith("/") else f"/{path}"
+    url = f"{client.base_url}{rel}"
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "http").lower()
+    host = parts.hostname
+    if not host:
+        raise RuntimeError(f"Некорректный base_url клиента MCP: '{client.base_url}'.")
+    req_target = parts.path or "/"
+    if parts.query:
+        req_target = f"{req_target}?{parts.query}"
+
+    boundary = f"----EdwMcpBoundary{uuid.uuid4().hex}"
+    preamble_chunks: list[bytes] = []
+    for k, v in fields.items():
+        if v is None or v == "":
+            continue
+        safe_key = str(k).replace('"', "").replace("\r", "").replace("\n", "")
+        preamble_chunks.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{safe_key}"\r\n\r\n{v}\r\n'.encode("utf-8")
+        )
+    safe_disp_name = filename.replace("\\", "_").replace('"', "'").replace("\r", "").replace("\n", "")
+    preamble_chunks.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_disp_name}"\r\n'
+            f"Content-Type: {mime_type}\r\n\r\n"
+        ).encode("utf-8")
+    )
+    preamble = b"".join(preamble_chunks)
+    epilogue = f"\r\n--{boundary}--\r\n".encode("utf-8")
+    total_len = len(preamble) + int(file_size) + len(epilogue)
+
+    upload_timeout = max(float(getattr(client, "timeout", 30) or 30), 120.0)
+    if scheme == "https":
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+            host,
+            port=parts.port,
+            timeout=upload_timeout,
+            context=getattr(client, "_ssl_ctx", None),
+        )
+    else:
+        conn = http.client.HTTPConnection(host, port=parts.port, timeout=upload_timeout)
+
+    try:
+        conn.putrequest("POST", req_target)
+        conn.putheader("Accept", "application/json")
+        conn.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
+        conn.putheader("Content-Length", str(total_len))
+        conn.putheader("User-Agent", f"edw-mcp-publisher/0.2.2 (node={_mcp_client_node()})")
+        auth = client._auth_header()
+        if auth:
+            conn.putheader("Authorization", auth)
+        conn.endheaders()
+
+        conn.send(preamble)
+        fp.seek(0)
+        sent = 0
+        while True:
+            chunk = fp.read(STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            conn.send(chunk)
+            sent += len(chunk)
+        if sent != int(file_size):
+            raise RuntimeError(f"Сбой потоковой отправки: отправлено {sent} байт вместо {file_size}.")
+        conn.send(epilogue)
+
+        resp = conn.getresponse()
+        resp_bytes = resp.read()
+        if resp.status >= 400:
+            try:
+                parsed = json.loads(resp_bytes.decode("utf-8"))
+                msg = parsed.get("error") or str(parsed)
+            except Exception:
+                msg = resp_bytes.decode("utf-8", errors="replace")[:500]
+            raise RuntimeError(f"HTTP {resp.status}: {msg}")
+        return json.loads(resp_bytes.decode("utf-8")), len(resp_bytes)
+    finally:
+        conn.close()
 
 
 def _wrap(
@@ -617,36 +726,102 @@ def register_extension(server, client) -> None:
     ))
 
     def handle_attach(args: dict[str, Any]) -> ToolResult:
-        payload, raw = _post_json(client, "/api/publisher/mcp/media/attach/", args)
+        from .media_intake import open_sandboxed_upload_source
+
+        src_path = str(args.get("source_path") or "").strip()
+        has_b64 = bool(args.get("content_base64"))
+        if src_path and has_b64:
+            raise ValueError("Передайте либо 'source_path' (рекомендуется), либо 'content_base64', но не оба параметра сразу.")
+
+        default_folder = (os.environ.get("EDW_MCP_DEFAULT_MEDIA_FOLDER") or "").strip()
+        is_focal_only = bool(args.get("file_id") and not src_path and not has_b64)
+
+        if src_path:
+            with open_sandboxed_upload_source(
+                src_path,
+                requested_kind=str(args.get("kind") or ""),
+                explicit_filename=str(args.get("filename") or ""),
+            ) as prepared:
+                form_fields: dict[str, Any] = {
+                    "filename": prepared.filename,
+                    "kind": prepared.kind,
+                    "client_sha256": prepared.client_sha256,
+                    "folder": args.get("folder") or default_folder or "",
+                    "title": args.get("title") or "",
+                    "description": args.get("description") or "",
+                    "alt": args.get("alt") or "",
+                    "caption": args.get("caption") or "",
+                    "entity_id": args.get("entity_id"),
+                    "focal_x": args.get("focal_x"),
+                    "focal_y": args.get("focal_y"),
+                }
+                payload, raw = _post_multipart_stream(
+                    client,
+                    "/api/publisher/mcp/media/attach/",
+                    form_fields,
+                    filename=prepared.filename,
+                    fp=prepared.fp,
+                    file_size=prepared.size,
+                    mime_type=prepared.mime_type,
+                )
+        else:
+            req_args = dict(args)
+            if not is_focal_only and not req_args.get("folder") and default_folder:
+                req_args["folder"] = default_folder
+            payload, raw = _post_json(client, "/api/publisher/mcp/media/attach/", req_args)
+
         focal_note = (
             f" · точка фокуса `subject_location={payload['subject_location']}`"
             if payload.get("subject_location")
             else ""
         )
-        verb = "Обновлена точка фокуса файла" if (args.get("file_id") and not args.get("content_base64")) else "Загружен файл"
+        dims_note = (
+            f" · `{payload['width']}×{payload['height']}px`"
+            if payload.get("width") and payload.get("height")
+            else ""
+        )
+        if is_focal_only:
+            verb = "Обновлена точка фокуса файла"
+        elif payload.get("reused"):
+            verb = "Переиспользован существующий файл (client_sha256 совпал)"
+        else:
+            verb = "Загружен файл"
         body = (
             f"{verb} Filer `#{payload['file_id']}` (`{payload['kind']}`, "
-            f"`{payload['filename']}`, `{payload['size']} байт`{focal_note}): {payload['url']}"
+            f"`{payload['filename']}`, `{payload['size']} байт`{dims_note}{focal_note}): {payload['url']}"
         )
         return _wrap(body, payload, raw, rest_calls=3)
 
     server.register_tool(ToolSpec(
         name="publisher_attach_media",
-        title="Загрузить медиафайл в Filer или задать точку фокуса портрета",
+        title="Загрузить медиафайл в Filer (потоково по source_path или base64) либо задать точку фокуса",
         description=(
-            "Загружает изображение/документ (base64, до 20 МБ, с автоконвертацией тяжёлых растров в WebP) или видеоролик "
-            "(MP4/WebM до 50 МБ) в django-filer, либо обновляет умную точку фокуса кадрирования "
-            "(`focal_x`, `focal_y` в диапазоне 0..1 → `subject_location`) для существующего `file_id` без повторной загрузки файла."
+            "Загружает в django-filer изображение (JPEG/PNG/WebP/GIF до 20 МБ, с автоконвертацией тяжёлых растров в WebP), "
+            "документ (PDF/DOCX/XLSX/PPTX/ODT/RTF до 20 МБ; .txt запрещены — читайте их текстовыми инструментами) "
+            "или видеоролик (MP4/WebM до 50 МБ), либо обновляет умную точку фокуса кадрирования "
+            "(`focal_x`, `focal_y` в диапазоне 0..1 → `subject_location`) для существующего `file_id`. "
+            "Предпочтительный режим без Base64 в контексте: передайте локальный `source_path` внутри разрешённых корней "
+            "`EDW_MCP_UPLOAD_ROOTS` (поддерживаются буферы мессенджеров `.dsh-im/`, загрузки `.dsh-uploads/` и локальные рабочие директории IDE; "
+            "повторная отправка того же файла идемпотентна по `client_sha256` и возвращает `reused=true`)."
         ),
         input_schema={
             "type": "object",
             "properties": {
+                "source_path": {
+                    "type": "string",
+                    "description": (
+                        "Путь к локальному файлу внутри разрешённых директорий EDW_MCP_UPLOAD_ROOTS "
+                        "(потоковая отправка multipart/form-data с 0 байт Base64 в контексте LLM)."
+                    ),
+                },
                 "file_id": {"type": "integer", "description": "ID существующего изображения Filer для обновления focal_x/focal_y."},
-                "filename": {"type": "string"},
-                "content_base64": {"type": "string"},
+                "filename": {"type": "string", "description": "Имя файла (при использовании source_path определяется автоматически)."},
+                "content_base64": {"type": "string", "description": "Устаревший режим загрузки мелких буферов в Base64 (предпочитайте source_path)."},
+                "client_sha256": {"type": "string", "description": "Опциональный SHA-256 исходного файла для серверной дедупликации."},
                 "kind": {"type": "string", "enum": ["image", "file", "video"]},
-                "folder": {"type": "string"},
+                "folder": {"type": "string", "description": "Папка в django-filer (по умолчанию EDW_MCP_DEFAULT_MEDIA_FOLDER или 'Редакция')."},
                 "title": {"type": "string"},
+                "description": {"type": "string"},
                 "alt": {"type": "string"},
                 "caption": {"type": "string"},
                 "entity_id": {"type": "integer"},
@@ -2225,8 +2400,9 @@ def register_extension(server, client) -> None:
         server.append_instructions(
             f"EDW Publisher + Graft MCP (`EDW_MCP_PROFILE={active_prof}`): управляемый контур ИИ-вебмастера и семантической аналитики.\n"
             "1. ПЕРВЫЙ ШАГ: перед изменением контента вызови `publisher_get_mcp_policy` (режим `allow_publish` vs `draft_only` и статус живого ONNX-воркера `s1_pull_worker`) и при сборке секций сверяйся с `publisher_get_design_system` (24 типизированных блока, включая `video` 9:16 Split Showcase с главами, `feature_cards`, `comparison_table`, `step_timeline`, `doc_links`, `datamart_embed`, `cv_*`). Не верстай многоколоночные сетки сырым HTML внутри `rich_text`.\n"
-            "2. ХИРУРГИЯ БЛОКОВ: для правок существующих страниц/кейсов/CV всегда используй `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block` вместо перезаписи всего массива `blocks`.\n"
-            "3. КОНТРОЛЬ КАЧЕСТВА И WHY-404: после правок запускай `publisher_preflight_check` (цель `100/100`) и мультимодальный `publisher_visual_snapshot` (Desktop + Mobile WebP). Всегда проверяй поле `public_reachability`: если `is_publicly_reachable=false` (например, создана `staged`-ревизия в режиме `draft_only`), явно объясни это пользователю и передай `recommended_share_url` (`/preview/<token>/`) либо карточку one-tap приёмки `/editorial/review/<token>/` через `publisher_manage_approvals`.\n"
-            "4. ГИБРИДНЫЙ RAG, СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР, РЕЕСТР МОДЕЛЕЙ И ZERO-PII: используй `publisher_knowledge_search` для быстрого (~300–500 токенов) поиска фактов, номеров свидетельств и блоков по базе знаний портала; `publisher_analyze_draft` (`publication_id` / `person_id` / `layout_id`) — для 1-клик S1-предразметки статей, компетенций сотрудников и профилей маршрутизации шаблонов вёрстки; `edw_manage_s1_models` (`status` / `trigger_train` / `activate` / `rollback`) — для мониторинга активной версии ONNX-модели `Laya` на воркере, запуска дообучения по эталонам Gold со шлюзом `RegressionGate` и горячего переключения (`Hot-Swap < 1 с`); `edw_s1_classify` — для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `edw_export_s1_dataset` — для выгрузки обезличенного датасета дистилляции и метрик Shadow Agreement; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `edw_save_datamart(action='update', data_mart='...', active=false)` — для обратимого снятия активности с витрины без потери условий (боевые витрины `datamart_embed` защищены от удаления); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
-            "5. РЕСУРСЫ MCP: подробный регламент доступен через `publisher://skills/edw-webmaster`, схемы 24 блоков — `publisher://design-system/catalog`, 5 сценарных плейбуков — `publisher://prompts/catalog`, интерактивная студия — `ui://edw-publisher/studio.html`."
+            "2. ХИРУРГИЯ БЛОКОВ И АНТИДУБЛИ ЧЕРНОВИКОВ: для правок существующих страниц/кейсов/CV всегда используй `publisher_patch_block`, `publisher_insert_block`, `publisher_move_block`, `publisher_delete_block` вместо перезаписи всего массива `blocks`. Если `publisher_upsert_publication` вернул `HTTP 400` на этапе валидации блоков, проверь `publisher_list_publications(status='draft')` и передавай `publication_id` при повторе, чтобы не создавать дубли черновиков.\n"
+            "3. МЕДИА БЕЗ BASE64 (`source_path`) И ОБЛОЖКИ: загружай локальные файлы и буферы мессенджеров через `publisher_attach_media(source_path=...)` (потоковый `multipart/form-data` внутри корней `EDW_MCP_UPLOAD_ROOTS`, `0 байт` Base64 в контексте, идемпотентность по `client_sha256`). Файлы `.txt` в Filer не загружаются — читай их текстовым инструментом и переноси текст/цитату в контент-блоки; главное горизонтальное фото публикации размещай блоком `figure` на `position=0`.\n"
+            "4. КОНТРОЛЬ КАЧЕСТВА И WHY-404: после правок запускай `publisher_preflight_check` (цель `100/100`) и мультимодальный `publisher_visual_snapshot` (Desktop + Mobile WebP). Всегда проверяй поле `public_reachability`: если `is_publicly_reachable=false` (например, создана `staged`-ревизия в режиме `draft_only`), явно объясни это пользователю и передай `recommended_share_url` (`/preview/<token>/`) либо карточку one-tap приёмки `/editorial/review/<token>/` через `publisher_manage_approvals`.\n"
+            "5. ГИБРИДНЫЙ RAG, СЕМАНТИЧЕСКИЙ ГРАФ, S1-СОПРОЦЕССОР, РЕЕСТР МОДЕЛЕЙ И ZERO-PII: используй `publisher_knowledge_search` для быстрого (~300–500 токенов) поиска фактов, номеров свидетельств и блоков по базе знаний портала; `publisher_analyze_draft` (`publication_id` / `person_id` / `layout_id`) — для 1-клик S1-предразметки статей, компетенций сотрудников и профилей маршрутизации шаблонов вёрстки; `edw_manage_s1_models` (`status` / `trigger_train` / `activate` / `rollback`) — для мониторинга активной версии ONNX-модели `Laya` на воркере, запуска дообучения по эталонам Gold со шлюзом `RegressionGate` и горячего переключения (`Hot-Swap < 1 с`); `edw_s1_classify` — для пакетной классификации до 25 объектов/текстов по таксономии `Term`, ОРД/`erid`-контроля и произвольных `custom_questions` без расхода контекста LLM; `edw_export_s1_dataset` — для выгрузки обезличенного датасета дистилляции и метрик Shadow Agreement; `publisher_manage_form(action='simulate')` — для dry-run проверки S1-антиспама и маршрутизации форм; `publisher_semantic_gardener` — для автоперелинковки `<a data-entity-ref='ID'>`, сверки фактов и поиска пропущенных фасетов витрин (`include_s1_facets=true` / `apply_facets=true`); `edw_save_datamart(action='update', data_mart='...', active=false)` — для обратимого снятия активности с витрины без потери условий (боевые витрины `datamart_embed` защищены от удаления); `publisher_site_health_audit` — для сводного аудита портала за 1 вызов. Никогда не запрашивай сырые ПДн из форм.\n"
+            "6. РЕСУРСЫ MCP: подробный регламент доступен через `publisher://skills/edw-webmaster`, схемы 24 блоков — `publisher://design-system/catalog`, 5 сценарных плейбуков — `publisher://prompts/catalog`, интерактивная студия — `ui://edw-publisher/studio.html`."
         )

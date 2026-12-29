@@ -812,12 +812,58 @@ def upsert_page(request: HttpRequest) -> JsonResponse:
 @editorial_api(roles.JOURNALIST)
 @require_POST
 def attach_media(request: HttpRequest) -> JsonResponse:
-    try:
-        body = _parse_json(request)
-    except ValueError as exc:
-        return _json_error(str(exc))
+    import hashlib
+    import io
 
+    from django.core.cache import cache
     from filer.models import File as FilerFile, Folder, Image as FilerImage
+
+    from ..media_intake import (
+        STREAM_CHUNK_BYTES,
+        MediaIntakeError,
+        sanitize_filename_for_format,
+        sniff_and_validate_media,
+        storage_safe_ascii_filename,
+    )
+
+    ctype = (request.content_type or "").lower()
+    is_multipart = ctype.startswith("multipart/form-data")
+
+    if is_multipart:
+        post = request.POST
+        uploaded_file = request.FILES.get("file")
+        b64 = None
+        existing_fid = post.get("file_id") or None
+        filename = str(post.get("filename") or "").strip()
+        requested_kind = str(post.get("kind") or "").strip().lower()
+        folder_name = str(post.get("folder") or "Редакция").strip() or "Редакция"
+        title = str(post.get("title") or "").strip()
+        description = str(post.get("description") or "").strip()
+        alt = str(post.get("alt") or "").strip()
+        caption = str(post.get("caption") or "").strip()
+        entity_id = post.get("entity_id") or None
+        focal_x = post.get("focal_x") if post.get("focal_x") not in (None, "") else None
+        focal_y = post.get("focal_y") if post.get("focal_y") not in (None, "") else None
+        claimed_sha256 = str(post.get("client_sha256") or "").strip().lower()
+    else:
+        try:
+            body = _parse_json(request)
+        except ValueError as exc:
+            return _json_error(str(exc))
+        uploaded_file = None
+        b64 = body.get("content_base64")
+        existing_fid = body.get("file_id")
+        filename = str(body.get("filename") or "").strip()
+        requested_kind = str(body.get("kind") or "").strip().lower()
+        folder_name = str(body.get("folder") or "Редакция").strip() or "Редакция"
+        title = str(body.get("title") or "").strip()
+        description = str(body.get("description") or "").strip()
+        alt = str(body.get("alt") or "").strip()
+        caption = str(body.get("caption") or "").strip()
+        entity_id = body.get("entity_id")
+        focal_x = body.get("focal_x")
+        focal_y = body.get("focal_y")
+        claimed_sha256 = str(body.get("client_sha256") or "").strip().lower()
 
     def _apply_focal_to_filer_image(img_obj, fx_raw, fy_raw) -> str:
         if fx_raw is None and fy_raw is None:
@@ -842,98 +888,17 @@ def attach_media(request: HttpRequest) -> JsonResponse:
         img_obj.save(update_fields=["subject_location"])
         return loc
 
-    # Support updating focal_x / focal_y on an already-uploaded FilerImage without re-uploading bytes!
-    existing_fid = body.get("file_id")
-    filename = str(body.get("filename") or "").strip()
-    b64 = body.get("content_base64")
-    if existing_fid and not b64:
-        img_existing = get_object_or_404(FilerImage, pk=int(existing_fid))
-        loc = _apply_focal_to_filer_image(img_existing, body.get("focal_x"), body.get("focal_y"))
-        return _json_ok({
-            "file_id": img_existing.pk,
-            "kind": "image",
-            "filename": img_existing.original_filename,
-            "size": img_existing.size,
-            "sha1": img_existing.sha1,
-            "subject_location": loc,
-            "url": absolute(img_existing.url, request) if getattr(img_existing, "url", "") else "",
-        }, status=200)
-
-    if not filename or not b64:
-        return _json_error("Обязательны 'filename' и 'content_base64' (либо 'file_id' + 'focal_x'/'focal_y').")
-    try:
-        raw = base64.b64decode(b64)
-    except binascii.Error:
-        return _json_error("Некорректный base64 в 'content_base64'.")
-    kind = str(body.get("kind") or "").lower()
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    is_video = kind == "video" or (not kind and ext in {"mp4", "webm", "mov"})
-    max_bytes = (50 if is_video else 20) * 1024 * 1024
-    if len(raw) > max_bytes:
-        return _json_error(f"Размер файла превышает лимит {max_bytes // (1024 * 1024)} МБ.")
-
-    is_image = (not is_video) and (kind == "image" or (not kind and ext in {"jpg", "jpeg", "png", "webp", "gif"}))
-
-    # Auto-normalize oversized / uncompressed opaque raster images (> 200 KB) to WebP
-    if is_image and ext in {"png", "jpg", "jpeg", "bmp", "tiff", "tif"} and len(raw) > 200 * 1024:
-        try:
-            import io
-            from PIL import Image as PilImage, ImageOps as PilImageOps
-
-            with PilImage.open(io.BytesIO(raw)) as pil_in:
-                im = PilImageOps.exif_transpose(pil_in)
-                has_alpha = (
-                    (im.mode in ("RGBA", "LA") and im.getchannel("A").getextrema()[0] < 255)
-                    or (im.mode == "P" and "transparency" in im.info)
-                )
-                w, h = im.size
-                if max(w, h) > 1600:
-                    im.thumbnail((1600, 1600), PilImage.Resampling.LANCZOS)
-                if not has_alpha:
-                    im = im.convert("RGB")
-                else:
-                    im = im.convert("RGBA")
-                out_buf = io.BytesIO()
-                im.save(out_buf, format="WEBP", quality=86, method=6)
-                webp_bytes = out_buf.getvalue()
-                if len(webp_bytes) < len(raw):
-                    raw = webp_bytes
-                    stem = filename.rsplit(".", 1)[0] if "." in filename else filename
-                    filename = f"{stem}.webp"
-                    ext = "webp"
-        except Exception:
-            pass
-
-    folder_name = str(body.get("folder") or "Редакция")
-    folder, _ = Folder.objects.get_or_create(name=folder_name, parent=None)
-
-    Model = FilerImage if is_image else FilerFile
-    obj = Model(
-        folder=folder,
-        original_filename=filename,
-        name=str(body.get("title") or filename),
-        description=str(body.get("description") or ""),
-        owner=request.user,
-        is_public=True,
-    )
-    if is_image and hasattr(obj, "default_alt_text"):
-        obj.default_alt_text = str(body.get("alt") or body.get("title") or "")
-        obj.default_caption = str(body.get("caption") or "")
-    obj.file.save(filename, ContentFile(raw), save=True)
-    subj_loc = ""
-    if is_image and (body.get("focal_x") is not None or body.get("focal_y") is not None):
-        subj_loc = _apply_focal_to_filer_image(obj, body.get("focal_x"), body.get("focal_y"))
-
-    entity_id = body.get("entity_id")
-    if entity_id:
+    def _link_entity_if_requested(filer_obj, *, is_img: bool, log_comment: str) -> None:
+        if not entity_id:
+            return
         from edw.models.entity import EntityModel
         from edw.models.related.entity_file import EntityFileModel
         from edw.models.related.entity_image import EntityImageModel
 
-        if is_image:
-            EntityImageModel.objects.get_or_create(entity_id=int(entity_id), image=obj)
+        if is_img:
+            EntityImageModel.objects.get_or_create(entity_id=int(entity_id), image=filer_obj)
         else:
-            EntityFileModel.objects.get_or_create(entity_id=int(entity_id), file=obj)
+            EntityFileModel.objects.get_or_create(entity_id=int(entity_id), file=filer_obj)
         target_ent = EntityModel.objects.filter(pk=int(entity_id)).first()
         if target_ent is not None:
             editorial.log_event(
@@ -942,16 +907,240 @@ def attach_media(request: HttpRequest) -> JsonResponse:
                 "attach_media",
                 "",
                 "attached",
-                comment=str(body.get("description") or body.get("title") or filename)[:240],
+                comment=log_comment[:240],
                 via="mcp",
-                changed_fields={"file_id": obj.pk, "filename": obj.original_filename},
+                changed_fields={"file_id": filer_obj.pk, "filename": filer_obj.original_filename},
             )
+
+    def _filer_file_exists_on_disk(filer_obj) -> bool:
+        f_field = getattr(filer_obj, "file", None)
+        if not f_field or not getattr(f_field, "name", ""):
+            return False
+        try:
+            return bool(f_field.storage.exists(f_field.name))
+        except Exception:
+            return False
+
+    # 1. Updating focal_x / focal_y on an already-uploaded FilerImage without re-uploading bytes
+    if existing_fid and uploaded_file is None and not b64:
+        img_existing = get_object_or_404(FilerImage, pk=int(existing_fid))
+        loc = _apply_focal_to_filer_image(img_existing, focal_x, focal_y)
+        return _json_ok({
+            "status": "updated",
+            "reused": True,
+            "file_id": img_existing.pk,
+            "kind": "image",
+            "filename": img_existing.original_filename,
+            "size": int(img_existing.size or 0),
+            "width": int(getattr(img_existing, "_width", 0) or 0),
+            "height": int(getattr(img_existing, "_height", 0) or 0),
+            "sha1": img_existing.sha1,
+            "subject_location": loc,
+            "url": absolute(img_existing.url, request) if getattr(img_existing, "url", "") else "",
+        }, status=200)
+
+    # 2. Validate incoming stream (multipart) or base64 buffer (JSON)
+    raw_bytes: bytes | None = None
+    if uploaded_file is not None:
+        if not filename:
+            filename = str(getattr(uploaded_file, "name", "") or "").strip()
+        raw_size = int(getattr(uploaded_file, "size", 0) or 0)
+        uploaded_file.seek(0)
+        head = uploaded_file.read(64)
+        uploaded_file.seek(0)
+        try:
+            detected = sniff_and_validate_media(
+                head,
+                raw_size,
+                filename=filename,
+                requested_kind=requested_kind,
+                zip_source=uploaded_file,
+            )
+        except MediaIntakeError as exc:
+            return _json_error(str(exc), status=400)
+
+        sha256_h = hashlib.sha256()
+        sha1_h = hashlib.sha1()
+        uploaded_file.seek(0)
+        for chunk in uploaded_file.chunks(STREAM_CHUNK_BYTES):
+            sha256_h.update(chunk)
+            sha1_h.update(chunk)
+        uploaded_file.seek(0)
+        actual_sha256 = sha256_h.hexdigest()
+        actual_sha1 = sha1_h.hexdigest()
+    else:
+        if not filename or not b64:
+            return _json_error(
+                "Обязательны 'file' (multipart/form-data) либо 'filename' и 'content_base64' "
+                "(либо 'file_id' + 'focal_x'/'focal_y')."
+            )
+        try:
+            raw_bytes = base64.b64decode(b64)
+        except binascii.Error:
+            return _json_error("Некорректный base64 в 'content_base64'.")
+        raw_size = len(raw_bytes)
+        try:
+            detected = sniff_and_validate_media(
+                raw_bytes[:64],
+                raw_size,
+                filename=filename,
+                requested_kind=requested_kind,
+                zip_source=io.BytesIO(raw_bytes),
+            )
+        except MediaIntakeError as exc:
+            return _json_error(str(exc), status=400)
+        actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        actual_sha1 = hashlib.sha1(raw_bytes).hexdigest()
+
+    if claimed_sha256 and claimed_sha256 != actual_sha256:
+        return _json_error(
+            "Контрольная сумма 'client_sha256' не совпадает с фактически полученными байтами файла.",
+            status=400,
+        )
+
+    filename = sanitize_filename_for_format(
+        filename,
+        detected["format"],
+        detected["ext"],
+        strip_batch_prefix=False,
+    )
+    media_kind = detected["kind"]  # "image" | "file" | "video"
+    is_image = media_kind == "image"
+
+    folder, _ = Folder.objects.get_or_create(name=folder_name, parent=None)
+    Model = FilerImage if is_image else FilerFile
+    idem_cache_key = f"edwpub:media_idem:v1:{folder.pk}:{actual_sha256}"
+
+    # 3. Server-side idempotency when client_sha256 is supplied (prevents duplicate Filer objects on retry)
+    if claimed_sha256:
+        existing_obj = None
+        cached_pk = cache.get(idem_cache_key)
+        if cached_pk:
+            existing_obj = Model.objects.filter(pk=int(cached_pk), folder=folder).first()
+        if existing_obj is None:
+            existing_obj = Model.objects.filter(folder=folder, sha1=actual_sha1).order_by("-id").first()
+            if existing_obj is not None and not is_image and FilerImage.objects.filter(pk=existing_obj.pk).exists():
+                existing_obj = None
+        if existing_obj is not None and _filer_file_exists_on_disk(existing_obj):
+            cache.set(idem_cache_key, existing_obj.pk, 7 * 24 * 3600)
+            subj_loc_existing = getattr(existing_obj, "subject_location", "") or ""
+            if is_image and (focal_x is not None or focal_y is not None):
+                subj_loc_existing = _apply_focal_to_filer_image(existing_obj, focal_x, focal_y)
+            _link_entity_if_requested(
+                existing_obj,
+                is_img=is_image,
+                log_comment=description or title or existing_obj.original_filename or filename,
+            )
+            reused_payload: dict[str, Any] = {
+                "status": "reused",
+                "reused": True,
+                "file_id": existing_obj.pk,
+                "kind": media_kind,
+                "filename": existing_obj.original_filename,
+                "size": int(existing_obj.size or raw_size),
+                "sha1": existing_obj.sha1,
+                "client_sha256": actual_sha256,
+                "subject_location": subj_loc_existing,
+                "url": absolute(existing_obj.url, request) if getattr(existing_obj, "url", "") else "",
+            }
+            if is_image:
+                reused_payload["width"] = int(getattr(existing_obj, "_width", 0) or 0)
+                reused_payload["height"] = int(getattr(existing_obj, "_height", 0) or 0)
+            return _json_ok(reused_payload, status=200)
+
+    # 4. Materialize image (with WebP auto-optimization for heavy rasters) or stream file/video untouched
+    img_w = 0
+    img_h = 0
+    if is_image:
+        if raw_bytes is None and uploaded_file is not None:
+            uploaded_file.seek(0)
+            raw_bytes = uploaded_file.read()
+        assert raw_bytes is not None
+        ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        if ext in {"png", "jpg", "jpeg", "bmp", "tiff", "tif"} and len(raw_bytes) > 200 * 1024:
+            try:
+                from PIL import Image as PilImage, ImageOps as PilImageOps
+
+                with PilImage.open(io.BytesIO(raw_bytes)) as pil_in:
+                    im = PilImageOps.exif_transpose(pil_in)
+                    has_alpha = (
+                        (im.mode in ("RGBA", "LA") and im.getchannel("A").getextrema()[0] < 255)
+                        or (im.mode == "P" and "transparency" in im.info)
+                    )
+                    w, h = im.size
+                    if max(w, h) > 1600:
+                        im.thumbnail((1600, 1600), PilImage.Resampling.LANCZOS)
+                    im = im.convert("RGBA" if has_alpha else "RGB")
+                    out_buf = io.BytesIO()
+                    im.save(out_buf, format="WEBP", quality=86, method=6)
+                    webp_bytes = out_buf.getvalue()
+                    if len(webp_bytes) < len(raw_bytes):
+                        raw_bytes = webp_bytes
+                        stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+                        filename = f"{stem}.webp"
+            except Exception:
+                pass
+        try:
+            from PIL import Image as PilImage
+
+            with PilImage.open(io.BytesIO(raw_bytes)) as pim_dim:
+                img_w, img_h = pim_dim.size
+        except Exception:
+            img_w, img_h = 0, 0
+        final_size = len(raw_bytes)
+    else:
+        final_size = raw_size
+
+    obj = Model(
+        folder=folder,
+        original_filename=filename,
+        name=title or filename,
+        description=description,
+        owner=request.user,
+        is_public=True,
+    )
+    if is_image and hasattr(obj, "default_alt_text"):
+        obj.default_alt_text = alt or title
+        obj.default_caption = caption
+
+    storage_filename = storage_safe_ascii_filename(filename)
+    if is_image:
+        assert raw_bytes is not None
+        obj.file.save(storage_filename, ContentFile(raw_bytes), save=True)
+    elif uploaded_file is not None:
+        uploaded_file.seek(0)
+        uploaded_file.name = storage_filename
+        obj.file.save(storage_filename, uploaded_file, save=True)
+    else:
+        assert raw_bytes is not None
+        obj.file.save(storage_filename, ContentFile(raw_bytes), save=True)
+    fix_fields: list[str] = []
+    if obj.original_filename != filename:
+        obj.original_filename = filename
+        fix_fields.append("original_filename")
+    if not getattr(obj, "_file_size", None) and final_size > 0:
+        obj._file_size = final_size
+        fix_fields.append("_file_size")
+    if not getattr(obj, "sha1", "") and not is_image:
+        obj.sha1 = actual_sha1
+        fix_fields.append("sha1")
+    if fix_fields:
+        obj.save(update_fields=fix_fields)
+
+    cache.set(idem_cache_key, obj.pk, 7 * 24 * 3600)
+
+    subj_loc = ""
+    if is_image and (focal_x is not None or focal_y is not None):
+        subj_loc = _apply_focal_to_filer_image(obj, focal_x, focal_y)
+
+    if entity_id:
+        _link_entity_if_requested(obj, is_img=is_image, log_comment=description or title or filename)
     else:
         from django.contrib.admin.models import ADDITION
 
         client_node = editorial.extract_mcp_client(request)
         prefix = f"[MCP · {client_node}]" if client_node else "[MCP]"
-        desc = str(body.get("description") or body.get("title") or filename)[:240]
+        desc = (description or title or filename)[:240]
         editorial.record_admin_log_entry(
             obj,
             request.user,
@@ -959,15 +1148,22 @@ def attach_media(request: HttpRequest) -> JsonResponse:
             message=f"{prefix} Загрузка медиафайла: {desc}",
         )
 
-    return _json_ok({
+    out_payload: dict[str, Any] = {
+        "status": "uploaded",
+        "reused": False,
         "file_id": obj.pk,
-        "kind": "image" if is_image else "file",
+        "kind": media_kind,
         "filename": obj.original_filename,
-        "size": obj.size,
+        "size": int(obj.size or final_size),
         "sha1": obj.sha1,
+        "client_sha256": actual_sha256,
         "subject_location": subj_loc,
         "url": absolute(obj.url, request) if getattr(obj, "url", "") else "",
-    }, status=201)
+    }
+    if is_image:
+        out_payload["width"] = int(getattr(obj, "_width", 0) or img_w or 0)
+        out_payload["height"] = int(getattr(obj, "_height", 0) or img_h or 0)
+    return _json_ok(out_payload, status=201)
 
 
 @editorial_api(roles.JOURNALIST)
