@@ -189,9 +189,20 @@
     var stripEl = lbEl.querySelector("[data-lb-strip]");
     var footEl = lbEl.querySelector("[data-lb-foot]");
 
-    imgEl.src = item.fullSrc || item.stageSrc || "";
+    var fastSrc = item.stageSrc || item.fullSrc || "";
+    var hiSrc = item.fullSrc || fastSrc;
+    imgEl.src = fastSrc;
     imgEl.alt = item.alt || item.caption || "Изображение " + (idx + 1);
-    origLink.href = item.fullSrc || item.stageSrc || "#";
+    origLink.href = hiSrc || "#";
+    if (hiSrc && hiSrc !== fastSrc) {
+      var hiImg = new Image();
+      hiImg.onload = function () {
+        if (lbState.open && lbState.idx === idx && lbEl) {
+          imgEl.src = hiSrc;
+        }
+      };
+      hiImg.src = hiSrc;
+    }
 
     var multi = total > 1;
     counterEl.hidden = !multi;

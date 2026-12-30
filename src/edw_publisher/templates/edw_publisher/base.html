@@ -28,6 +28,7 @@
   <main id="main" class="content-body">{% block content %}{% endblock %}</main>
   <div class="content-footer">{% block footer %}{% endblock %}</div>
   {% counters %}
-  {% block scripts %}<script src="{% static 'edw_publisher/gallery.js' %}?v=1" defer></script>{% endblock %}
+  <script src="{% static 'edw_publisher/gallery.js' %}?v=2" defer></script>
+  {% block scripts %}{% endblock %}
 </body>
 </html>
