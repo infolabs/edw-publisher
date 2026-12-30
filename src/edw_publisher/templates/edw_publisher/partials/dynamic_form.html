@@ -1,10 +1,14 @@
 {% load static publisher_tags %}
 <div class="pub-dynamic-form{% if is_modal %} pub-dynamic-form--modal{% endif %}" id="form-{{ form_def.slug }}">
   {% if title_override or form_def.title %}
-    <h3 class="pub-dynamic-form__title" style="margin:0 0 10px;">{{ title_override|default:form_def.title }}</h3>
+    {% if is_modal %}
+      <h3 class="pub-dynamic-form__title" style="margin:0 0 10px;">{{ title_override|default:form_def.title }}</h3>
+    {% else %}
+      <h2 class="pub-dynamic-form__title" style="margin:0 0 10px;font-size:1.35rem;">{{ title_override|default:form_def.title }}</h2>
+    {% endif %}
   {% endif %}
   {% if form_def.description %}
-    <p class="pub-dynamic-form__desc" style="margin:0 0 18px;color:#475467;font-size:14.5px;line-height:1.55;">{{ form_def.description }}</p>
+    <p class="pub-dynamic-form__desc" style="margin:0 0 18px;max-width:72ch;color:#475467;font-size:14.5px;line-height:1.55;">{{ form_def.description }}</p>
   {% endif %}
 
   <form method="post"
