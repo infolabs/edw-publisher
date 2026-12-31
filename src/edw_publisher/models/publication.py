@@ -415,6 +415,43 @@ class PublicationMixin(models.Model):
             raw = "".join(rebuilt)
         return Truncator(raw).words(words, truncate="\u2026")
 
+    @classmethod
+    def prefetch_summary_extra(cls, entities, context=None) -> None:
+        """Batch-prefetch terms, EntityImage covers, and redirect-url characteristics for card lists."""
+        ent_list = [e for e in (entities or ()) if getattr(e, "pk", None)]
+        if not ent_list:
+            return
+
+        from django.db.models import prefetch_related_objects
+        from edw.models.related import AdditionalEntityCharacteristicOrMarkModel
+
+        lookups: list[str] = []
+        sample = ent_list[0]
+        if hasattr(sample, "terms") and "terms" not in getattr(sample, "_prefetched_objects_cache", {}):
+            lookups.append("terms")
+        if hasattr(sample, "entityimage_set") and "entityimage_set" not in getattr(
+            sample, "_prefetched_objects_cache", {}
+        ):
+            lookups.append("entityimage_set__image")
+        if lookups:
+            try:
+                prefetch_related_objects(ent_list, *lookups)
+            except Exception:
+                pass
+
+        missing_redir = [e for e in ent_list if "_cached_redirect_url" not in e.__dict__]
+        if missing_redir:
+            pks = [e.pk for e in missing_redir]
+            redir_by_eid: dict[int, str] = {}
+            for eid, raw_val in AdditionalEntityCharacteristicOrMarkModel.objects.filter(
+                entity_id__in=pks,
+                term__slug="redirect-url",
+            ).values_list("entity_id", "value"):
+                if eid not in redir_by_eid and raw_val:
+                    redir_by_eid[int(eid)] = cls.normalize_redirect_url(raw_val, strict=False)
+            for e in missing_redir:
+                e.__dict__["_cached_redirect_url"] = redir_by_eid.get(int(e.pk), "")
+
     def get_summary_extra(self, context=None):
         from django.utils.formats import date_format
 

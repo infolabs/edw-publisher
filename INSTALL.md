@@ -25,7 +25,7 @@ uv pip install git+https://github.com/infolabs/django-edw.git
 uv pip install git+https://github.com/infolabs/edw-publisher.git
 ```
 
-*(Optional extras: `pip install "django-edw[onnx]"` / `"edw-publisher[onnx]"` for local in-process System-One ONNX inference in `edw.ai`, `"edw-publisher[rag]"` for `edw_publisher.knowledge` ONNX dense embeddings (`numpy`, `onnxruntime`, `tokenizers`), or `"edw-publisher[visual]"` for `publisher_visual_snapshot` headless Chromium QA.)*
+*(Optional extras: `pip install "django-edw[onnx]"` / `"edw-publisher[onnx]"` for local in-process System-One ONNX inference in `edw.ai`, `"edw-publisher[rag]"` for `edw_publisher.knowledge` ONNX dense embeddings (`numpy`, `onnxruntime`, `tokenizers`), `"edw-publisher[visual]"` for `publisher_visual_snapshot` headless Chromium QA, or the optional native Rust/PyO3 accelerator wheel `edw-accel` built via `maturin build --release` from `django-edw/rust/edw-core-rs` to accelerate `semantic_similar`, `Float16VectorIndex` Hybrid RAG retrieval, and `SurfaceAutolinker` Aho-Corasick HTML auto-linking across `50,000+` articles with 100% automatic pure-Python fallback.)*
 
 ---
 

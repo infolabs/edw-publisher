@@ -23,6 +23,56 @@ from . import conf
 from .blocks import registry as block_registry
 from .models import live_q
 
+try:
+    import edw_accel as _edw_accel
+except Exception:  # pragma: no cover
+    _edw_accel = None
+
+
+def _rust_autolinker_enabled() -> bool:
+    return bool(
+        _edw_accel is not None
+        and hasattr(_edw_accel, "SurfaceAutolinker")
+        and bool(conf.get("USE_RUST_ACCEL"))
+    )
+
+
+class _CatalogEntryDict(dict):
+    """Catalog dict that compiles its Python word-boundary `re.Pattern` lazily only if needed."""
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "regex" and not dict.__contains__(self, "regex"):
+            clean = str(dict.__getitem__(self, "phrase"))
+            pat = re.compile(r"(?<![\wа-яА-ЯёЁ-])" + re.escape(clean) + r"(?![\wа-яА-ЯёЁ-])", re.I)
+            dict.__setitem__(self, "regex", pat)
+            return pat
+        return dict.__getitem__(self, key)
+
+
+class _SurfaceCatalogList(list):
+    """`list` subclass carrying a lazily compiled `edw_accel.SurfaceAutolinker` DFA across blocks."""
+
+    _rust_linker: Any = None
+
+    def get_rust_autolinker(self) -> Any | None:
+        if self._rust_linker is not None:
+            return self._rust_linker
+        if _edw_accel is None or not hasattr(_edw_accel, "SurfaceAutolinker"):
+            return None
+        self._rust_linker = _edw_accel.SurfaceAutolinker(
+            [
+                (
+                    str(e["phrase"]),
+                    int(e["entity_id"]),
+                    str(e["kind"]),
+                    str(e["url"]),
+                    str(e["title"]),
+                )
+                for e in self
+            ]
+        )
+        return self._rust_linker
+
 _GENERIC_NAV_TITLES = frozenset({
     "главная",
     "контакты",
@@ -64,13 +114,19 @@ def _model(key: str):
     return apps.get_model(name) if name else None
 
 
-def build_live_surface_catalog() -> tuple[list[dict[str, Any]], set[int]]:
+def build_live_surface_catalog(*, max_publications: int | None = None) -> tuple[list[dict[str, Any]], set[int]]:
     """Return ``(surface_entries_longest_first, all_live_entity_ids)`` in 3 bounded queries."""
     Page = _model("PAGE_MODEL")
     Person = _model("PERSON_MODEL")
     Pub = _model("PUBLICATION_MODEL")
 
-    entries: list[dict[str, Any]] = []
+    pub_cap = (
+        int(max_publications)
+        if max_publications is not None
+        else (50000 if _rust_autolinker_enabled() else 300)
+    )
+
+    entries: list[dict[str, Any]] = _SurfaceCatalogList()
     live_ids: set[int] = set()
     seen_phrases: set[str] = set()
 
@@ -80,15 +136,16 @@ def build_live_surface_catalog() -> tuple[list[dict[str, Any]], set[int]]:
         if len(clean) < 5 or low in _GENERIC_NAV_TITLES or low in seen_phrases:
             return
         seen_phrases.add(low)
-        entries.append({
-            "phrase": clean,
-            "phrase_lower": low,
-            "entity_id": int(entity_id),
-            "kind": kind,
-            "url": url,
-            "title": canonical_title,
-            "regex": re.compile(r"(?<![\wа-яА-ЯёЁ-])" + re.escape(clean) + r"(?![\wа-яА-ЯёЁ-])", re.I),
-        })
+        entries.append(
+            _CatalogEntryDict(
+                phrase=clean,
+                phrase_lower=low,
+                entity_id=int(entity_id),
+                kind=kind,
+                url=url,
+                title=canonical_title,
+            )
+        )
 
     if Person is not None:
         for per in Person.objects.filter(active=True, is_published=True, is_anonymous=False, is_service_agent=False):
@@ -106,7 +163,10 @@ def build_live_surface_catalog() -> tuple[list[dict[str, Any]], set[int]]:
                 _add(title, pg.pk, "page", pg.path, title)
 
     if Pub is not None:
-        for pub in Pub.objects.filter(active=True).filter(live_q()).only("id", "title", "section_path")[:300]:
+        pub_qs = Pub.objects.filter(active=True).filter(live_q()).only("id", "title", "section_path")
+        if pub_cap > 0:
+            pub_qs = pub_qs[:pub_cap]
+        for pub in pub_qs:
             live_ids.add(pub.pk)
             title = (pub.title or "").strip()
             if 10 <= len(title) <= 90 and len(title.split()) >= 2:
@@ -125,10 +185,56 @@ def scan_and_link_html(
     already_linked_ids: set[int],
     mutate: bool = False,
     max_new_links: int = 8,
+    use_rust_accel: bool | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Scan HTML text nodes safely outside anchors/headings and optionally inject `<a data-entity-ref>`."""
     if not html_str:
         return html_str, []
+
+    want_rust = _rust_autolinker_enabled() if use_rust_accel is None else (
+        bool(use_rust_accel) and _edw_accel is not None and hasattr(_edw_accel, "SurfaceAutolinker")
+    )
+    if want_rust:
+        if isinstance(catalog, _SurfaceCatalogList):
+            linker = catalog.get_rust_autolinker()
+        elif catalog:
+            linker = _edw_accel.SurfaceAutolinker(
+                [
+                    (
+                        str(e["phrase"]),
+                        int(e["entity_id"]),
+                        str(e["kind"]),
+                        str(e["url"]),
+                        str(e["title"]),
+                    )
+                    for e in catalog
+                ]
+            )
+        else:
+            linker = None
+
+        if linker is not None:
+            raw_html, raw_hits, updated_linked = linker.scan_html(
+                html_str,
+                int(self_entity_id),
+                [int(x) for x in already_linked_ids],
+                bool(mutate),
+                max(0, int(max_new_links)),
+            )
+            already_linked_ids.update(int(x) for x in updated_linked)
+            suggestions_out = [
+                {
+                    "target_entity_id": int(tid),
+                    "target_kind": tkind,
+                    "target_title": ttitle,
+                    "target_url": turl,
+                    "matched_text": mtxt,
+                }
+                for tid, tkind, ttitle, turl, mtxt in raw_hits
+            ]
+            if mutate and suggestions_out:
+                raw_html = block_registry.sanitize_html(raw_html)
+            return raw_html, suggestions_out
 
     # Pre-seed already_linked_ids with any existing data-entity-ref in this HTML
     for existing_id in _ENTITY_REF_ATTR_RE.findall(html_str):

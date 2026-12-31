@@ -128,6 +128,8 @@ DEFAULTS: dict[str, Any] = {
     },
     # Editorial policy for MCP agents: draft_only | allow_publish
     "MCP_PUBLISH_POLICY": "draft_only",
+    # Optional native Rust accelerator (`edw_accel`) for Semantic Graph Gardener & Hybrid RAG.
+    "USE_RUST_ACCEL": True,
     # Stage 3: Event-driven one-tap editorial approval cards (Webhook / Telegram / MAX / DSH).
     "APPROVALS": {
         "enabled": True,

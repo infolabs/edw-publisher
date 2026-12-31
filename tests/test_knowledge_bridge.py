@@ -52,3 +52,56 @@ class EdwPublisherKnowledgeBridgeTests(TestCase):
         self.assertTrue(callable(pub_indexer.rebuild_knowledge_index))
         self.assertTrue(callable(pub_retriever.find_semantic_crosslink_candidates))
         self.assertTrue(callable(pub_signals.suspend_knowledge_signals))
+
+    def test_gardener_rust_aho_corasick_exact_parity_with_python_regex(self):
+        from edw_publisher.gardener import _CatalogEntryDict, _SurfaceCatalogList, scan_and_link_html
+
+        raw_items = [
+            ("Платформа сетевых СМИ Инфолабс", 101, "page", "/sozdaem-smi-full/", "Платформа сетевых СМИ Инфолабс"),
+            ("Платформа сетевых СМИ", 102, "page", "/sozdaem-smi/", "Платформа сетевых СМИ"),
+            ("Платформа ДЖИНН", 103, "page", "/sozdaem-djinn/", "Платформа ДЖИНН"),
+            ("Мария Яновская", 201, "person", "/komanda/mariya-yanovskaya/", "Мария Яновская"),
+        ]
+        catalog = _SurfaceCatalogList(
+            _CatalogEntryDict(
+                phrase=ph,
+                phrase_lower=ph.lower(),
+                entity_id=eid,
+                kind=kind,
+                url=url,
+                title=title,
+            )
+            for ph, eid, kind, url, title in raw_items
+        )
+        html_doc = (
+            "<h2>Платформа ДЖИНН и Мария Яновская</h2>"
+            "<p>Проект курирует мария яновская совместно с командой продукта Платформа ДЖИНН. "
+            "Внедрена Платформа сетевых СМИ Инфолабс, а также отдельно Платформа сетевых СМИ и "
+            "снова Мария Яновская. Архив: <a href='/old/' data-entity-ref='999999'>Старый модуль</a>.</p>"
+        )
+
+        linked_py: set[int] = {777}
+        html_py, hits_py = scan_and_link_html(
+            html_doc,
+            catalog,
+            self_entity_id=500,
+            already_linked_ids=linked_py,
+            mutate=True,
+            max_new_links=8,
+            use_rust_accel=False,
+        )
+
+        linked_rs: set[int] = {777}
+        html_rs, hits_rs = scan_and_link_html(
+            html_doc,
+            catalog,
+            self_entity_id=500,
+            already_linked_ids=linked_rs,
+            mutate=True,
+            max_new_links=8,
+            use_rust_accel=True,
+        )
+
+        self.assertEqual(hits_py, hits_rs)
+        self.assertEqual(html_py, html_rs)
+        self.assertEqual(linked_py, linked_rs)

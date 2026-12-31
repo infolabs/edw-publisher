@@ -2,20 +2,32 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 from django.apps import apps
 from django.db.models import Q, Subquery
 
+import edw.knowledge.retriever as _core_retriever
+from edw.knowledge.embedders import get_embedder as _default_get_embedder
 from edw.knowledge.retriever import (
     QueryTerm,
     _build_query_term,
     _build_snippet,
     _parse_query_terms,
     find_semantic_crosslink_candidates,
-    search_knowledge,
+    search_knowledge as _core_search_knowledge,
 )
 
 from .. import conf
+
+get_embedder = _default_get_embedder
+
+
+def search_knowledge(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    if get_embedder is not _default_get_embedder:
+        with patch.object(_core_retriever, "get_embedder", get_embedder):
+            return _core_search_knowledge(*args, **kwargs)
+    return _core_search_knowledge(*args, **kwargs)
 
 
 def _live_visibility_q(*, include_drafts: bool = False) -> Q:
@@ -81,6 +93,7 @@ __all__ = [
     "_live_visibility_q",
     "_parse_query_terms",
     "find_semantic_crosslink_candidates",
+    "get_embedder",
     "publisher_live_visibility_filter",
     "search_knowledge",
 ]
