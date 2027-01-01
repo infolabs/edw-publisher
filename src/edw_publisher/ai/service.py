@@ -263,7 +263,8 @@ def build_state(entity, blocks=None) -> dict:
             template_code=getattr(real, "template_code", ""),
         )
     blocks = blocks if blocks is not None else load_blocks([real.pk], live_only=False).get(real.pk, [])
-    text = blocks_text(blocks)
+    routed = [b for b in blocks if not getattr(b, "skip_routing", False)]
+    text = blocks_text(routed or blocks)
     if kind == "person":
         raw_st = build_person_state(
             name=getattr(real, "name", ""),
@@ -333,15 +334,17 @@ def build_rendered_blocks_from_raw(raw_blocks: list[dict] | None) -> tuple[list[
             except ValueError:
                 raw_data = {}
         bdata = raw_data if isinstance(raw_data, dict) else {}
+        is_skip = bool(item.get("skip_routing"))
         rb = RenderedBlock(
             id=idx + 1,
             position=idx,
             block_type=btype,
             data=bdata,
             template=known[btype].template,
+            skip_routing=is_skip,
         )
         all_blocks.append(rb)
-        if not bool(item.get("skip_routing")):
+        if not is_skip:
             routed_blocks.append(rb)
     return all_blocks, routed_blocks
 
@@ -362,7 +365,8 @@ def analyze_draft_payload(payload: dict, *, entity=None, record_trace: bool = Tr
         all_blocks, routed_blocks = build_rendered_blocks_from_raw(raw_blocks)
     elif real_entity is not None and ent_pk:
         db_blocks = load_blocks([ent_pk], live_only=False).get(ent_pk, [])
-        all_blocks, routed_blocks = db_blocks, db_blocks
+        all_blocks = db_blocks
+        routed_blocks = [b for b in db_blocks if not getattr(b, "skip_routing", False)]
     else:
         all_blocks, routed_blocks = [], []
 
@@ -528,11 +532,12 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
     real = entity.get_real_instance() if hasattr(entity, "get_real_instance") else entity
     entity_kind = infer_entity_kind(real)
     blocks = [] if entity_kind == "layout" else load_blocks([real.pk], live_only=False).get(real.pk, [])
+    routed_blocks = [b for b in blocks if not getattr(b, "skip_routing", False)]
     if entity_kind in ("person", "layout"):
         shape: set[str] = set()
         shape_ids: list[int] = []
     else:
-        shape = structural.shape_slugs([b for b in blocks], getattr(real, "lead", ""))
+        shape = structural.shape_slugs(routed_blocks, getattr(real, "lead", ""))
         shape_ids = structural.shape_term_ids(shape)
     state = build_state(real, blocks)
     backends.set_current_entity_id(real.pk)
@@ -545,10 +550,15 @@ def analyze_entity(entity, chain=None, record_trace: bool = True) -> dict:
     ent_terms = decoded.get("terms")
     ent_terms_list = ent_terms if isinstance(ent_terms, list) else []
     accepted = [s["term_id"] for s in ent_terms_list if isinstance(s, dict) and s.get("accepted")]
+    existing_tids: set[int] = set()
+    if getattr(real, "pk", None) and hasattr(real, "terms") and entity_kind != "layout":
+        existing_tids = set(
+            real.terms.exclude(parent__parent__slug=structural.SHAPE_ROOT_SLUG).values_list("id", flat=True)
+        )
     layouts = (
         []
         if entity_kind == "layout"
-        else resolver.rank_layouts(sorted(set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
+        else resolver.rank_layouts(sorted(existing_tids | set(accepted) | set(shape_ids)), target=entity_kind, limit=3)
     )
     raw_meta = (decoded.get("raw") or {}).get("raw") or {}
     report = {
@@ -642,7 +652,13 @@ def apply_analysis(
                     continue
                 to_remove.add(et.pk)
 
-    final_add: set[int] = set(int(x) for x in (report.get("shape_term_ids") or []) if x)
+    new_shape_ids: set[int] = {int(x) for x in (report.get("shape_term_ids") or []) if x}
+    if new_shape_ids or "shape_term_ids" in report:
+        shape_prefix = f"{structural.SHAPE_ROOT_SLUG}/"
+        for et in existing_non_sys:
+            if str(getattr(et, "path", "") or "").startswith(shape_prefix) and et.pk not in new_shape_ids:
+                to_remove.add(et.pk)
+    final_add: set[int] = set(new_shape_ids)
     chosen_xor_parents: set[int] = set()
     for tid in cand_tids:
         t_obj = term_objs.get(tid)
@@ -671,15 +687,24 @@ def apply_analysis(
 
     if entity_kind == "layout":
         resolver.invalidate()
-    elif report.get("layouts") and hasattr(entity, "layout_key"):
+    elif hasattr(entity, "layout_key"):
         if apply_layout is None:
             # Publications have a separate pinned_layout field; Pages/Persons store explicit layouts in layout_key
             should_set_layout = hasattr(entity, "pinned_layout") or not bool(getattr(entity, "layout_key", ""))
         else:
             should_set_layout = bool(apply_layout)
         if should_set_layout:
-            entity.layout_key = report["layouts"][0]["key"]
-            type(entity).objects.filter(pk=entity.pk).update(layout_key=entity.layout_key)
+            chosen_key = ""
+            if getattr(entity, "pk", None) and hasattr(entity, "terms"):
+                all_tids = sorted(set(entity.terms.values_list("id", flat=True)))
+                ranked_final = resolver.rank_layouts(all_tids, target=entity_kind, limit=1)
+                if ranked_final:
+                    chosen_key = ranked_final[0]["key"]
+            if not chosen_key and report.get("layouts"):
+                chosen_key = report["layouts"][0]["key"]
+            if chosen_key:
+                entity.layout_key = chosen_key
+                type(entity).objects.filter(pk=entity.pk).update(layout_key=entity.layout_key)
     return sorted(final_add)
 
 
@@ -716,11 +741,12 @@ def bulk_autotag_entities(
     def _infer_one(real_obj):
         kind = infer_entity_kind(real_obj)
         blocks = [] if kind == "layout" else load_blocks([real_obj.pk], live_only=False).get(real_obj.pk, [])
+        routed_blocks = [b for b in blocks if not getattr(b, "skip_routing", False)]
         if kind in ("person", "layout"):
             shape: set[str] = set()
             shape_ids: list[int] = []
         else:
-            shape = structural.shape_slugs(list(blocks), getattr(real_obj, "lead", ""))
+            shape = structural.shape_slugs(routed_blocks, getattr(real_obj, "lead", ""))
             shape_ids = structural.shape_term_ids(shape)
         st = build_state(real_obj, blocks)
         with backends.entity_context(real_obj.pk):

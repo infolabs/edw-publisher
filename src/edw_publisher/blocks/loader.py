@@ -27,6 +27,7 @@ class RenderedBlock:
     forms: dict[str, Any] = field(default_factory=dict)
     index: int = 0
     incut_side: str = "right"
+    skip_routing: bool = False
 
     @property
     def spec(self):
@@ -144,6 +145,7 @@ def load_blocks(entity_ids: Iterable[int], live_only: bool = True) -> dict[int, 
             id=row.pk, position=row.position, block_type=row.block_type, data=row.data,
             template=spec.template, files=files, entities=entities, polls=polls, forms=forms,
             index=len(lst), incut_side=incut_side,
+            skip_routing=bool(getattr(row, "skip_routing", False)),
         ))
     return result
 
@@ -229,6 +231,7 @@ def hydrate_block_dicts(
                 forms=forms,
                 index=len(out),
                 incut_side=incut_side,
+                skip_routing=bool(item.get("skip_routing", False)),
             )
         )
     return out

@@ -33,18 +33,26 @@ def rank_layouts(term_ids: list[int], target: str = "publication", limit: int = 
     ranked: list[dict] = []
     if term_ids:
         try:
-            for row in qs.semantic_similar(like_terms=list(term_ids), mode="routing", limit=limit,
+            for row in qs.semantic_similar(like_terms=list(term_ids), mode="routing", limit=max(limit, 5),
                                            exclude_self=False):
                 ent, sim = row["entity"], row.get("similarity", {})
+                exact_matches = sim.get("exact_matches", [])
+                xor_conflicts = sim.get("xor_conflicts", [])
+                # Never pick a non-default specialized layout (e.g. longread) solely on sideways
+                # sibling generalization (such as has-figure <-> has-gallery) when an XOR axis conflicts.
+                if not getattr(ent, "is_default", False) and not exact_matches and xor_conflicts:
+                    continue
                 ranked.append({
                     "key": ent.key, "title": ent.title, "score": sim.get("score", 0.0),
                     "explanation": {
-                        "exact": sim.get("exact_matches", []),
+                        "exact": exact_matches,
                         "generalized": sim.get("generalized_matches", []),
                         "missing": sim.get("missing_terms", []),
-                        "conflicts": sim.get("xor_conflicts", []),
+                        "conflicts": xor_conflicts,
                     },
                 })
+                if len(ranked) >= limit:
+                    break
         except Exception as exc:  # routing must never break rendering
             log.warning("semantic_similar routing failed: %s", exc)
     if not ranked:
