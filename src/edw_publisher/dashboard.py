@@ -627,6 +627,19 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
 
     # 8. Attention Queue Banners
     attention_items: list[dict[str, Any]] = []
+    if apps.is_installed("edw_intelligence"):
+        try:
+            ProposalM = apps.get_model("edw_intelligence", "EditorialPolicyProposal")
+            prop_url = _admin_url_if_permitted(admin_site, request, ProposalM, "changelist")
+            pending_props = int(ProposalM.objects.filter(status="pending_approval").count())
+            if pending_props > 0 and prop_url:
+                attention_items.append({
+                    "tone": "warn",
+                    "label": f"Предложения ИИ по редполитике: {pending_props}",
+                    "url": f"{prop_url}?status__exact=pending_approval",
+                })
+        except Exception:
+            pass
     if pub_stats["on_approval"] > 0 and pub_url:
         attention_items.append({
             "tone": "warn",
@@ -846,6 +859,15 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
                     for delta in (-1, 0, 1):
                         seen_event_slots.add((op.actor_label, str(op.target_object_id), op_min + delta))
                 m_lbl, tr_lbl = cat_labels.get(op.category, ("RNI", op.action))
+                if op.category == "policy":
+                    if op.action == "policy_proposal_staged":
+                        tr_lbl = "Заявка ИИ"
+                    elif op.action == "policy_proposal_approved":
+                        tr_lbl = "Утверждено"
+                    elif op.action == "policy_proposal_rejected":
+                        tr_lbl = "Отклонено"
+                    elif "blocked" in op.action:
+                        tr_lbl = "Защита"
                 if op.level in ("error", "security") or any(
                     w in op.action for w in ("reject", "retract", "blocked")
                 ):
