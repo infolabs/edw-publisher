@@ -3,7 +3,7 @@
 
 {% block extrastyle %}
   {{ block.super }}
-  <link rel="stylesheet" href="{% static 'edw_publisher/admin/dashboard.css' %}?v=3" {% csp_nonce_attr %}>
+  <link rel="stylesheet" href="{% static 'edw_publisher/admin/dashboard.css' %}?v=4" {% csp_nonce_attr %}>
 {% endblock %}
 
 {% block coltype %}colM{% endblock %}
@@ -347,13 +347,18 @@
         {% endif %}
       </article>
 
-      {# Panel C: Unified Recent Editorial, MCP & Admin Actions #}
+      {# Panel C: Unified Recent Editorial, MCP, RNI & Matrix Actions #}
       <article class="edwpub-card">
         <div class="edwpub-card-head">
           <span class="edwpub-card-kicker">{% translate 'Recent actions' %}</span>
-          {% if d.events_url %}
-            <a href="{{ d.events_url }}" class="edwpub-card-more">Журнал →</a>
-          {% endif %}
+          <span class="edwpub-card-links">
+            {% if d.intel_logs_url %}
+              <a href="{{ d.intel_logs_url }}" class="edwpub-card-more" title="Операционный журнал edw-intelligence и шины Matrix">Лог RNI →</a>
+            {% endif %}
+            {% if d.events_url %}
+              <a href="{{ d.events_url }}" class="edwpub-card-more">Журнал →</a>
+            {% endif %}
+          </span>
         </div>
         {% if d.recent_actions %}
           <ul class="edwpub-feed-list">
@@ -365,7 +370,7 @@
                       {% if a.kind == 'add' %}+{% elif a.kind == 'delete' %}×{% else %}✎{% endif %}
                     </span>
                     {% if a.via_badge %}
-                      <span class="edwpub-via-badge">{{ a.via_badge }}</span>
+                      <span class="edwpub-via-badge{% if a.via_tone %} is-{{ a.via_tone }}{% endif %}">{{ a.via_badge }}</span>
                     {% endif %}
                     {% if a.url %}
                       <a href="{{ a.url }}" class="edwpub-feed-link">{{ a.title }}</a>

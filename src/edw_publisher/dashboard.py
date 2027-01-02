@@ -731,13 +731,29 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
     recent_materials.sort(key=lambda item: item["updated_at"], reverse=True)
     recent_materials = recent_materials[:7]
 
-    # 11. Unified Recent Editorial / MCP Events + Django Admin Log Entries
+    # 11. Unified Recent Editorial / MCP / RNI / Matrix Events + Django Admin Log Entries
     from .editorial import TRANSITION_LABELS
+
+    def _resolve_event_badge(via_val: str, cf_dict: dict[str, Any], comment_txt: str = "") -> tuple[str, str]:
+        v = (via_val or "").strip().lower()
+        mcp_node = str(cf_dict.get("mcp_client") or "").strip()
+        bus_node = str(cf_dict.get("bus_node") or "").strip()
+        src_slug = str(cf_dict.get("source_slug") or "").strip()
+        if v.startswith("matrix") or bus_node or src_slug.startswith("bus-"):
+            node_lbl = bus_node or src_slug.removeprefix("bus-")
+            return (f"Matrix · {node_lbl}" if node_lbl else "Matrix", "matrix")
+        if v in ("rni", "mcp-intel") or "edw-intelligence" in comment_txt:
+            return (f"RNI · {mcp_node}" if mcp_node else "RNI", "rni")
+        if v.startswith("mcp"):
+            return (f"MCP · {mcp_node}" if mcp_node else "MCP", "mcp")
+        return ("", "")
 
     Event = _opt_model("EDITORIAL_EVENT_MODEL")
     events_url = _admin_url_if_permitted(admin_site, request, Event, "changelist")
+    intel_logs_url = ""
     combined_actions: list[dict[str, Any]] = []
     seen_event_slots: set[tuple[str, str, int]] = set()
+    seen_pub_windows: set[tuple[str, int]] = set()
 
     if Event is not None:
         for ev in Event.objects.select_related("actor", "entity").order_by("-created_at", "-id")[:12]:
@@ -762,28 +778,96 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
             )
             actor_name = getattr(ev.actor, "username", "") or ""
             cf = ev.changed_fields if isinstance(ev.changed_fields, dict) else {}
-            mcp_node = str(cf.get("mcp_client") or "").strip()
-            is_mcp = str(ev.via or "").startswith("mcp")
-            via_badge = (f"MCP · {mcp_node}" if mcp_node else "MCP") if is_mcp else ""
+            comment_str = str(ev.comment or "").strip()
+            via_badge, via_tone = _resolve_event_badge(str(ev.via or ""), cf, comment_str)
             tr_code = str(ev.transition or "").strip()
             tr_label = TRANSITION_LABELS.get(tr_code, tr_code)
-            act_kind = "add" if tr_code in ("create", "insert_block", "attach_media") else (
-                "delete" if tr_code == "delete_block" else "change"
+            act_kind = (
+                "add"
+                if tr_code in ("create", "insert_block", "attach_media", "bus_send")
+                else ("delete" if tr_code in ("delete_block", "retract", "retract_alert") else "change")
             )
             epoch_min = int(ev.created_at.timestamp() // 60)
             for delta in (-1, 0, 1):
                 seen_event_slots.add((actor_name, str(ev.entity_id), epoch_min + delta))
+                seen_pub_windows.add((str(ev.entity_id), epoch_min + delta))
             combined_actions.append({
                 "title": repr_txt or f"Объект #{ev.entity_id}",
                 "model_name": model_name,
                 "actor": actor_name,
                 "via_badge": via_badge,
+                "via_tone": via_tone,
                 "transition_label": tr_label,
-                "comment": str(ev.comment or "").strip()[:110],
+                "comment": comment_str[:110],
                 "action_time": ev.created_at,
                 "kind": act_kind,
                 "url": admin_link,
             })
+
+    if apps.is_installed("edw_intelligence"):
+        try:
+            IntelLog = apps.get_model("edw_intelligence", "IntelOperationLog")
+            intel_logs_url = _admin_url_if_permitted(admin_site, request, IntelLog, "changelist")
+            cat_labels = {
+                "ingest": ("Ингест RNI", "Сбор потока"),
+                "s1_triage": ("Триаж S1", "Оценка"),
+                "llm_arbiter": ("Арбитр RNI", "Вердикт LLM"),
+                "adaptation": ("Адаптация RNI", "Черновик"),
+                "policy": ("Политика RNI", "Версия"),
+                "matrix_bus": ("Шина Matrix", "Синхронизация"),
+                "governor": ("Супервизор", "Control Plane"),
+            }
+            for op in IntelLog.objects.order_by("-created_at", "-id")[:12]:
+                op_min = int(op.created_at.timestamp() // 60)
+                if (
+                    op.target_model == "publication"
+                    and op.target_object_id
+                    and op.category == "adaptation"
+                    and (str(op.target_object_id), op_min) in seen_pub_windows
+                ):
+                    continue
+                target_link = intel_logs_url
+                if op.target_model and op.target_object_id:
+                    try:
+                        if op.target_model == "publication" and Pub is not None:
+                            target_link = (
+                                _admin_url_if_permitted(admin_site, request, Pub, "change", args=[op.target_object_id])
+                                or intel_logs_url
+                            )
+                        elif "." in op.target_model:
+                            t_cls = apps.get_model(op.target_model)
+                            target_link = (
+                                _admin_url_if_permitted(admin_site, request, t_cls, "change", args=[op.target_object_id])
+                                or intel_logs_url
+                            )
+                    except Exception:
+                        target_link = intel_logs_url
+                if op.target_object_id:
+                    for delta in (-1, 0, 1):
+                        seen_event_slots.add((op.actor_label, str(op.target_object_id), op_min + delta))
+                m_lbl, tr_lbl = cat_labels.get(op.category, ("RNI", op.action))
+                if op.level in ("error", "security") or any(
+                    w in op.action for w in ("reject", "retract", "blocked")
+                ):
+                    op_kind = "delete"
+                elif any(w in op.action for w in ("ingest", "accept", "out", "update", "draft")):
+                    op_kind = "add"
+                else:
+                    op_kind = "change"
+                combined_actions.append({
+                    "title": op.target_repr or op.summary[:70],
+                    "model_name": m_lbl,
+                    "actor": (op.actor_label or "").split(":")[0].removeprefix("@"),
+                    "via_badge": op.via_badge or "RNI",
+                    "via_tone": op.via_tone or "rni",
+                    "transition_label": tr_lbl,
+                    "comment": (op.summary or "")[:115],
+                    "action_time": op.created_at,
+                    "kind": op_kind,
+                    "url": target_link,
+                })
+        except Exception:
+            pass
 
     log_qs = (
         LogEntry.objects.select_related("content_type", "user")
@@ -806,12 +890,17 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
                 admin_link = ""
         raw_msg = str(entry.change_message or "").strip()
         via_badge = ""
+        via_tone = "mcp"
         comment_preview = ""
-        if raw_msg.startswith("[MCP"):
+        if raw_msg.startswith(("[MCP", "[RNI", "[Matrix")):
             rb_end = raw_msg.find("]")
             if rb_end > 0:
                 via_badge = raw_msg[1:rb_end].strip()
                 comment_preview = raw_msg[rb_end + 1:].strip()[:110]
+                if via_badge.startswith("Matrix"):
+                    via_tone = "matrix"
+                elif via_badge.startswith("RNI"):
+                    via_tone = "rni"
         elif raw_msg and not raw_msg.startswith("["):
             comment_preview = raw_msg[:110]
         elif actor_name == "mcp_agent":
@@ -821,6 +910,7 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
             "model_name": (entry.content_type.name if entry.content_type else "").capitalize(),
             "actor": actor_name,
             "via_badge": via_badge,
+            "via_tone": via_tone if via_badge else "",
             "transition_label": "",
             "comment": comment_preview,
             "action_time": entry.action_time,
@@ -829,7 +919,7 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         })
 
     combined_actions.sort(key=lambda item: item["action_time"], reverse=True)
-    recent_actions = combined_actions[:6]
+    recent_actions = combined_actions[:7]
 
     return {
         "quick_actions": quick_actions,
@@ -852,6 +942,7 @@ def build_dashboard_context(request, admin_site: admin.AdminSite) -> dict[str, A
         "recent_materials": recent_materials,
         "recent_actions": recent_actions,
         "events_url": events_url,
+        "intel_logs_url": intel_logs_url,
     }
 
 

@@ -1612,9 +1612,29 @@ class BaseEditorialEventAdmin(admin.ModelAdmin):
     def via_col(self, obj):
         cf = obj.changed_fields if isinstance(obj.changed_fields, dict) else {}
         node = str(cf.get("mcp_client") or "").strip()
-        if str(obj.via or "").startswith("mcp"):
+        bus_node = str(cf.get("bus_node") or "").strip()
+        via_val = str(obj.via or "").strip().lower()
+        if via_val.startswith("matrix") or bus_node:
+            label = f"Matrix · {bus_node}" if bus_node else "Matrix"
+            return format_html(
+                '<span style="padding:2px 7px;border-radius:4px;font-size:11px;font-weight:700;'
+                'background:rgba(13,148,136,0.14);color:#0f766e;border:1px solid rgba(13,148,136,0.38);">{}</span>',
+                label,
+            )
+        if via_val in ("rni", "mcp-intel"):
+            label = f"RNI · {node}" if node else "RNI"
+            return format_html(
+                '<span style="padding:2px 7px;border-radius:4px;font-size:11px;font-weight:700;'
+                'background:rgba(37,99,235,0.13);color:#1d4ed8;border:1px solid rgba(37,99,235,0.35);">{}</span>',
+                label,
+            )
+        if via_val.startswith("mcp"):
             label = f"MCP · {node}" if node else "MCP"
-            return format_html('<strong style="color:#c084fc;">{}</strong>', label)
+            return format_html(
+                '<span style="padding:2px 7px;border-radius:4px;font-size:11px;font-weight:700;'
+                'background:rgba(124,58,237,0.13);color:#6d28d9;border:1px solid rgba(124,58,237,0.35);">{}</span>',
+                label,
+            )
         return obj.via
 
     @admin.display(description="Операция", ordering="transition")

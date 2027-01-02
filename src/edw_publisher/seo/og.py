@@ -510,7 +510,7 @@ def _paste_watermark(
     draw = ImageDraw.Draw(canvas)
     font_wm = _load_font(34, bold=True)
     bb = draw.textbbox((0, 0), label.upper(), font=font_wm)
-    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    tw, th = int(bb[2] - bb[0]), int(bb[3] - bb[1])
     px = (WIDTH - tw) // 2 if centered_x else x
     draw.text((px, y), label.upper(), font=font_wm, fill=(255, 255, 255, 255))
     return tw, th
@@ -535,7 +535,7 @@ def _draw_shadowed_lines(
     positions: list[tuple[int, int, str]] = []
     for line in lines:
         bb = sdraw.textbbox((0, 0), line, font=font)
-        lw = bb[2] - bb[0]
+        lw = int(bb[2] - bb[0])
         lx = (WIDTH - lw) // 2 if centered_x else x
         sdraw.text((lx + 1, cur_y + 2), line, font=font, fill=(0, 0, 0, 128))
         positions.append((lx, cur_y, line))

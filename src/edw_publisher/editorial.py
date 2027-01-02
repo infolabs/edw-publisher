@@ -44,7 +44,7 @@ TRANSITION_ROLE_REL = {
 TRANSITION_LABELS = {
     "create": "Создание",
     "update": "Обновление",
-    "publish": "Публикация",
+    "publish": "Выпуск",
     "unpublish": "Снято с публ.",
     "send_to_editing": "В редактуру",
     "send_to_approval": "На утверждение",
@@ -58,6 +58,9 @@ TRANSITION_LABELS = {
     "delete_block": "Удалён блок",
     "rollback": "Откат ревизии",
     "attach_media": "Медиафайл",
+    "bus_send": "Отправка в шину",
+    "retract": "Отзыв из шины",
+    "retract_alert": "Запрос отзыва",
 }
 
 _mcp_req_ctx = threading.local()
@@ -236,10 +239,11 @@ def log_event(entity, user, transition, from_state, to_state, comment="", via="a
     via_str = str(via or "admin")
     cf = dict(changed_fields or {})
     client_node = ""
-    if via_str.startswith("mcp"):
+    if via_str.startswith("mcp") or via_str == "rni":
         client_node = str(cf.get("mcp_client") or extract_mcp_client() or "").strip()[:24]
         if client_node:
             cf["mcp_client"] = client_node
+    bus_node = str(cf.get("bus_node") or "").strip()[:24]
 
     ev = None
     if name:
@@ -260,7 +264,14 @@ def log_event(entity, user, transition, from_state, to_state, comment="", via="a
         from django.contrib.admin.models import ADDITION, CHANGE
 
         tr_label = TRANSITION_LABELS.get(transition or "", transition or "Обновление")
-        prefix = f"[MCP · {client_node}]" if client_node else f"[{via_str.upper()}]"
+        if via_str.startswith("matrix"):
+            prefix = f"[Matrix · {bus_node}]" if bus_node else "[Matrix]"
+        elif via_str in ("rni", "mcp-intel"):
+            prefix = f"[RNI · {client_node}]" if client_node else "[RNI]"
+        elif via_str.startswith("mcp"):
+            prefix = f"[MCP · {client_node}]" if client_node else "[MCP]"
+        else:
+            prefix = f"[{via_str.upper()}]"
         msg = f"{prefix} {tr_label}" + (f": {comment}" if comment else "")
         record_admin_log_entry(
             entity,
